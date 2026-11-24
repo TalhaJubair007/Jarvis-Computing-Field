@@ -1,0 +1,290 @@
+name: Jarvis Android Engineering Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_kind:
+        description: Build profile
+        required: true
+        type: choice
+        options: [kernel-kbuild, kernel-kleaf, zygisk, kpm, module-zip]
+      source_url:
+        description: Public source repository URL (GitHub, GitLab or android.googlesource.com)
+        required: true
+        type: string
+      source_ref:
+        description: Branch, tag or commit
+        required: true
+        default: main
+        type: string
+      defconfig:
+        description: Exact ARM64 defconfig for kernel-kbuild
+        required: false
+        type: string
+      bazel_target:
+        description: Exact Kleaf dist target for kernel-kleaf
+        required: false
+        type: string
+      kpm_subdir:
+        description: Relative directory containing the KPM Makefile
+        required: false
+        type: string
+      output_name:
+        description: Artifact label
+        required: true
+        default: jarvis-android-build
+        type: string
+      test_profile:
+        description: Independent upstream test lane
+        required: true
+        default: skip
+        type: choice
+        options: [skip, make-test, ctest, npm-test, pytest]
+      trust_maintainer_script:
+        description: Run the source repository's documented build.sh / build_kernel.sh (review source first)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-android-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Compile ${{ inputs.build_kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    env:
+      BUILD_KIND: ${{ inputs.build_kind }}
+      SOURCE_URL: ${{ inputs.source_url }}
+      SOURCE_REF: ${{ inputs.source_ref }}
+      DEFCONFIG: ${{ inputs.defconfig }}
+      BAZEL_TARGET: ${{ inputs.bazel_target }}
+      KPM_SUBDIR: ${{ inputs.kpm_subdir }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      TEST_PROFILE: ${{ inputs.test_profile }}
+      TRUST_MAINTAINER_SCRIPT: ${{ inputs.trust_maintainer_script }}
+      ANDROID_NDK_HOME: /opt/android-ndk-r30
+      KPM_TOOLCHAIN_PREFIX: aarch64-none-elf-
+      TZ: UTC
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unpack versioned builder implementation
+        run: unzip -q github-builder/jarvis-builder-scripts.zip -d .
+      - name: Validate dispatch inputs
+        run: python3 github-builder/scripts/validate_inputs.py
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates clang cmake cpio curl device-tree-compiler \
+            dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf git git-lfs lld llvm \
+            make ninja-build openssl pahole perl python3 python3-pip rsync unzip zip zlib1g-dev \
+            libelf-dev libncurses-dev libssl-dev
+      - name: Install verified Android NDK r30 when needed
+        if: inputs.build_kind == 'zygisk'
+        run: |
+          set -euo pipefail
+          archive=android-ndk-r30-linux.zip
+          curl -fL --retry 3 "https://dl.google.com/android/repository/${archive}" -o "$RUNNER_TEMP/$archive"
+          echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/$archive" | sha1sum -c -
+          sudo unzip -q "$RUNNER_TEMP/$archive" -d /opt
+          test -x /opt/android-ndk-r30/ndk-build
+      - name: Install verified xPack bare-metal GCC for KPM
+        if: inputs.build_kind == 'kpm'
+        run: |
+          set -euo pipefail
+          version=15.2.1-1.1
+          archive="xpack-aarch64-none-elf-gcc-${version}-linux-x64.tar.gz"
+          sidecar="${archive}.sha"
+          base="https://sourceforge.net/projects/aarch64-none-elf-gcc-xpack/files/v${version}"
+          curl -fL --retry 3 "$base/$sidecar/download" -o "$RUNNER_TEMP/$sidecar"
+          echo "b3f2da34981f293ae3d683f3b616f05c77d5453fd4b4c195f4c9e8e640971dec  $RUNNER_TEMP/$sidecar" | sha256sum -c -
+          expected="$(grep -Eo '[a-fA-F0-9]{64}' "$RUNNER_TEMP/$sidecar" | head -1)"
+          test "${#expected}" -eq 64
+          curl -fL --retry 3 "$base/$archive/download" -o "$RUNNER_TEMP/$archive"
+          echo "$expected  $RUNNER_TEMP/$archive" | sha256sum -c -
+          sudo mkdir -p /opt/jarvis-kpm-toolchain
+          sudo tar -xzf "$RUNNER_TEMP/$archive" -C /opt/jarvis-kpm-toolchain
+          compiler="$(find /opt/jarvis-kpm-toolchain -type f -name aarch64-none-elf-gcc -perm -u+x -print -quit)"
+          test -n "$compiler"
+          echo "KPM_TOOLCHAIN_BIN=$(dirname "$compiler")" >> "$GITHUB_ENV"
+      - name: Fetch pinned public source
+        id: source
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source remote add origin "$SOURCE_URL"
+          git -C source fetch --depth=1 origin "$SOURCE_REF"
+          git -C source checkout --detach FETCH_HEAD
+          commit="$(git -C source rev-parse HEAD)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Fetched source commit: $commit"
+      - name: Compile and package artifacts
+        run: bash github-builder/scripts/build.sh
+      - name: Upload immutable build bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-${{ github.run_number }}
+          path: artifacts/artifact_bundle.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  artifact-integrity:
+    name: Parallel · artifact integrity
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-${{ github.run_number }}
+          path: downloaded
+      - name: Verify archive, manifest and SHA-256
+        run: python3 github-builder/scripts/verify_artifact.py downloaded/artifact_bundle.zip
+
+  static-review:
+    name: Parallel · static risk scan
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-${{ github.run_number }}
+          path: downloaded
+      - name: Scan packaged source and install scripts
+        run: python3 github-builder/scripts/static_scan.py downloaded/artifact_bundle.zip
+
+  compatibility-review:
+    name: Parallel · architecture and packaging review
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-${{ github.run_number }}
+          path: downloaded
+      - name: Inspect kernel and native module formats
+        run: python3 github-builder/scripts/compatibility_check.py downloaded/artifact_bundle.zip
+
+  module-script-smoke:
+    name: Parallel · module lifecycle smoke
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-${{ github.run_number }}
+          path: downloaded
+      - name: Pull disposable no-network test image
+        run: docker pull alpine:3.21
+      - name: Syntax-check and smoke-run module hooks in an isolated container
+        run: python3 github-builder/scripts/module_script_smoke.py downloaded/artifact_bundle.zip
+
+  upstream-tests:
+    name: Parallel · source repository tests
+    needs: build
+    if: always() && needs.build.result == 'success' && inputs.test_profile != 'skip'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SOURCE_URL: ${{ inputs.source_url }}
+      SOURCE_REF: ${{ inputs.source_ref }}
+      TEST_PROFILE: ${{ inputs.test_profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js for npm tests
+        if: inputs.test_profile == 'npm-test'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch the same pinned source revision
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source remote add origin "$SOURCE_URL"
+          git -C source fetch --depth=1 origin "$SOURCE_REF"
+          git -C source checkout --detach FETCH_HEAD
+      - name: Run selected upstream tests in an isolated runner
+        run: |
+          set -euo pipefail
+          cd source
+          case "$TEST_PROFILE" in
+            make-test) make test ;;
+            ctest) cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build --parallel 2 && ctest --test-dir build --output-on-failure ;;
+            npm-test) test -f package-lock.json && npm ci && npm test ;;
+            pytest) python3 -m venv "$RUNNER_TEMP/jarvis-test-venv" && "$RUNNER_TEMP/jarvis-test-venv/bin/pip" install pytest && "$RUNNER_TEMP/jarvis-test-venv/bin/python" -m pytest -q ;;
+            *) echo "Unknown test profile" >&2; exit 2 ;;
+          esac
+
+  result-summary:
+    name: Verification summary
+    needs: [build, artifact-integrity, static-review, compatibility-review, module-script-smoke, upstream-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Publish truthful verification summary
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          INTEGRITY_RESULT: ${{ needs.artifact-integrity.result }}
+          STATIC_RESULT: ${{ needs.static-review.result }}
+          COMPAT_RESULT: ${{ needs.compatibility-review.result }}
+          MODULE_SMOKE_RESULT: ${{ needs.module-script-smoke.result }}
+          TEST_RESULT: ${{ needs.upstream-tests.result }}
+        run: |
+          {
+            echo "## Jarvis Android Engineering Lab"
+            echo "| Lane | Result |"
+            echo "|---|---|"
+            echo "| Compilation | ${BUILD_RESULT} |"
+            echo "| Artifact integrity | ${INTEGRITY_RESULT} |"
+            echo "| Static review | ${STATIC_RESULT} |"
+            echo "| Architecture/package review | ${COMPAT_RESULT} |"
+            echo "| Module lifecycle simulation | ${MODULE_SMOKE_RESULT} |"
+            echo "| Upstream tests | ${TEST_RESULT} |"
+            echo
+            echo "Module lifecycle hooks, when present, were syntax-checked and smoke-run in a disposable no-network, non-root container with fake Android paths. This is not a real manager install or device runtime. A successful compile and checks do not prove that a kernel boots or that a module is safe on a physical phone. No device flashing or module activation was performed."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$BUILD_RESULT" != "success" || "$INTEGRITY_RESULT" != "success" || "$STATIC_RESULT" != "success" || "$COMPAT_RESULT" != "success" || "$MODULE_SMOKE_RESULT" != "success" || ( "$TEST_RESULT" != "success" && "$TEST_RESULT" != "skipped" ) ]]; then
+            echo "One or more required verification lanes did not pass." >&2
+            exit 1
+          fi
