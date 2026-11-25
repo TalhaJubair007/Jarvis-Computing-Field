@@ -48,7 +48,7 @@ jobs:
           xz -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.xz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-android-appearance.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/03-quick-settings-tile.patch
-          base64 --decode scripts/patches/beta08/04-android-quiet-voice-wake.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
+          cat scripts/patches/beta08/04-android-quiet-voice-wake-*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
           echo "9d1fc802f0df9448e7ffbede4b8f9437d110f95cc541a60ccba5214cd7e22630  $RUNNER_TEMP/jarvis-beta08-android.patch.xz" | sha256sum -c -
           xz -t "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta08-android.patch.xz" > "$RUNNER_TEMP/jarvis-beta08-android.patch"
