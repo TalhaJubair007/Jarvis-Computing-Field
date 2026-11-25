@@ -6,7 +6,9 @@ on:
       - ".github/workflows/jarvis-native-android.yml"
       - "releases/source-v1.19.0-beta07/**"
       - "scripts/patches/beta07/**"
+      - "scripts/patches/beta08/**"
       - "scripts/verify_beta07.py"
+      - "scripts/verify_beta08.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,7 +36,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/jarvis-android-assistant.tar.gz" -C "$RUNNER_TEMP/jarvis-source"
           test -f "$RUNNER_TEMP/jarvis-source/android-assistant/settings.gradle.kts"
           echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/android-assistant" >> "$GITHUB_ENV"
-      - name: Apply phone-first UI, local actions, independent appearance and quick tile
+      - name: Apply Beta07 baseline and Beta08 quiet, voice and wake fixes
         run: |
           base64 --decode scripts/patches/beta07/00.b64 > "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz"
           echo "1d9c8db44169824a97389f34129eef2e249afbf4fcd9ac867580cbbd05cfa527  $RUNNER_TEMP/jarvis-beta07-ui.patch.xz" | sha256sum -c -
@@ -46,8 +48,13 @@ jobs:
           xz -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.xz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-android-appearance.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/03-quick-settings-tile.patch
-      - name: Verify Beta07 permissions, source and interface composition
-        run: python3 scripts/verify_beta07.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+          base64 --decode scripts/patches/beta08/04-android-quiet-voice-wake.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
+          echo "9d1fc802f0df9448e7ffbede4b8f9437d110f95cc541a60ccba5214cd7e22630  $RUNNER_TEMP/jarvis-beta08-android.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta08-android.patch.xz" > "$RUNNER_TEMP/jarvis-beta08-android.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta08-android.patch"
+      - name: Verify Beta08 permissions, quiet mode, voices, direct actions and wake diagnostics
+        run: python3 scripts/verify_beta08.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for failure diagnosis
         if: always()
         run: |
@@ -66,7 +73,7 @@ jobs:
       - name: Unit tests
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
-      - name: Assemble APK
+      - name: Assemble Beta08 APK
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Verify APK package and signature
@@ -77,10 +84,10 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -q "ai.jarvis.mobile.assistant.debug" "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "1.19.0-beta07-debug" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "1.20.0-beta08-debug" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarvis-android-assistant-1.19.0-beta07-debug
+          name: jarvis-android-assistant-1.20.0-beta08-debug
           path: |
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
