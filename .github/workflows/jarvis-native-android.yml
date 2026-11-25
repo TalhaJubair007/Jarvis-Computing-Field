@@ -41,9 +41,9 @@ jobs:
           xz -dc "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz" > "$RUNNER_TEMP/jarvis-beta07-ui.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta07-ui.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/01-fix-maps-route-test.patch
-          base64 --decode scripts/patches/beta07/02-android-appearance.patch.gz.b64 > "$RUNNER_TEMP/jarvis-android-appearance.patch.gz"
-          gzip -t "$RUNNER_TEMP/jarvis-android-appearance.patch.gz"
-          gzip -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.gz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
+          base64 --decode scripts/patches/beta07/02-android-appearance.patch.xz.b64 > "$RUNNER_TEMP/jarvis-android-appearance.patch.xz"
+          xz -t "$RUNNER_TEMP/jarvis-android-appearance.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.xz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-android-appearance.patch"
       - name: Verify Beta07 permissions, source and interface composition
         run: python3 scripts/verify_beta07.py "$RUNNER_TEMP/jarvis-source/android-assistant"
