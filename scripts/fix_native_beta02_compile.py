@@ -110,4 +110,11 @@ replace_once(
     "Wi-Fi settings parser test expectation",
 )
 
-print("Applied 7 deterministic Android source and test corrections to Jarvis Beta02.")
+replace_once(
+    test_file,
+    '        assertNull(LocalCommandParser.parse("open Wi-Fi settings"))',
+    '',
+    "remove duplicated Wi-Fi assertion from app-launch test",
+)
+
+print("Applied 8 deterministic Android source and test corrections to Jarvis Beta02.")
