@@ -1,0 +1,8 @@
+diff --git a/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt b/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt
+--- a/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt
++++ b/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt
+@@ -282,7 +282,7 @@
+     fun openTtsSettings() {
+-        runCatching { startActivity(Intent(Settings.ACTION_TTS_SETTINGS)) }
++        runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+             .onFailure { runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
