@@ -31,7 +31,7 @@ forbidden={"android.permission.READ_CONTACTS","android.permission.WRITE_CONTACTS
 if forbidden.intersection(permissions): raise SystemExit(f"Excessive permission: {sorted(forbidden.intersection(permissions))}")
 
 g=gradle.read_text()
-if not re.search(r"versionCode\\s*=\\s*9\\b",g) or 'versionName = "1.21.0-beta09"' not in g:
+if not re.search(r"versionCode\s*=\s*9\b",g) or 'versionName = "1.21.0-beta09"' not in g:
     raise SystemExit("Wrong Beta09 version identity")
 u=ui.read_text()
 for s in ("Turn flashlight on","Turn flashlight off","Turn spoken replies on","Turn spoken replies off",
