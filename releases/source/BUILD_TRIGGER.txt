@@ -1,0 +1,1 @@
+Jarvis Android Beta02 source has been assembled in releases/source/chunks/. The workflow must verify SHA-256 before unpacking or building.
