@@ -42,6 +42,18 @@ jobs:
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta07-ui.patch"
       - name: Verify Beta07 permissions, source and interface composition
         run: python3 scripts/verify_beta07.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Export patched source for failure diagnosis
+        if: always()
+        run: |
+          tar -czf "$RUNNER_TEMP/jarvis-android-source-diagnostic.tar.gz" -C "$RUNNER_TEMP/jarvis-source" android-assistant
+          sha256sum "$RUNNER_TEMP/jarvis-android-source-diagnostic.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-android-source-diagnostic
+          path: ${{ runner.temp }}/jarvis-android-source-diagnostic.tar.gz
+          if-no-files-found: error
+          retention-days: 3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
