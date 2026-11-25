@@ -52,7 +52,7 @@ required_ui = (
     "private fun ToolsScreen", "private fun TalkScreen", "private fun LensScreen",
     "Talk to Jarvis", "Search phone tools", "Phone Tools", "Screen Lens",
     "BoxWithConstraints", "phoneToolIcon", "imePadding()",
-    "Appearance & design", "JarvisOrb", "Listening…", "Thinking…", "Speaking…",
+    "Appearance & design", "JarvisOrb", "Listening…", "Thinking with your Jarvis brain…", "Speaking…",
 )
 missing = [token for token in required_ui if token not in source]
 if missing:
