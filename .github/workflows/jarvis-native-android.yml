@@ -9,6 +9,8 @@ on:
       - "scripts/patches/beta08/**"
       - "scripts/verify_beta07.py"
       - "scripts/verify_beta08.py"
+      - "scripts/patches/beta09/**"
+      - "scripts/verify_beta09.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,8 +56,13 @@ jobs:
           xz -dc "$RUNNER_TEMP/jarvis-beta08-android.patch.xz" > "$RUNNER_TEMP/jarvis-beta08-android.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta08-android.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta08/05-fix-tts-settings-action.patch
+          cat scripts/patches/beta09/fix-06-part-*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz"
+          echo "4ebcffe7b24b887a8b21daa171cedb24ea781c54276655d87acae98e2fe72dd1  $RUNNER_TEMP/jarvis-beta09-contextual.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz" > "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
       - name: Verify Beta08 permissions, quiet mode, voices, direct actions and wake diagnostics
-        run: python3 scripts/verify_beta08.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+        run: python3 scripts/verify_beta09.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for failure diagnosis
         if: always()
         run: |
@@ -74,7 +81,7 @@ jobs:
       - name: Unit tests
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
-      - name: Assemble Beta08 APK
+      - name: Assemble Beta09 APK
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Verify APK package and signature
@@ -85,10 +92,10 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -q "ai.jarvis.mobile.assistant.debug" "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "1.20.0-beta08-debug" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "1.21.0-beta09-debug" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarvis-android-assistant-1.20.0-beta08-debug
+          name: jarvis-android-assistant-1.21.0-beta09-debug
           path: |
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
