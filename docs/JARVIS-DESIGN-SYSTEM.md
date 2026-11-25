@@ -1,36 +1,33 @@
-# Jarvis shared design system · Beta06
+# Jarvis design systems 1.19.0 Beta07
 
-The Android phone assistant and Jarvis web workspace are two surfaces of one product. They share the same palette, hierarchy, radius scale, status language and user-facing terms; each keeps navigation suited to its screen size.
+Jarvis has two independent applications: a native Android phone assistant and a responsive web AI workspace. They share the Jarvis identity, product vocabulary and assistant-state language, **not a forced common layout**. Each app has its own visual system and its own theme/design controls.
 
-## Shared visual tokens
+## Android phone assistant
 
-| Token | Value | Use |
-|---|---|---|
-| Background | `#0B1220` | Main canvas |
-| Panel | `#121E2D` | Cards, conversation surface |
-| Raised panel | `#19283B` | Interactive rows, secondary surfaces |
-| Border | `#293C53` | Quiet surface boundaries |
-| Primary text | `#EAF1F9` | Headings and body copy |
-| Muted text | `#9EB0C4` | Helper text and metadata |
-| Primary blue | `#9DC1FF` | Actions, selected states, focus |
-| Violet | `#B8A5FF` | Secondary highlight and identity glow |
-| Mint | `#83D7B2` | Connected, ready and successful states |
+The native Kotlin/Compose app uses a compact, voice-first hierarchy with a persistent five-destination bottom navigation, a prominent living assistant orb, quick actions, grouped Phone Tools, Screen Lens and a dedicated settings/permissions surface.
 
-The interface uses 12/16/24 px radius steps, clear heading/body/meta hierarchy, 8-point spacing increments, restrained glow, and visible focus indicators. Motion respects `prefers-reduced-motion` on the web. Android uses the same color tokens and a compact five-destination navigation row.
+- **Color themes:** Midnight, Aurora, Paper and AMOLED.
+- **Screen designs:** Balanced, Compact and Cinematic.
+- Theme and design are selected independently and persisted in Android preferences.
+- The Android screen presets adjust phone-specific spacing, card treatment, navigation height and assistant-orb scale. They do not change the web workspace.
 
-## Shared product vocabulary
+## Web AI workspace
 
-- **Jarvis**: the assistant and product brand.
-- **Personal AI Workspace**: the web application.
-- **Phone Assistant**: the native Android companion.
-- **Chat**: the conversation surface on both apps.
-- **Screen Lens**: Android assist context and user-selected image/screenshot analysis.
-- **Phone Tools**: Android's grouped, local-first command center.
-- **Jarvis workspace**: the authenticated cloud endpoint shared by both clients.
-- **Free-first routing**: model routing preference; it does not mean every external provider has unlimited free usage.
+The Cloudflare Worker/PWA keeps the wide-screen workspace/navigation model suited to long conversations and specialist workspaces, and collapses to its own mobile navigation on small screens.
 
-Navigation labels, status language, headings and helper text should use these terms consistently. Avoid alternate labels such as "cloud brain", "personal intelligence", or "linked" for the same concepts.
+- **Color themes:** Midnight, Aurora and Paper.
+- **Workspace designs:** Command rail, Focus canvas and Studio wide.
+- Theme and layout are independent controls. Their choices are stored in this browser under the Jarvis web appearance preference; they do not alter Android.
+- The existing specialist tools, conversation history, identity and workspace data remain separate from these appearance preferences.
 
-## Layout roles
+## What “alignment” means
 
-The web workspace keeps a persistent, adaptive desktop sidebar, a compact horizontal mobile tab row, an editorial welcome panel, and consistent cards for its specialist areas. Android keeps a narrow header, five compact destinations, a prominent voice/orb hero, quick actions, grouped Phone Tools, Screen Lens and a dedicated settings/permissions surface.
+Alignment is the quality of composition *inside each app*, not making Android and web look alike. Every surface should keep:
+- consistent spacing and card padding within its own grid;
+- text baselines, labels, icons and controls aligned to shared local component geometry;
+- enough space between artwork, images, headings and supporting copy;
+- a clear heading/body/helper-text hierarchy with readable line lengths;
+- responsive behavior without clipped labels, overlapping controls or horizontal overflow;
+- adequate touch targets, focus indication and reduced-motion support.
+
+A future theme change should only replace the palette. A screen-design change should only select that app's layout tokens and composition. Neither should require rebuilding the other application.
