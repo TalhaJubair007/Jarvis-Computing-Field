@@ -3,7 +3,7 @@ on:
   push:
     branches: ["main", "jarvis/**"]
     paths:
-      - "releases/source/chunks/**"
+      - "releases/source/BUILD_TRIGGER.txt"
       - ".github/workflows/jarvis-native-android.yml"
   workflow_dispatch:
 permissions:
