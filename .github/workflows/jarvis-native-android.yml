@@ -34,13 +34,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/jarvis-android-assistant.tar.gz" -C "$RUNNER_TEMP/jarvis-source"
           test -f "$RUNNER_TEMP/jarvis-source/android-assistant/settings.gradle.kts"
           echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/android-assistant" >> "$GITHUB_ENV"
-      - name: Apply phone-first UI and parser test refinements
+      - name: Apply phone-first UI, parser and independent Android appearance
         run: |
           base64 --decode scripts/patches/beta07/00.b64 > "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz"
           echo "1d9c8db44169824a97389f34129eef2e249afbf4fcd9ac867580cbbd05cfa527  $RUNNER_TEMP/jarvis-beta07-ui.patch.xz" | sha256sum -c -
           xz -dc "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz" > "$RUNNER_TEMP/jarvis-beta07-ui.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta07-ui.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/01-fix-maps-route-test.patch
+          base64 --decode scripts/patches/beta07/02-android-appearance.patch.gz.b64 > "$RUNNER_TEMP/jarvis-android-appearance.patch.gz"
+          gzip -t "$RUNNER_TEMP/jarvis-android-appearance.patch.gz"
+          gzip -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.gz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-android-appearance.patch"
       - name: Verify Beta07 permissions, source and interface composition
         run: python3 scripts/verify_beta07.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for failure diagnosis
