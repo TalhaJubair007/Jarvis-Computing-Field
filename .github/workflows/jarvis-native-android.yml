@@ -6,6 +6,8 @@ on:
       - "releases/source/BUILD_TRIGGER.txt"
       - ".github/workflows/jarvis-native-android.yml"
       - "scripts/patches/beta04/**"
+      - "scripts/patches/beta05/**"
+      - "scripts/verify_beta05.py"
       - "scripts/fix_native_beta02_compile.py"
       - "scripts/fix_native_beta04_tests.py"
   workflow_dispatch:
@@ -43,8 +45,16 @@ jobs:
           echo "15cea77ab7143d705f4143aeaf146e16f70df1cf2748a5556d0874e011486894  $RUNNER_TEMP/jarvis-beta04.patch.xz" | sha256sum -c -
           xz -dc "$RUNNER_TEMP/jarvis-beta04.patch.xz" > "$RUNNER_TEMP/jarvis-beta04.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta04.patch"
+      - name: Apply Beta05 unified phone command center
+        run: |
+          base64 --decode scripts/patches/beta05/00.b64 > "$RUNNER_TEMP/jarvis-beta05.patch.xz"
+          echo "81177a8da7e8ed53fe58cb3d89761a5b226adae775403b0d77c980bd6a2433f2  $RUNNER_TEMP/jarvis-beta05.patch.xz" | sha256sum -c -
+          xz -dc "$RUNNER_TEMP/jarvis-beta05.patch.xz" > "$RUNNER_TEMP/jarvis-beta05.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta05.patch"
       - name: Normalize Beta04 native unit-test expectations
         run: python3 scripts/fix_native_beta04_tests.py "$RUNNER_TEMP/jarvis-source/android-assistant/app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt" "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Verify Beta05 static permissions and capability wiring
+        run: python3 scripts/verify_beta05.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
@@ -64,7 +74,7 @@ jobs:
           grep -q "ai.jarvis.mobile.assistant.debug" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarvis-android-assistant-debug
+          name: jarvis-android-assistant-beta05-debug
           path: |
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
