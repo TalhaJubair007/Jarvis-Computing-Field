@@ -3,7 +3,7 @@ on:
   push:
     branches: ["main", "jarvis/**"]
     paths:
-      - "releases/source/Jarvis-Android-Assistant-1.17.1-beta02-source.zip"
+      - "releases/source/chunks/**"
       - ".github/workflows/jarvis-native-android.yml"
   workflow_dispatch:
 permissions:
@@ -24,12 +24,14 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK 36
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Unpack source
+      - name: Restore Android project source
         run: |
           mkdir -p "$RUNNER_TEMP/jarvis-source"
-          unzip -q releases/source/Jarvis-Android-Assistant-1.17.1-beta02-source.zip -d "$RUNNER_TEMP/jarvis-source"
-          test -f "$RUNNER_TEMP/jarvis-source/Jarvis-Android-Assistant-1.17.1-beta02/android-assistant/settings.gradle.kts"
-          echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/Jarvis-Android-Assistant-1.17.1-beta02/android-assistant" >> "$GITHUB_ENV"
+          cat releases/source/chunks/*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-android-assistant.tar.gz"
+          echo "28839a026354aa815cbb5ab66fd036ec0ba51045a4beb245ecc1b692f43c7e72  $RUNNER_TEMP/jarvis-android-assistant.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/jarvis-android-assistant.tar.gz" -C "$RUNNER_TEMP/jarvis-source"
+          test -f "$RUNNER_TEMP/jarvis-source/android-assistant/settings.gradle.kts"
+          echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/android-assistant" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
