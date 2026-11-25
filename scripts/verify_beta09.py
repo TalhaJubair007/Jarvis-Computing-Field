@@ -53,7 +53,7 @@ if 'LocalAction.Torch(false)' not in tests.read_text() or 'LocalCommandParser.pa
     raise SystemExit("Flashlight-off parser coverage missing")
 
 pt=parser.read_text()
-for s in ("OpenScreenLens","IdentifySong","Turn flashlight off","search this screen","identify song"):
+for s in ("OpenScreenLens","IdentifySong","flashlight\\\\|torch","search this screen","identify song"):
     if s.lower() not in pt.lower(): raise SystemExit(f"Parser action missing: {s}")
 ex=executor.read_text()
 for s in ('getLaunchIntentForPackage("com.shazam.android")',"Shazam on app start","OpenScreenLens","IdentifySong"):
