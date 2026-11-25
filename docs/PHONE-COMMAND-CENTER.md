@@ -1,88 +1,72 @@
-# Jarvis phone command center
+# Jarvis Phone Assistant 1.19.0 Beta07
 
-This document describes the native Android capabilities in Jarvis 1.18.0 Beta05. Local commands are parsed on-device before a prompt is sent to the cloud. Unknown or ambiguous language remains a cloud-assistant request.
+Jarvis is a native Kotlin/Jetpack Compose Android assistant. The phone experience is optimized for one-handed use and voice-first invocation; it is deliberately not a copy of the web workspace.
 
-## Voice and assistant surfaces
+## Launch and invocation
 
-- Android ROLE_ASSISTANT request and VoiceInteractionService / VoiceInteractionSessionService integration.
-- System assistant invocation and tap-to-talk.
-- Continuous speech recognition and spoken replies, with on-device recognition preferred where Android exposes it.
-- Optional, visible-notification local software wake listener. It is opt-in, battery intensive compared with a DSP hotword, and can be stopped from the notification or Settings.
-- Screen Lens using Android assist context and user-selected images. Context is temporary and explicit inclusion is required before upload.
+- Android `ROLE_ASSISTANT` integration with `VoiceInteractionService` and `VoiceInteractionSessionService`. Once selected as the default assistant, Jarvis can be opened through Android's supported assistant gesture or hardware-button entry point, subject to the device manufacturer's configuration.
+- Home-screen launcher entry and a dedicated Quick Settings tile. Add **Jarvis** from the Quick Settings tile editor; tapping it unlocks the device when necessary, opens Jarvis and starts a voice session.
+- Tap-to-talk from the main interface and optional software wake phrases: **Hey Jarvis**, **Okay Jarvis**, **Hello Jarvis**, or **Jarvis**.
+- The wake phrase is explicitly opt-in, uses Android's on-device speech recognizer where available, and runs as a visible microphone foreground service. It is not a hardware DSP hotword and can consume more battery than a system-integrated hotword.
 
-## Local tool families
+## Living voice experience
 
-### Device and settings
+- Streaming speech recognition with partial transcription and on-device recognition preferred when supported; Android's configured recognizer is used as a fallback.
+- Spoken responses through Android Text-to-Speech, with a continuous speak/listen conversation mode and an explicit stop/interrupt path.
+- A reactive molecular assistant orb and live states for idle/ready, listening, thinking, speaking and acting. The screen acknowledges invocation and reports work instead of leaving the user with an unexplained spinner.
+- The orb responds to the current state; motion respects Android's normal power and accessibility behavior.
+- The assistant role, microphone permission, speech-recognizer availability and offline language data are checked before the app promises voice capability.
 
-Flashlight, media volume, battery percentage, internal storage capacity, active network transport, device/Android version, date and time, notification summary, Jarvis app settings, assistant/voice-input settings, and system panels for Wi-Fi, Bluetooth, location, display, sound, battery saver, applications, notifications, privacy, accessibility, storage, date/time, security, input methods, NFC, airplane mode, mobile-data usage and Do Not Disturb.
+## Screen Lens and notifications
+
+- Screen Lens reads Android-provided assist text and screenshot context when the foreground app allows it. A user-selected image or file can also be supplied through Android's system picker.
+- Password/autofill-sensitive text nodes are filtered before temporary screen context is stored. Screen context is short-lived and is only included in a cloud request when the user turns on **Include screen context**.
+- Optional Notification Listener access collects a bounded, in-memory summary for user-requested notification reading. Notifications are not silently uploaded, and the buffer is not a persistent notification archive.
+- Secure windows and some apps can block assist text or screenshots. This is an Android/app privacy boundary, not a Jarvis rendering bug.
+
+## Local Phone Tools
+
+Commands are classified on-device before a prompt is sent to the cloud. The local parser has explicit regression tests for supported actions; unknown or ambiguous language remains a normal assistant request.
+
+### Device and system surfaces
+- Flashlight/torch, media volume up/down, battery status, storage capacity, network transport, device/build information, date and time.
+- Open Android settings panels for Wi-Fi, Bluetooth, location, display, sound, battery, app details, notifications, privacy, accessibility, storage, date/time, security, input methods, NFC, airplane mode, data usage and Do Not Disturb.
+- Open Jarvis's default-assistant, notification-access and voice-input settings.
 
 ### Apps and content
+- Launch installed apps using their visible launcher labels.
+- Open camera, photos, file picker, clock, phone dialer, SMS/MMS app, email app, music app, Maps, calculator, browser, calendar and contacts.
+- Search the web and open Maps/geo searches, including nearby-place searches when the user supplies or grants the necessary location context.
 
-Open installed apps by launcher label; camera, photo picker, Android file picker, clock/alarms, phone dialer, messaging app, email app, music app, maps, calculator, browser, calendar and contacts.
+### Productivity and communication
+- Set alarms and timers through Android's clock handoff.
+- Create calendar event and contact drafts through Android's editor intents.
+- Prepare notes using a supported note-app handoff.
+- Prepare dialer numbers, SMS/MMS, email and share-sheet content. The user reviews the recipient and content in the target app before making the call or sending anything.
 
-### Productivity
+### Media
+- Play/pause, next and previous track requests through Android's active media-key route.
 
-Set alarms and timers; open a prefilled calendar event editor; create a contact draft; send note text to a notes app when one supports Android's create-note intent.
+## Appearance and composition
 
-### Communication and sharing
+Android appearance is independent from the web workspace.
 
-Prepare a dialer number, SMS/MMS draft, email draft or Android share sheet. The user reviews the recipient/content and confirms the final send or call in the system app.
+- **Themes:** Midnight, Aurora, Paper and true-black AMOLED.
+- **Screen designs:** Balanced, Compact and Cinematic.
+- Theme and layout are separate selectors and persist locally in Android preferences. Changing one does not change the other, and neither changes the web app.
+- The internal alignment rules apply to the phone UI itself: readable text hierarchy, consistent baselines, measured spacing, image/orb breathing room, touch-target sizing and adaptive layout for narrow screens.
 
-### Media and discovery
+## Privacy and Android limits
 
-Play, pause, toggle play/pause, next and previous track requests through Android's active media-key route; web search and Maps/geo search.
-
-## Example commands
-
-```text
-Hey Jarvis
-Open settings
-Turn on flashlight
-Open location settings
-Open NFC settings
-Battery status
-Storage status
-Network status
-What phone is this
-Open camera
-Open photos
-Browse files
-Open clock
-Open calculator
-Open calendar
-Create event CSE lab review
-Remind me to submit the assignment
-Create contact Ada Lovelace
-Create note Buy milk
-Open phone
-Call +8801712345678
-Text 01712345678 Hello
-Compose email
-Compose email to ada@example.com subject Hello body Let's meet
-Share text: Hello from Jarvis
-Pause music
-Next track
-Search the web for Android documentation
-Find nearby cafes
-Set alarm for 7:30 pm
-Timer for 5 minutes
-Read notifications
-Stop listening
-```
-
-Use `create event <title>` or `remind me to <task>` for a quick title-only calendar draft. Pick the date, time, location and reminder in the calendar app before saving.
-
-## Privacy and platform boundaries
-
-- Jarvis does not request broad contacts, calendar, SMS, call-log, precise-location or all-files permissions for these tools. Calendar/contact creation uses Android editor intents, and file/photo selection uses Android pickers.
+- Jarvis does not request broad contacts, calendar, SMS, call-log, precise-location or all-files permissions for these tools. Calendar/contact creation uses Android editor intents; files and photos use Android pickers.
 - Calls, SMS, email and sharing are review-first handoffs. Jarvis does not silently place calls or send messages.
-- Wi-Fi, Bluetooth, NFC, airplane mode, location, DND and other protected system toggles are not silently changed. Jarvis opens the corresponding system panel.
-- Notification access is optional and user-enabled. The app's bounded in-memory notification buffer is not automatically uploaded.
-- Flashlight control needs the Camera permission because Android's camera service owns the torch API; the camera stream is not used for image capture by the torch command.
-- App launching depends on Android package visibility and installed app labels. Device manufacturers may hide or rename system settings panels.
-- Android secure windows and apps can deny assist text or screenshots. Google's proprietary Circle to Search SystemUI is not replaceable by a third-party app; Screen Lens is Jarvis's independent alternative.
-- Software wake listening is not a low-power DSP hotword. Android/OEM background restrictions and offline speech-language support vary by device.
+- Protected Wi-Fi, Bluetooth, NFC, airplane-mode, location and Do Not Disturb controls are not silently changed. Jarvis opens their system panels for the user to confirm.
+- Notification access and microphone access are optional user-granted permissions. The wake listener displays Android's foreground microphone notification and can be stopped.
+- Torch use needs Camera permission because Android's camera service owns that API; the torch command does not capture camera images.
+- App discovery and settings-panel availability depend on Android package visibility and OEM implementation. Some manufacturers hide, rename or replace system panels.
+- A normal third-party app cannot replace Google's privileged SystemUI/Circle to Search, acquire hidden always-on DSP hotword access, read every app's private data, or perform unrestricted background UI automation. Those capabilities require privileged system/OEM integration or additional explicit access and cannot honestly be claimed for this build.
+- Local commands can work without a cloud round trip, but generative chat, web search and cloud-backed memory require the configured Worker connection. The Android client is not an entirely offline LLM.
 
-## Not claimed complete in Beta05
+## Verification status
 
-Always-on DSP enrollment, full contacts/calendar database sync, direct notification replies, background proactive routines, unrestricted cross-app UI automation, full offline LLM inference, and parity with privileged Google SystemUI features are not shipped by this release. They require hardware/vendor support, additional user-granted permissions or separate integrations and must be implemented and tested as their own subsystems.
+Beta07's release workflow validates source/permission rules, runs the Android unit tests, assembles the debug APK, verifies APK signing and checks the package/version metadata. The feature set still needs on-device validation on the target phone for OEM assistant gestures, Quick Settings tile appearance, speech language-pack availability, wake-listener reliability and battery behavior.
