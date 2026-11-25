@@ -53,6 +53,7 @@ jobs:
           xz -t "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta08-android.patch.xz" > "$RUNNER_TEMP/jarvis-beta08-android.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta08-android.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta08/05-fix-tts-settings-action.patch
       - name: Verify Beta08 permissions, quiet mode, voices, direct actions and wake diagnostics
         run: python3 scripts/verify_beta08.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for failure diagnosis
