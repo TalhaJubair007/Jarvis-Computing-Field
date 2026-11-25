@@ -32,6 +32,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/jarvis-android-assistant.tar.gz" -C "$RUNNER_TEMP/jarvis-source"
           test -f "$RUNNER_TEMP/jarvis-source/android-assistant/settings.gradle.kts"
           echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/android-assistant" >> "$GITHUB_ENV"
+      - name: Apply verified Kotlin/API compatibility fixes
+        run: python3 scripts/fix_native_beta02_compile.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
