@@ -5,6 +5,7 @@ on:
     paths:
       - "releases/source/BUILD_TRIGGER.txt"
       - ".github/workflows/jarvis-native-android.yml"
+      - "scripts/fix_native_beta02_compile.py"
   workflow_dispatch:
 permissions:
   contents: read
