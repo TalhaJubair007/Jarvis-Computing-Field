@@ -37,9 +37,9 @@ jobs:
         run: python3 scripts/fix_native_beta02_compile.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Apply native Beta04 wake-phrase implementation
         run: |
-          cat scripts/patches/beta04/*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta04.patch.gz"
-          echo "9a61bc019c749f64b9c7cc537cc9425f4eb20c55f07a98b65e779d037e0706e7  $RUNNER_TEMP/jarvis-beta04.patch.gz" | sha256sum -c -
-          gzip -dc "$RUNNER_TEMP/jarvis-beta04.patch.gz" > "$RUNNER_TEMP/jarvis-beta04.patch"
+          cat scripts/patches/beta04/*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta04.patch.xz"
+          echo "1213e5d1307bc7842eacae2826880c2b738445fcf61e3f0c8f3f73d8d31209cb  $RUNNER_TEMP/jarvis-beta04.patch.xz" | sha256sum -c -
+          xz -dc "$RUNNER_TEMP/jarvis-beta04.patch.xz" > "$RUNNER_TEMP/jarvis-beta04.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta04.patch"
       - uses: gradle/actions/setup-gradle@v4
         with:
