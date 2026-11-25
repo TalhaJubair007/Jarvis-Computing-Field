@@ -7,6 +7,7 @@ on:
       - ".github/workflows/jarvis-native-android.yml"
       - "scripts/patches/beta04/**"
       - "scripts/fix_native_beta02_compile.py"
+      - "scripts/fix_native_beta04_tests.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +43,8 @@ jobs:
           echo "15cea77ab7143d705f4143aeaf146e16f70df1cf2748a5556d0874e011486894  $RUNNER_TEMP/jarvis-beta04.patch.xz" | sha256sum -c -
           xz -dc "$RUNNER_TEMP/jarvis-beta04.patch.xz" > "$RUNNER_TEMP/jarvis-beta04.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta04.patch"
+      - name: Normalize Beta04 native unit-test expectations
+        run: python3 scripts/fix_native_beta04_tests.py "$RUNNER_TEMP/jarvis-source/android-assistant/app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
