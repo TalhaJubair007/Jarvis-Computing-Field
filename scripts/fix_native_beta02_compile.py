@@ -103,18 +103,15 @@ source = source.replace(method_marker, method + method_marker, 1)
 voice_session.write_text(source, encoding="utf-8")
 
 test_file = project / "app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt"
-replace_once(
-    test_file,
-    '        assertNull(LocalCommandParser.parse("open Wi-Fi settings"))',
-    '        assertEquals(LocalAction.WifiSettings, LocalCommandParser.parse("open Wi-Fi settings"))',
-    "Wi-Fi settings parser test expectation",
+wifi_assertion = '        assertNull(LocalCommandParser.parse("open Wi-Fi settings"))'
+wifi_test = test_file.read_text(encoding="utf-8")
+wifi_count = wifi_test.count(wifi_assertion)
+if wifi_count < 1:
+    raise SystemExit("Wi-Fi settings parser test expectation: no stale assertion found")
+wifi_test = wifi_test.replace(
+    wifi_assertion,
+    '        assertEquals(LocalAction.WifiSettings, LocalCommandParser.parse("open Wi-Fi settings"))'
 )
+test_file.write_text(wifi_test, encoding="utf-8")
 
-replace_once(
-    test_file,
-    '        assertNull(LocalCommandParser.parse("open Wi-Fi settings"))',
-    '',
-    "remove duplicated Wi-Fi assertion from app-launch test",
-)
-
-print("Applied 8 deterministic Android source and test corrections to Jarvis Beta02.")
+print(f"Applied 8 deterministic Android source and test corrections to Jarvis Beta02 (updated {wifi_count} Wi-Fi assertions).")
