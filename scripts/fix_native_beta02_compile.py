@@ -102,4 +102,12 @@ if source.count(method_marker) != 1:
 source = source.replace(method_marker, method + method_marker, 1)
 voice_session.write_text(source, encoding="utf-8")
 
-print("Applied 6 deterministic fixes to Jarvis Android Beta02 source.")
+test_file = project / "app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt"
+replace_once(
+    test_file,
+    '        assertNull(LocalCommandParser.parse("open Wi-Fi settings"))',
+    '        assertEquals(LocalAction.WifiSettings, LocalCommandParser.parse("open Wi-Fi settings"))',
+    "Wi-Fi settings parser test expectation",
+)
+
+print("Applied 7 deterministic Android source and test corrections to Jarvis Beta02.")
