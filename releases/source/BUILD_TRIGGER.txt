@@ -1,1 +1,2 @@
 Jarvis Android Beta02 source has been assembled in releases/source/chunks/. The workflow must verify SHA-256 before unpacking or building.
+Source export triggered for wake listener and Android voice repair: 2026-11-26T23:10:30Z
