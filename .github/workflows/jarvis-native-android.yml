@@ -54,6 +54,10 @@ jobs:
       - name: Assemble APK
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Archive restored Android source for wake and voice review
+        run: |
+          cd "$RUNNER_TEMP/jarvis-source"
+          zip -qr "$RUNNER_TEMP/jarvis-android-assistant-source.zip" android-assistant
       - name: Verify APK
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: |
@@ -69,5 +73,6 @@ jobs:
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
             ${{ env.ANDROID_PROJECT }}/app/build/test-results/testDebugUnitTest/**
+            $RUNNER_TEMP/jarvis-android-assistant-source.zip
           if-no-files-found: error
           retention-days: 30
