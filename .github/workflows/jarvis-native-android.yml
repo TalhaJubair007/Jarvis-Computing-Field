@@ -6,6 +6,7 @@ on:
       - "releases/source/BUILD_TRIGGER.txt"
       - ".github/workflows/jarvis-native-android.yml"
       - "scripts/patches/beta04/**"
+      - "scripts/patches/beta05/**"
       - "scripts/fix_native_beta02_compile.py"
       - "scripts/fix_native_beta04_tests.py"
   workflow_dispatch:
@@ -43,6 +44,10 @@ jobs:
           echo "15cea77ab7143d705f4143aeaf146e16f70df1cf2748a5556d0874e011486894  $RUNNER_TEMP/jarvis-beta04.patch.xz" | sha256sum -c -
           xz -dc "$RUNNER_TEMP/jarvis-beta04.patch.xz" > "$RUNNER_TEMP/jarvis-beta04.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta04.patch"
+      - name: Apply native Beta05 wake, voice and assistant interaction fixes
+        run: |
+          base64 --decode scripts/patches/beta05/android-assistant.patch.xz.b64 | xz -dc > "$RUNNER_TEMP/jarvis-beta05.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta05.patch"
       - name: Normalize Beta04 native unit-test expectations
         run: python3 scripts/fix_native_beta04_tests.py "$RUNNER_TEMP/jarvis-source/android-assistant/app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt" "$RUNNER_TEMP/jarvis-source/android-assistant"
       - uses: gradle/actions/setup-gradle@v4
