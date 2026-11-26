@@ -11,8 +11,8 @@ main = (base / "java/ai/jarvis/mobile/assistant/MainActivity.kt").read_text(enco
 
 if "versionCode = 10" not in gradle or 'versionName = "1.22.0-beta10"' not in gradle:
     raise SystemExit("Wrong Beta10 version identity")
-if "readTimeout = 240_000" not in api:
-    raise SystemExit("Android chat client still has the old 90-second read timeout")
+if "readTimeout = 300_000" not in api:
+    raise SystemExit("Android chat client still has the old client read timeout")
 if "Jarvis-Android-Assistant/1.22.0-beta10" not in api:
     raise SystemExit("Android API client version marker is stale")
 
