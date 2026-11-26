@@ -65,6 +65,7 @@ jobs:
           cp "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz" "$RUNNER_TEMP/source-export/"
           cd "$RUNNER_TEMP/source-export"
           zip -q jarvis-android-assistant-source.zip jarvis-android-assistant-source.tar.gz
+          cp jarvis-android-assistant-source.zip "$RUNNER_TEMP/jarvis-android-assistant-source.zip"
           unzip -l jarvis-android-assistant-source.zip
       - name: Verify APK
         working-directory: ${{ env.ANDROID_PROJECT }}
