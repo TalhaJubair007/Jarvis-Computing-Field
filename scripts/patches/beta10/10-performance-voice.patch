@@ -43,7 +43,7 @@
 -            val displayLabel = if (feminine) "Feminine voice${number?.let { " $it" }.orEmpty()}" else
 +            val identity = clean
 +                .replace(Regex("(?i)\\b(?:female|woman|fem|girl|local|network)\\b"), "")
-+                .replace(Regex("(?i)^\${Regex.escape(voice.locale.toLanguageTag().replace("-", " "))}\\s*"), "")
++                .replace(Regex("(?i)^${Regex.escape(voice.locale.toLanguageTag().replace("-", " "))}\\s*"), "")
 +                .replace(Regex("\\s+"), " ").trim()
 +            val displayLabel = if (feminine) "Feminine · ${identity.ifBlank { number?.let { "Voice $it" } ?: "Voice" }}" else
                  clean.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
