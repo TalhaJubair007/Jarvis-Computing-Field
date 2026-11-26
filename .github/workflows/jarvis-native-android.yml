@@ -56,8 +56,16 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Archive restored Android source for wake and voice review
         run: |
-          cd "$RUNNER_TEMP/jarvis-source"
-          zip -qr "$RUNNER_TEMP/jarvis-android-assistant-source.zip" android-assistant
+          SOURCE="$RUNNER_TEMP/jarvis-source/android-assistant"
+          test -d "$SOURCE/app/src/main/java"
+          test -f "$SOURCE/app/src/main/AndroidManifest.xml"
+          tar -czf "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz" -C "$RUNNER_TEMP/jarvis-source" android-assistant
+          test -s "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz"
+          mkdir -p "$RUNNER_TEMP/source-export"
+          cp "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz" "$RUNNER_TEMP/source-export/"
+          cd "$RUNNER_TEMP/source-export"
+          zip -q jarvis-android-assistant-source.zip jarvis-android-assistant-source.tar.gz
+          unzip -l jarvis-android-assistant-source.zip
       - name: Verify APK
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: |
