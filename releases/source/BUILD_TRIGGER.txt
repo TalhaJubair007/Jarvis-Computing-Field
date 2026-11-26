@@ -2,3 +2,4 @@ Jarvis Android Beta02 source has been assembled in releases/source/chunks/. The 
 Source export triggered for wake listener and Android voice repair: 2026-11-26T23:10:30Z
 Verified source archive packaging retry: 2026-11-26T23:12:00Z
 Include the Android source archive in the uploaded artifact: 2026-11-26T23:15:30Z
+Upload source bundle from repository workspace path: 2026-11-26T23:20:00Z
