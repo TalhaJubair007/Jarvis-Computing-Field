@@ -63,9 +63,9 @@ jobs:
           xz -t "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz" > "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
-          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta10/10-performance-voice.patch
       - name: Verify Beta08 permissions, quiet mode, voices, direct actions and wake diagnostics
         run: python3 scripts/verify_beta09.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta10/10-performance-voice.patch
       - name: Verify Beta10 adaptive response and voice studio
         run: python3 scripts/verify_beta10.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for failure diagnosis
