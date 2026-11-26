@@ -5,7 +5,7 @@
              requestMethod = method
              connectTimeout = 15_000
 -            readTimeout = 90_000
-+            readTimeout = 240_000
++            readTimeout = 300_000
              useCaches = false
              setRequestProperty("Accept", "application/json")
 -            setRequestProperty("User-Agent", "Jarvis-Android-Assistant/1.17")
