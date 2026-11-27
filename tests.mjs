@@ -32,25 +32,66 @@ test('owner-only guard ignores other Telegram users', async () => {
     assert.equal(calls.length, 0);
   } finally { globalThis.fetch = original; }
 });
-test('kernel command dispatches only a fixed workflow with validated arguments', async () => {
+test('natural-language kernel build routes through Jarvis and the universal multi-source workflow', async () => {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
     calls.push({ url: String(url), options });
+    if (String(url).includes('/api/bot/chat')) {
+      return new Response(JSON.stringify({ answer: '{"task":"kernel","source_ref":"","device":"onyx","target":"","kernel_version":"6.12"}' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
     return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
-  const env = { TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123', GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner', GITHUB_REPO: 'builder', GITHUB_REF: 'main' };
+  const env = {
+    TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
+    JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared',
+    GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner',
+    GITHUB_REPO: 'https://github.com/owner/builder.git', GITHUB_REF: '\\tmain'
+  };
   try {
-    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/kernelrepo https://github.com/a/kernel.git main vendor/device_defconfig onyx' });
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip' });
     const dispatch = calls.find(c => c.url.includes('/dispatches'));
     assert.ok(dispatch);
-    assert.match(dispatch.url, /kernel-build\.yml\/dispatches$/);
+    assert.match(dispatch.url, /jarvis-universal-builder\.yml\/dispatches$/);
     const body = JSON.parse(dispatch.options.body);
-    assert.equal(body.inputs.repo_url, 'https://github.com/a/kernel.git');
-    assert.equal(body.inputs.defconfig, 'vendor/device_defconfig');
-    assert.equal(body.inputs.build_jobs, '2');
+    assert.equal(body.ref, 'main');
+    assert.equal(body.inputs.task, 'kernel');
+    assert.equal(body.inputs.source_mode, 'source');
+    assert.equal(body.inputs.source_url, 'https://sourceforge.net/projects/example/files/kernel.zip');
+    assert.equal(body.inputs.source_ref, '');
+    assert.equal(body.inputs.device, 'onyx');
+    assert.equal(body.inputs.target, '');
+    assert.equal(body.inputs.mode, 'auto');
+    assert.equal(body.inputs.kernel_version, '6.12');
+    assert.equal('request_id' in body.inputs, false);
     assert.ok(calls.some(c => c.url.includes('/sendMessage')));
+  } finally { globalThis.fetch = original; }
+});
+test('from-zero build requires no source URL and defaults to a starter project', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (String(url).includes('/api/bot/chat')) {
+      return new Response(JSON.stringify({ answer: '{"task":"android-app","source_ref":"","device":"","target":"","kernel_version":"6.12"}' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const env = {
+    TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
+    JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared',
+    GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner', GITHUB_REPO: 'builder', GITHUB_REF: 'main'
+  };
+  try {
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build create a small Android app from zero' });
+    const dispatch = calls.find(c => c.url.includes('/dispatches'));
+    const body = JSON.parse(dispatch.options.body);
+    assert.equal(body.inputs.task, 'android-app');
+    assert.equal(body.inputs.source_mode, 'from-zero');
+    assert.equal(body.inputs.source_url, '');
+    assert.equal(body.inputs.source_ref, '');
   } finally { globalThis.fetch = original; }
 });
 test('general AI shortcut routes to existing Jarvis Worker API', async () => {
