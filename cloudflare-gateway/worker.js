@@ -84,14 +84,89 @@ async function github(env, path, options = {}) {
   if (!r.ok) throw new Error(`GitHub API failed (${r.status}): ${String(body.message || "request rejected").slice(0, 220)}`);
   return body;
 }
-async function dispatch(env, workflow, inputs) {
+async function dispatch(env, workflow, inputs, includeRequestId = true) {
   const owner = encodeURIComponent(env.GITHUB_OWNER);
   const repo = encodeURIComponent(env.GITHUB_REPO);
   const ref = env.GITHUB_REF || "main";
+  const payloadInputs = { ...inputs };
+  if (includeRequestId) payloadInputs.request_id = crypto.randomUUID();
   await github(env, `/repos/${owner}/${repo}/actions/workflows/${workflow}/dispatches`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ref, inputs: { ...inputs, request_id: crypto.randomUUID() } })
+    body: JSON.stringify({ ref, inputs: payloadInputs })
   });
+}
+function extractJsonObject(raw) {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("Jarvis could not form a build plan. Try saying what type you want to build, or include a source link.");
+  return JSON.parse(raw.slice(start, end + 1));
+}
+function sourceLinkFromText(raw) {
+  const matches = raw.match(/https:\/\/[^\s<>"']+/g) || [];
+  if (!matches.length) return "";
+  const link = matches[0].replace(/[),.;!?]+$/g, "");
+  let u;
+  try { u = new URL(link); } catch { throw new Error("The source link is not a valid HTTPS URL."); }
+  if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.port && u.port !== "443") {
+    throw new Error("Use a public HTTPS link without embedded login credentials.");
+  }
+  return u.toString();
+}
+async function buildFromNaturalLanguage(env, userId, chatId, request) {
+  const planningPrompt = [
+    "You are the Jarvis build-lab router. Classify the user's build request.",
+    "Return ONLY one JSON object, no markdown and no explanation.",
+    "Fields: task (one of android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref (string or empty), device (string or empty), target (string or empty), kernel_version (string, default 6.12).",
+    "Do not invent URLs. The gateway will extract the exact HTTPS URL from the user's message.",
+    "Do not invent a kernel defconfig or KPM subdirectory. Leave target empty unless the user explicitly supplied one.",
+    "For a request to create a new Android app, classify android-app. For script-only Magisk/KernelSU/APatch packages, classify module-zip.",
+    "For Linux kernel source compilation, classify kernel. For Zygisk native modules, classify zygisk. For APatch/KernelPatch modules, classify kpm.",
+    "Full AOSP/ROM requests classify aosp. Be conservative.",
+    "User request: " + request.slice(0, 6500)
+  ].join("\n");
+  const answer = await askJarvis(env, userId, planningPrompt, "reasoning", false);
+  let plan;
+  try { plan = extractJsonObject(answer); }
+  catch { throw new Error("Jarvis couldn't parse the build plan. Try /build followed by a plain description such as 'build a kernel for POCO F7 from https://…'."); }
+  const allowed = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
+  const task = String(plan.task || "").toLowerCase();
+  if (!allowed.has(task)) throw new Error("Jarvis couldn't identify the build type. Say Android app, kernel, Zygisk, KPM, module ZIP or AOSP in your request.");
+  const source_url = sourceLinkFromText(request);
+  const source_mode = source_url ? "source" : "from-zero";
+  const source_ref = String(plan.source_ref || "").trim();
+  if (source_ref && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(source_ref) || source_ref.includes(".."))) {
+    throw new Error("The detected branch/tag is not valid. Leave it out to use the source default.");
+  }
+  const device = String(plan.device || "").slice(0, 80);
+  let target = String(plan.target || "").trim();
+  if (target && (!/^[A-Za-z0-9_./:+-]{1,140}$/.test(target) || target.split("/").includes(".."))) target = "";
+  let kernel_version = String(plan.kernel_version || "6.12").trim();
+  if (!/^\d+\.\d+(?:\.\d+)?$/.test(kernel_version)) kernel_version = "6.12";
+  if (task === "aosp") {
+    if (!env.AOSP_SELF_HOSTED_ENABLED || env.AOSP_SELF_HOSTED_ENABLED !== "true") {
+      return send(env, chatId, "Jarvis identified an AOSP/ROM build. That lab needs its dedicated Linux x86-64 runner (at least 64 GB RAM and 400 GB free disk) and a device manifest/target. It cannot safely invent the device tree or vendor blobs. Send /aosp help or provide the manifest and exact lunch target.");
+    }
+    return send(env, chatId, "AOSP is available through the dedicated /aosp workflow. It still needs a manifest and exact lunch target; use /aosp <manifest-url> <branch> <lunch-target> [workspace] [goal].");
+  }
+  const inputs = {
+    task,
+    source_mode,
+    source_url,
+    source_ref,
+    project_brief: request.slice(0, 6500),
+    mode: "auto",
+    device,
+    target,
+    abis: "arm64-v8a",
+    kernel_version
+  };
+  await dispatch(env, "jarvis-universal-builder.yml", inputs, false);
+  const sourceDescription = source_url ? "the supplied public source link" : "a generated starter/upstream foundation";
+  const targetDescription = target ? "Target: " + target : "Device/target discovery will be automatic where possible.";
+  const note = task === "kernel" && !source_url
+    ? "\nThis is a generic upstream ARM64 starter build, not a POCO/F-series boot-ready kernel."
+    : "";
+  return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription + "\n" + targetDescription + "\nNo branch or commit is required when the source default is suitable." + note + "\nUse /status to follow the build and /job <run-id> for details.");
 }
 async function askJarvis(env, userId, prompt, task, research) {
   if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
@@ -124,6 +199,12 @@ function help() {
     "Modes: general, reasoning, writing, research, math, study, coding, security, data, translation, summarization, planning, creative, health, legal, finance, travel, shopping, presentation.",
     "Shortcuts: /code /study /math /write /think /data /translate /summarize /plan /creative /travel /shop /present /security /health /legal /finance.",
     "Conversation: /new resets Telegram chat history in Jarvis.",
+    "",
+    "Simple build: /build <describe what you want, and paste a source/download link if you have one>",
+    "Examples: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
+    "/build create a basic Android app from zero",
+    "/build create a simple module ZIP from zero",
+    "Jarvis identifies the lab, accepts public Git or archive links, uses defaults, and discovers kernel defconfigs when possible.",
     "",
     "Kernel: /kernelrepo <https-repo> <branch> <arm64_defconfig> [workspace]",
     "Zygisk: /zygiskrepo <https-repo> <branch> [workspace] [abi-list]",
@@ -163,6 +244,10 @@ async function handleText(env, message) {
   if (command === "/job") {
     const [id] = parseArgs(argument); if (!id) throw new Error("Usage: /job <GitHub Actions run-id>");
     return send(env, chatId, await jobText(env, id));
+  }
+  if (command === "/build") {
+    if (!argument) return send(env, chatId, "Tell Jarvis what to build. You can include a public Git, SourceForge, Dropbox, Google Drive or direct archive link. Example: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip. For a clean project: /build create an Android app from zero.");
+    return buildFromNaturalLanguage(env, fromId, chatId, argument);
   }
   const args = parseArgs(argument);
   if (command === "/aosp") {
