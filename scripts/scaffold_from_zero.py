@@ -12,6 +12,8 @@ def write(root: Path, name: str, data: str):
     path=root/name
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(data,encoding="utf-8")
+    if name.endswith(".sh"):
+        path.chmod(path.stat().st_mode | 0o111)
     return path
 
 def android_app(root: Path, brief: str, app_name: str):
@@ -21,7 +23,7 @@ rootProject.name = "JarvisGeneratedApp"
 include(":app")
 ''')
     write(root,"build.gradle.kts",'''plugins {
-    id("com.android.application") version "8.7.3" apply false
+    id("com.android.application") version "8.9.1" apply false
 }
 ''')
     write(root,"gradle.properties",'''org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
