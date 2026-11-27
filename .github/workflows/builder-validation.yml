@@ -1,0 +1,36 @@
+name: Jarvis Builder Validation
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/*.py"
+      - ".github/workflows/jarvis-universal-builder.yml"
+      - ".github/workflows/builder-validation.yml"
+      - "cloudflare-gateway/worker.js"
+      - "tests.mjs"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python helper scripts
+        run: python -m py_compile scripts/*.py
+      - name: Validate source-free project scaffolds
+        run: |
+          set -euo pipefail
+          python scripts/scaffold_from_zero.py --task android-app --brief "Validation starter" --output "$RUNNER_TEMP/android-starter"
+          test -s "$RUNNER_TEMP/android-starter/app/src/main/java/dev/jarvis/generated/MainActivity.java"
+          python scripts/scaffold_from_zero.py --task module-zip --brief "Validation starter" --output "$RUNNER_TEMP/module-starter"
+          test -x "$RUNNER_TEMP/module-starter/customize.sh"
+          bash -n "$RUNNER_TEMP/module-starter/customize.sh"
+          bash -n "$RUNNER_TEMP/module-starter/service.sh"
+      - name: Validate Telegram gateway syntax and tests
+        run: |
+          node --check cloudflare-gateway/worker.js
+          node --test tests.mjs
