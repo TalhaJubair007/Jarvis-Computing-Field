@@ -1,0 +1,175 @@
+name: Jarvis Universal Builder
+run-name: Jarvis · ${{ inputs.task }} · ${{ github.run_number }}
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Choose what to build. Auto detects supported project types.
+        required: true
+        type: choice
+        options: [auto, android-app, kernel, zygisk, kpm, module-zip]
+        default: auto
+      source_url:
+        description: Paste a public source repository or downloadable archive link. GitHub is not required.
+        required: true
+        type: string
+      source_ref:
+        description: Optional Git branch, tag or commit. Leave blank for the source default or an archive.
+        required: false
+        type: string
+        default: ""
+      mode:
+        description: Auto builds when a safe target can be identified; Inspect only lists options.
+        required: true
+        type: choice
+        options: [auto, inspect, build]
+        default: auto
+      device:
+        description: Optional device codename/model to help match a kernel defconfig.
+        required: false
+        type: string
+        default: ""
+      target:
+        description: Optional exact defconfig path or KPM project directory. Usually leave blank.
+        required: false
+        type: string
+        default: ""
+      abis:
+        description: Native Android ABIs for Zygisk.
+        required: true
+        type: choice
+        options: [arm64-v8a, "arm64-v8a,armeabi-v7a", "arm64-v8a,x86_64"]
+        default: arm64-v8a
+      jobs:
+        description: Parallel build jobs. Keep 2 on the free runner.
+        required: true
+        type: choice
+        options: ["1", "2", "3", "4"]
+        default: "2"
+      run_tests:
+        description: Run Gradle Android unit tests when available.
+        required: true
+        type: boolean
+        default: false
+      request_id:
+        description: Filled automatically by Jarvis. Manual launches may leave this as manual.
+        required: false
+        type: string
+        default: manual
+
+permissions:
+  contents: read
+concurrency:
+  group: jarvis-universal-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout Jarvis helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install common build tools
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/share/powershell /usr/local/share/chromium || true
+          sudo apt-get clean
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf git git-lfs lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+          df -h /
+      - name: Prepare Java and Android SDK
+        if: inputs.task == 'android-app' || inputs.task == 'auto'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK
+        if: inputs.task == 'android-app' || inputs.task == 'auto'
+        uses: android-actions/setup-android@v4
+      - name: Install Android platforms
+        if: inputs.task == 'android-app' || inputs.task == 'auto'
+        run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+      - name: Install Android NDK r30 for Zygisk
+        if: inputs.task == 'zygisk'
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+          mkdir -p "$RUNNER_TEMP/ndk"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/ndk"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/ndk/android-ndk-r30" >> "$GITHUB_ENV"
+      - name: Install AArch64 GCC for KPM
+        if: inputs.task == 'kpm'
+        run: |
+          set -euo pipefail
+          version=15.2.1-1.1
+          archive="xpack-aarch64-none-elf-gcc-\${version}-linux-x64.tar.gz"
+          base="https://sourceforge.net/projects/aarch64-none-elf-gcc-xpack/files/v\${version}"
+          curl -fL --retry 3 "$base/$archive.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
+          echo "b3f2da34981f293ae3d683f3b616f05c77d5453fd4b4c195f4c9e8e640971dec  $RUNNER_TEMP/toolchain.sha" | sha256sum -c -
+          expected="$(grep -Eo '[a-fA-F0-9]{64}' "$RUNNER_TEMP/toolchain.sha" | head -1)"
+          curl -fL --retry 3 "$base/$archive/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
+          echo "$expected  $RUNNER_TEMP/toolchain.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          compiler="$(find "$RUNNER_TEMP/toolchain" -type f -name aarch64-none-elf-gcc -perm -u+x -print -quit)"
+          test -n "$compiler"
+          echo "KPM_TOOLCHAIN_BIN=$(dirname "$compiler")" >> "$GITHUB_ENV"
+      - name: Fetch source from the supplied public link
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/source" --metadata "$RUNNER_TEMP/source-metadata.json"
+          python3 - <<'PY'
+          import json,os
+          data=json.load(open(os.environ["RUNNER_TEMP"]+"/source-metadata.json",encoding="utf-8"))
+          with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as f:
+              f.write("SOURCE_REVISION="+data["source_revision_or_digest"]+"\n")
+          PY
+      - name: Auto-detect, build and security-review
+        env:
+          TASK: ${{ inputs.task }}
+          MODE: ${{ inputs.mode }}
+          DEVICE: ${{ inputs.device }}
+          TARGET: ${{ inputs.target }}
+          ABIS: ${{ inputs.abis }}
+          JOBS: ${{ inputs.jobs }}
+          RUN_TESTS: ${{ inputs.run_tests }}
+        run: |
+          set -euo pipefail
+          python3 scripts/universal_build.py --source "$RUNNER_TEMP/source" --task "$TASK" --mode "$MODE" --device "$DEVICE" --target "$TARGET" --abis "$ABIS" --jobs "$JOBS" --run-tests "$RUN_TESTS" --output "$RUNNER_TEMP/result"
+      - name: Preserve safe run metadata
+        if: always()
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          TASK: ${{ inputs.task }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          python3 - <<'PY'
+          import json,os,pathlib
+          from urllib.parse import urlsplit,urlunsplit
+          u=urlsplit(os.environ.get("SOURCE_URL",""))
+          safe=urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "",""))
+          obj={"task":os.environ.get("TASK"),"source":safe,"request_id":os.environ.get("REQUEST_ID"),"run_url":os.environ.get("GITHUB_SERVER_URL","")+"/"+os.environ.get("GITHUB_REPOSITORY","")+"/actions/runs/"+os.environ.get("GITHUB_RUN_ID","")}
+          pathlib.Path(os.environ["RUNNER_TEMP"]+"/result/run-info.json").write_text(json.dumps(obj,indent=2),encoding="utf-8")
+          PY
+          if [ -f "$RUNNER_TEMP/source-metadata.json" ]; then cp "$RUNNER_TEMP/source-metadata.json" "$RUNNER_TEMP/result/"; fi
+      - name: Upload result and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-universal-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/jarvis-build-output.zip
+            ${{ runner.temp }}/jarvis-build-output.zip.sha256
+            ${{ runner.temp }}/result/**
+            ${{ runner.temp }}/source-metadata.json
+          if-no-files-found: warn
+          retention-days: 14
