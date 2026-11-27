@@ -13,6 +13,7 @@ on:
       - "scripts/verify_beta09.py"
       - "scripts/patches/beta10/**"
       - "scripts/verify_beta10.py"
+      - "scripts/patches/wake-hotfix/**"
   workflow_dispatch:
 permissions:
   contents: read
@@ -69,7 +70,15 @@ jobs:
         run: patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta10/10-performance-voice.patch
       - name: Verify Beta10 adaptive response and voice studio
         run: python3 scripts/verify_beta10.py "$RUNNER_TEMP/jarvis-source/android-assistant"
-      - name: Export patched source for failure diagnosis
+      - name: Unpack Hey Jarvis offline-model hotfix tools
+        run: |
+          base64 --decode scripts/patches/wake-hotfix/wake-hotfix-tools.zip.b64 > "$RUNNER_TEMP/wake-hotfix-tools.zip"
+          unzip -q "$RUNNER_TEMP/wake-hotfix-tools.zip" -d "$RUNNER_TEMP/wake-hotfix-tools"
+      - name: Apply Hey Jarvis offline-model hotfix and Jarvis product label
+        run: python3 "$RUNNER_TEMP/wake-hotfix-tools/apply_wake_hotfix.py" "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Verify Hey Jarvis lifecycle and stable product version
+        run: python3 "$RUNNER_TEMP/wake-hotfix-tools/verify_wake_hotfix.py" "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Export patched source for diagnosis
         if: always()
         run: |
           tar -czf "$RUNNER_TEMP/jarvis-android-source-diagnostic.tar.gz" -C "$RUNNER_TEMP/jarvis-source" android-assistant
@@ -77,7 +86,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: jarvis-android-source-diagnostic-beta10
+          name: jarvis-source-diagnostic-wake-hotfix-${{ github.run_number }}
           path: ${{ runner.temp }}/jarvis-android-source-diagnostic.tar.gz
           if-no-files-found: error
           retention-days: 3
@@ -87,10 +96,10 @@ jobs:
       - name: Unit tests
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
-      - name: Assemble Beta10 APK
+      - name: Assemble Jarvis debug APK (existing product version)
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Verify APK package and signature
+      - name: Verify APK package, product label, version and signature
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -98,10 +107,11 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -q "ai.jarvis.mobile.assistant.debug" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "application-label:'Jarvis'" "$RUNNER_TEMP/apk-badging.txt"
           grep -q "1.22.0-beta10-debug" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarvis-android-assistant-1.22.0-beta10-debug
+          name: jarvis-wake-hotfix-debug-${{ github.run_number }}
           path: |
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
