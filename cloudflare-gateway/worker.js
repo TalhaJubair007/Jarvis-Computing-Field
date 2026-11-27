@@ -206,9 +206,11 @@ function help() {
     "/build create a simple module ZIP from zero",
     "Jarvis identifies the lab, accepts public Git or archive links, uses defaults, and discovers kernel defconfigs when possible.",
     "",
-    "Kernel: /kernelrepo <https-repo> <branch> <arm64_defconfig> [workspace]",
-    "Zygisk: /zygiskrepo <https-repo> <branch> [workspace] [abi-list]",
-    "APatch KPM: /kpmrepo <https-repo> <branch> [workspace] [kpms/subdir]",
+    "Simple build: /build <describe what you want; paste a source or download link if you have one>",
+    "Examples: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
+    "/build create an Android app from zero",
+    "/build create a module ZIP from zero",
+    "Shortcut builders: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
     "Build status: /status. Details: /job <run-id>.",
     "",
     "AOSP: /aosp needs AOSP_SELF_HOSTED_ENABLED=true and a registered 64 GB / 400 GB self-hosted x86-64 runner; it is disabled by default. Current AOSP baseline: 64 GB RAM + 400 GB free disk. Use university HPC or an authorized self-hosted runner.",
@@ -267,29 +269,19 @@ Goal: ${goal}
 Use /status to monitor it.`);
   }
   if (command === "/kernelrepo") {
-    if (args.length < 3 || args.length > 4) throw new Error("Usage: /kernelrepo <https-repo> <branch> <arm64_defconfig> [workspace]");
-    const repo_url = validRepo(args[0]), branch = validBranch(args[1]), defconfig = configName(args[2]);
-    const workspace_name = validName(args[3] || "kernel-build");
-    await dispatch(env, "kernel-build.yml", { repo_url, branch, defconfig, workspace_name, build_jobs: "2" });
-    return send(env, chatId, `Kernel build dispatched to GitHub Actions.\nRepository: ${repo_url}\nBranch: ${branch}\nDefconfig: ${defconfig}\nWorkspace: ${workspace_name}\nUse /status to find the run ID. Build output will be sent back here when finished.`);
+    if (!argument) throw new Error("Usage: /kernelrepo <source link> [optional device/branch details]. You no longer need to know the defconfig.");
+    return buildFromNaturalLanguage(env, fromId, chatId, "Build an ARM64 Linux kernel from this source. Discover the right device config automatically; do not guess one. " + argument);
   }
   if (command === "/zygiskrepo") {
-    if (args.length < 2 || args.length > 4) throw new Error("Usage: /zygiskrepo <https-repo> <branch> [workspace] [arm64-v8a,armeabi-v7a]");
-    const repo_url = validRepo(args[0]), branch = validBranch(args[1]);
-    const workspace_name = validName(args[2] || "zygisk-module");
-    const abis = (args[3] || "arm64-v8a").split(",");
-    if (!abis.length || abis.some(x => !["arm64-v8a", "armeabi-v7a", "x86", "x86_64"].includes(x))) throw new Error("Unsupported ABI. Use arm64-v8a, armeabi-v7a, x86 or x86_64.");
-    await dispatch(env, "zygisk-build.yml", { repo_url, branch, workspace_name, abis: abis.join(",") });
-    return send(env, chatId, `Zygisk build dispatched.\n${repo_url}\n${branch}\nABIs: ${abis.join(", ")}\nUse /status to find the run ID. Output will be sent here.`);
+    if (!argument) throw new Error("Usage: /zygiskrepo <source link>. A branch is optional.");
+    return buildFromNaturalLanguage(env, fromId, chatId, "Build a Zygisk native module from this source. Use arm64-v8a by default. " + argument);
   }
   if (command === "/kpmrepo") {
-    if (args.length < 2 || args.length > 4) throw new Error("Usage: /kpmrepo <https-repo> <branch> [workspace] [kpms/subdir]");
-    const repo_url = validRepo(args[0]), branch = validBranch(args[1]);
-    const workspace_name = validName(args[2] || "kernelpatch");
-    const project_subdir = args[3] || "kpms";
-    if (!/^[A-Za-z0-9_.\/-]{1,120}$/.test(project_subdir) || project_subdir.split("/").includes("..")) throw new Error("KPM subdirectory path is invalid.");
-    await dispatch(env, "kpm-build.yml", { repo_url, branch, workspace_name, project_subdir });
-    return send(env, chatId, `APatch KPM build dispatched.\n${repo_url}\n${branch}\nProject: ${project_subdir}\nUse /status to find the run ID. Output will be sent here.`);
+    if (!argument) throw new Error("Usage: /kpmrepo <source link> [optional KPM project folder].");
+    return buildFromNaturalLanguage(env, fromId, chatId, "Build an APatch KernelPatch KPM from this source. Discover the KPM project automatically. " + argument);
+  }
+  if (command === "/modulezip") {
+    return buildFromNaturalLanguage(env, fromId, chatId, "Build a Magisk or KernelSU module ZIP. If no source link is present, create a clean starter module from zero. " + argument);
   }
   if (command === "/task") {
     const m = argument.match(/^(\S+)\s+([\s\S]+)$/);
