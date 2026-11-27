@@ -159,7 +159,7 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
             if f.exists(): info.append(p+": "+f.read_text(encoding="utf-8",errors="ignore")[:1200])
         (out/"android-project-inspection.txt").write_text("\n\n".join(info),encoding="utf-8")
         return {"build_state":"inspection-only","gradle_entry":gradle}
-    if args.run_tests:
+    if str(args.run_tests).lower() in {"true", "1", "yes"}:
         run([gradle,"testDebugUnitTest","--no-daemon","--stacktrace"],cwd=src,log=log)
     run([gradle,"assembleDebug","--no-daemon","--stacktrace"],cwd=src,log=log)
     apks=list(src.rglob("*.apk"))
@@ -249,21 +249,27 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
         files=[p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file() and not any(x in SKIP for x in p.parts)]
         (out/"module-file-list.txt").write_text("\n".join(files),encoding="utf-8")
         return {"build_state":"inspection-only","module_files":len(files)}
-    (out/"module").mkdir(parents=True,exist_ok=True)
+    module_root=out/"module-files"
+    module_root.mkdir(parents=True,exist_ok=True)
     for p in src.rglob("*"):
         if any(x in SKIP for x in p.parts) or not p.is_file():
             continue
         rel=p.relative_to(src)
-        dst=out/"module"/rel
+        dst=module_root/rel
         dst.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(p,dst)
         if p.name.endswith(".sh"):
             test=subprocess.run(["bash","-n",str(p)],capture_output=True,text=True)
             if test.returncode:
                 raise RuntimeError("Shell syntax error in "+str(rel)+": "+test.stderr[:1000])
-    if not (out/"module/module.prop").is_file():
+    if not (module_root/"module.prop").is_file():
         raise RuntimeError("module.prop was not included in the packaged module.")
-    metadata.update({"build_state":"packaged","module_files":sum(1 for p in (out/"module").rglob("*") if p.is_file())})
+    install_zip=out/"module-install.zip"
+    with zipfile.ZipFile(install_zip,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+        for p in module_root.rglob("*"):
+            if p.is_file():
+                z.write(p,p.relative_to(module_root).as_posix())
+    metadata.update({"build_state":"packaged","module_files":sum(1 for p in module_root.rglob("*") if p.is_file()),"installable_zip":"module-install.zip"})
     return metadata
 
 def static_security_review(src: Path, out: Path):
