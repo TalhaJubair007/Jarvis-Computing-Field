@@ -1,182 +1,187 @@
 #!/usr/bin/env python3
-"""Universal public-source intake for Jarvis build laboratories.
-
-Accepts public Git URLs and downloadable ZIP/TAR source archives. Provider
-shortcuts cover SourceForge file pages, Dropbox shared links and public
-Google Drive file links. Credentials are read only from an optional secret
-and are never persisted into the checkout.
-"""
+"""Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
-from email.message import Message
+import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
-UA = "Jarvis-Universal-Builder/1.0"
+UA = "Jarvis-Universal-Builder/1.1"
 
 def die(message: str) -> None:
     print("SOURCE ERROR: " + message, file=sys.stderr)
     raise SystemExit(2)
 
-def safe_url(value: str) -> urllib.parse.SplitResult:
+def check_public_url(value: str) -> urllib.parse.SplitResult:
     try:
         u = urllib.parse.urlsplit(value.strip())
         port = u.port
     except Exception:
-        die("That link does not look like a valid URL.")
+        die("This does not look like a valid URL.")
     if u.scheme.lower() != "https" or not u.hostname or u.username or u.password or u.fragment:
-        die("Use a public HTTPS link. Login-only pages, embedded credentials and URL fragments are not supported.")
+        die("Use a public HTTPS link without embedded credentials or a fragment.")
     if port not in (None, 443):
-        die("Only standard HTTPS links are accepted.")
-    if u.hostname.lower() in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
-        die("Local and private-network links are not accepted by the remote builder.")
+        die("Only standard HTTPS links are supported.")
+    host = u.hostname.rstrip(".").lower()
+    try:
+        literal = ipaddress.ip_address(host.strip("[]"))
+        if not literal.is_global:
+            die("Private or local network URLs cannot be fetched by the remote builder.")
+    except ValueError:
+        try:
+            addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            die("The source host could not be resolved: " + str(exc))
+        if not addresses:
+            die("The source hostname did not resolve.")
+        for item in addresses:
+            ip = ipaddress.ip_address(item[4][0].split("%")[0])
+            if not ip.is_global:
+                die("The source hostname resolves to a private or reserved network address.")
     return u
 
-def headers_for(host: str) -> dict[str, str]:
+def request_headers(host: str) -> dict[str, str]:
     token = os.environ.get("SOURCE_ACCESS_TOKEN", "").strip()
+    h = host.lower()
     if not token:
         return {}
-    h = host.lower()
     if h in {"github.com", "api.github.com", "codeload.github.com"}:
         return {"Authorization": "Bearer " + token}
     if h == "gitlab.com":
         return {"PRIVATE-TOKEN": token}
     return {}
 
-def git_env(url: str) -> dict[str, str]:
+def git_environment(url: str) -> dict[str, str]:
     env = os.environ.copy()
     token = os.environ.get("SOURCE_ACCESS_TOKEN", "").strip()
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     if token and host in {"github.com", "gitlab.com"}:
+        header = "Authorization: Bearer " + token
         env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-        env["GIT_CONFIG_VALUE_0"] = "Authorization: Bearer " + token
+        env["GIT_CONFIG_KEY_0"] = "http.https://" + host + "/.extraHeader"
+        env["GIT_CONFIG_VALUE_0"] = header
     return env
 
-def normalize_download_url(raw: str) -> tuple[str, str | None]:
-    u = safe_url(raw)
-    host = (u.hostname or "").lower()
-    path, query = u.path, u.query
+def normalize_download_url(raw: str) -> str:
+    u = check_public_url(raw)
+    host, path, query = (u.hostname or "").lower(), u.path, u.query
     if host == "sourceforge.net":
-        m = re.match(r"^/projects/[^/]+/files/.+", path)
-        if m and not path.endswith("/download"):
+        if re.match(r"^/projects/[^/]+/files/.+", path) and not path.endswith("/download"):
             path = path.rstrip("/") + "/download"
     if host.endswith("dropbox.com"):
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
         q["dl"] = ["1"]
         query = urllib.parse.urlencode(q, doseq=True)
-    drive_id = None
     if host in {"drive.google.com", "docs.google.com"}:
-        m = re.search(r"/file/d/([A-Za-z0-9_-]+)", path)
-        if m:
-            drive_id = m.group(1)
-        else:
-            drive_id = urllib.parse.parse_qs(query).get("id", [None])[0]
-        if drive_id:
-            return "https://drive.google.com/uc?export=download&id=" + urllib.parse.quote(drive_id), "google-drive"
-    url = urllib.parse.urlunsplit((u.scheme, u.netloc, path, query, ""))
-    return url, None
+        file_id = None
+        match = re.search(r"/file/d/([A-Za-z0-9_-]+)", path)
+        if match:
+            file_id = match.group(1)
+        if not file_id:
+            file_id = urllib.parse.parse_qs(query).get("id", [None])[0]
+        if file_id:
+            return "https://drive.google.com/uc?export=download&id=" + urllib.parse.quote(file_id)
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, path, query, ""))
 
-class RedirectPolicy(urllib.request.HTTPRedirectHandler):
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = safe_url(newurl)
+        check_public_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def open_url(url: str, timeout: int = 90):
-    opener = urllib.request.build_opener(RedirectPolicy())
+    check_public_url(url)
+    opener = urllib.request.build_opener(SafeRedirect())
     host = urllib.parse.urlsplit(url).hostname or ""
-    request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **headers_for(host)})
+    request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **request_headers(host)})
     return opener.open(request, timeout=timeout)
 
-def download_google_drive(url: str, target: Path) -> str:
-    with open_url(url) as response:
-        data = response.read(2 * 1024 * 1024)
-        final_url = response.geturl()
-        content_type = response.headers.get("Content-Type", "")
-        if "text/html" in content_type.lower():
-            html = data.decode("utf-8", "ignore")
-            m = re.search(r"confirm=([0-9A-Za-z_-]+)", html)
-            if not m:
-                m = re.search(r"name=""confirm""\s+value=""([^""]+)", html)
-            if not m:
-                die("Google Drive returned a login/permission or virus-scan page. Set the file to anyone-with-the-link or use a direct download URL.")
-            parsed = urllib.parse.urlsplit(final_url)
-            q = urllib.parse.parse_qs(parsed.query)
-            q["confirm"] = [m.group(1)]
-            next_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(q, doseq=True), ""))
-            with open_url(next_url) as second:
-                return save_response(second, target)
-            return ""
-        with target.open("wb") as f:
-            f.write(data)
-            total = len(data)
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_BYTES:
-                    die("The source archive is larger than the 6 GB remote-runner intake limit.")
-                f.write(chunk)
-    return "Google Drive public file"
-
-def save_response(response, target: Path) -> str:
+def stream_to_file(response, target: Path) -> str:
+    length = response.headers.get("Content-Length", "")
+    if length.isdigit() and int(length) > MAX_BYTES:
+        die("The source archive exceeds the remote builder's 6 GB intake limit.")
     total = 0
-    limit = response.headers.get("Content-Length")
-    if limit and limit.isdigit() and int(limit) > MAX_BYTES:
-        die("The source archive is larger than the 6 GB remote-runner intake limit.")
-    with target.open("wb") as f:
+    with target.open("wb") as output:
         while True:
             block = response.read(1024 * 1024)
             if not block:
                 break
             total += len(block)
             if total > MAX_BYTES:
-                die("The source archive is larger than the 6 GB remote-runner intake limit.")
-            f.write(block)
+                die("The source archive exceeds the remote builder's 6 GB intake limit.")
+            output.write(block)
     if total < 100:
-        die("The downloaded file is empty or too small to be a source archive.")
-    return response.headers.get_filename() or Path(urllib.parse.urlsplit(response.geturl()).path).name or "source-archive"
+        die("The downloaded content is empty or too small to be a source archive.")
+    return response.headers.get_filename() or Path(urllib.parse.urlsplit(response.geturl()).path).name or "downloaded-source"
 
-def try_mediafire(url: str) -> str | None:
+def google_drive_download(url: str, target: Path) -> str:
+    with open_url(url) as response:
+        data = response.read(3 * 1024 * 1024)
+        final_url = response.geturl()
+        if "text/html" not in response.headers.get("Content-Type", "").lower():
+            with target.open("wb") as output:
+                output.write(data)
+                total = len(data)
+                while True:
+                    block = response.read(1024 * 1024)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > MAX_BYTES:
+                        die("The Google Drive file exceeds the 6 GB intake limit.")
+                    output.write(block)
+            return "Google Drive public download"
+    html = data.decode("utf-8", "ignore")
+    match = re.search(r"""confirm=([0-9A-Za-z_-]+)""", html)
+    if not match:
+        match = re.search(r"""name=["']confirm["']\s+value=["']([^"']+)""", html)
+    if not match:
+        die("Google Drive returned a login or permission page. Set sharing to Anyone with the link, or use a direct download link.")
+    parsed = urllib.parse.urlsplit(final_url)
+    query = urllib.parse.parse_qs(parsed.query)
+    query["confirm"] = [match.group(1)]
+    next_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(query, doseq=True), ""))
+    with open_url(next_url) as response:
+        return stream_to_file(response, target)
+
+def resolve_mediafire(url: str) -> str:
     if "mediafire.com" not in (urllib.parse.urlsplit(url).hostname or ""):
-        return None
-    with open_url(url) as r:
-        html = r.read(4 * 1024 * 1024).decode("utf-8", "ignore")
+        return url
+    with open_url(url) as response:
+        html = response.read(4 * 1024 * 1024).decode("utf-8", "ignore")
+        page_url = response.geturl()
     patterns = [
-        r'id=["\\']downloadButton["\\'][^>]*href=["\\']([^"\\']+)',
-        r'href=["\\'](https?://download[^"\\']+mediafire\\.com/[^"\\']+)["\\']',
-        r'aria-label=["\\']Download file["\\'][^>]*href=["\\']([^"\\']+)'
+        r"""id=["']downloadButton["'][^>]*href=["']([^"']+)""",
+        r"""href=["'](https?://download[^"']+mediafire\.com/[^"']+)["']""",
+        r"""aria-label=["']Download file["'][^>]*href=["']([^"']+)"""
     ]
     for pattern in patterns:
-        m = re.search(pattern, html, re.I)
-        if m:
-            return urllib.parse.urljoin(url, m.group(1).replace("&amp;", "&"))
-    die("MediaFire did not expose a public direct-download link. Use its direct download URL instead.")
+        match = re.search(pattern, html, re.I)
+        if match:
+            return urllib.parse.urljoin(page_url, match.group(1).replace("&amp;", "&"))
+    die("MediaFire did not expose a public download link. Paste its direct download URL or upload the archive to another public file host.")
 
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
-    env = git_env(url)
+    env = git_environment(url)
     try:
-        probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=35, env=env)
+        probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=45, env=env)
         if probe.returncode != 0 or not probe.stdout.strip():
             return False, ""
         if ref and re.fullmatch(r"[0-9a-fA-F]{40,64}", ref):
             subprocess.run(["git", "init", str(dest)], check=True, capture_output=True, text=True)
             subprocess.run(["git", "-C", str(dest), "remote", "add", "origin", url], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "fetch", "--depth=1", "origin", ref], check=True, capture_output=True, text=True, timeout=240, env=env)
+            subprocess.run(["git", "-C", str(dest), "fetch", "--depth=1", "origin", ref], check=True, capture_output=True, text=True, timeout=360, env=env)
             subprocess.run(["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "submodule", "update", "--init", "--depth=1"], check=False, capture_output=True, text=True, timeout=240, env=env)
+            subprocess.run(["git", "-C", str(dest), "submodule", "update", "--init", "--depth=1"], check=False, capture_output=True, text=True, timeout=360, env=env)
         else:
-            cmd = ["git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
+            command = ["git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
             if ref:
-                cmd += ["--branch", ref]
-            cmd += [url, str(dest)]
-            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=480, env=env)
+                command += ["--branch", ref]
+            command += [url, str(dest)]
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=600, env=env)
         revision = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         return True, "git:" + revision
     except subprocess.TimeoutExpired:
-        die("The source host timed out while resolving or cloning this Git repository.")
-    except subprocess.CalledProcessError as exc:
+        die("The source host timed out while resolving or downloading the repository.")
+    except subprocess.CalledProcessError:
         shutil.rmtree(dest, ignore_errors=True)
         return False, ""
 
@@ -195,69 +200,69 @@ def safe_extract(archive: Path, dest: Path) -> str:
             members = tf.getmembers()
             for item in members:
                 p = PurePosixPath(item.name)
-                if p.is_absolute() or ".." in p.parts:
-                    die("The TAR contains an unsafe path.")
-            tf.extractall(dest, members=members, filter="data")
+                if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev():
+                    die("The TAR contains an unsafe path, link or device entry.")
+            tf.extractall(dest, members=members)
         return "tar"
     except tarfile.ReadError:
-        die("This link did not return a supported ZIP/TAR source archive. Use a direct .zip, .tar, .tar.gz, .tgz, .tar.xz or .tar.bz2 link.")
+        die("The link did not return a supported source archive. Use a direct ZIP, TAR, TAR.GZ, TGZ, TAR.XZ or TAR.BZ2 download.")
     return "unknown"
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--url", required=True)
-    ap.add_argument("--ref", default="")
-    ap.add_argument("--dest", required=True)
-    ap.add_argument("--metadata", required=True)
-    args = ap.parse_args()
-    original = args.url.strip()
-    safe_url(original)
-    dest = Path(args.dest).resolve()
-    meta_path = Path(args.metadata).resolve()
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
-    ref = args.ref.strip()
-    source_kind, revision, label = "", "", ""
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
-    ok, git_revision = git_checkout(original, ref, dest)
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--ref", default="")
+    parser.add_argument("--dest", required=True)
+    parser.add_argument("--metadata", required=True)
+    args = parser.parse_args()
+    original = args.url.strip()
+    check_public_url(original)
+    ref = args.ref.strip()
+    dest = Path(args.dest).resolve()
+    metadata_path = Path(args.metadata).resolve()
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    ok, revision = git_checkout(original, ref, dest)
     if ok:
-        source_kind, revision, label = "git", git_revision, "Git repository"
+        kind, label = "git", "Git repository"
     else:
         shutil.rmtree(dest, ignore_errors=True)
-        dest.mkdir(parents=True)
-        download_url, provider = normalize_download_url(original)
-        mediafire = try_mediafire(download_url)
-        if mediafire:
-            download_url = mediafire
-        if provider == "google-drive":
-            archive_path = Path(tempfile.mkstemp(prefix="jarvis-source-")[1])
-            label = download_google_drive(download_url, archive_path)
-        else:
-            archive_path = Path(tempfile.mkstemp(prefix="jarvis-source-")[1])
-            try:
+        dest.mkdir(parents=True, exist_ok=True)
+        download_url = normalize_download_url(original)
+        download_url = resolve_mediafire(download_url)
+        archive = Path(tempfile.mkstemp(prefix="jarvis-source-")[1])
+        try:
+            if "drive.google.com" in (urllib.parse.urlsplit(download_url).hostname or ""):
+                label = google_drive_download(download_url, archive)
+            else:
                 with open_url(download_url) as response:
-                    label = save_response(response, archive_path)
-            except urllib.error.HTTPError as exc:
-                die("The link could not be downloaded (HTTP " + str(exc.code) + "). Use a public direct download link.")
-            except urllib.error.URLError as exc:
-                die("The source host could not be reached: " + str(exc.reason))
-        if ref:
-            print("NOTE: source_ref is ignored for a source archive; archive content has no Git branch or commit.")
-        archive_kind = safe_extract(archive_path, dest)
-        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-        archive_path.unlink(missing_ok=True)
-        source_kind, revision = "archive", archive_kind + "-sha256:" + digest
+                    label = stream_to_file(response, archive)
+            archive_type = safe_extract(archive, dest)
+            revision = archive_type + "-sha256:" + sha256_file(archive)
+            kind = "archive"
+            if ref:
+                print("NOTE: source_ref is ignored for archive downloads; archives do not contain a selected Git branch or commit.")
+        finally:
+            archive.unlink(missing_ok=True)
     data = {
-        "source_kind": source_kind,
+        "source_kind": kind,
         "source_label": label,
         "source_revision_or_digest": revision,
         "source_url_redacted": re.sub(r"\?.*$", "?[redacted]", original),
         "source_ref_requested": ref or None,
         "source_root": str(dest),
     }
-    meta_path.parent.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     print(json.dumps(data, indent=2))
+
 if __name__ == "__main__":
     main()
