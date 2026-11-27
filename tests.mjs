@@ -47,7 +47,7 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
     JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared',
     GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner',
-    GITHUB_REPO: 'https://github.com/owner/builder.git', GITHUB_REF: '\\tmain'
+    GITHUB_REPO: 'https://github.com/owner/builder.git', GITHUB_REF: '\tmain'
   };
   try {
     await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip' });
