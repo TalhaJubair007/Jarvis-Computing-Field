@@ -12,6 +12,26 @@ const SHORTCUTS = {
 };
 const API = "https://api.github.com";
 
+function githubRepoName(env) {
+  let value = String(env.GITHUB_REPO || "").trim();
+  if (!value) throw new Error("GitHub repository is not configured.");
+  if (/^https:\/\//i.test(value)) {
+    let u;
+    try { u = new URL(value); } catch { throw new Error("GITHUB_REPO is not a valid GitHub repository URL."); }
+    if (u.hostname.toLowerCase() !== "github.com" || u.username || u.password) throw new Error("GITHUB_REPO must point to github.com.");
+    value = u.pathname.replace(/^\/+|\/+$/g, "");
+    if (value.toLowerCase().endsWith(".git")) value = value.slice(0, -4);
+    const parts = value.split("/");
+    if (parts.length === 2) {
+      if (parts[0].toLowerCase() !== String(env.GITHUB_OWNER || "").trim().toLowerCase()) throw new Error("GITHUB_REPO owner does not match GITHUB_OWNER.");
+      value = parts[1];
+    }
+  }
+  value = value.replace(/\.git$/i, "").trim();
+  if (!/^[A-Za-z0-9_.-]+$/.test(value)) throw new Error("GITHUB_REPO must be a repository name or a GitHub URL.");
+  return value;
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 }
@@ -86,8 +106,8 @@ async function github(env, path, options = {}) {
 }
 async function dispatch(env, workflow, inputs, includeRequestId = true) {
   const owner = encodeURIComponent(env.GITHUB_OWNER);
-  const repo = encodeURIComponent(env.GITHUB_REPO);
-  const ref = env.GITHUB_REF || "main";
+  const repo = encodeURIComponent(githubRepoName(env));
+  const ref = String(env.GITHUB_REF || "main").trim() || "main";
   const payloadInputs = { ...inputs };
   if (includeRequestId) payloadInputs.request_id = crypto.randomUUID();
   await github(env, `/repos/${owner}/${repo}/actions/workflows/${workflow}/dispatches`, {
@@ -219,7 +239,7 @@ function help() {
   ].join("\n");
 }
 async function statusText(env) {
-  const owner = encodeURIComponent(env.GITHUB_OWNER), repo = encodeURIComponent(env.GITHUB_REPO);
+  const owner = encodeURIComponent(String(env.GITHUB_OWNER || "").trim()), repo = encodeURIComponent(githubRepoName(env));
   const d = await github(env, `/repos/${owner}/${repo}/actions/runs?per_page=8`);
   const runs = d.workflow_runs || [];
   if (!runs.length) return "No GitHub Actions runs found yet.";
@@ -227,7 +247,7 @@ async function statusText(env) {
 }
 async function jobText(env, id) {
   if (!/^\d{1,20}$/.test(id)) throw new Error("Run ID must be numeric. Use /status to find it.");
-  const owner = encodeURIComponent(env.GITHUB_OWNER), repo = encodeURIComponent(env.GITHUB_REPO);
+  const owner = encodeURIComponent(String(env.GITHUB_OWNER || "").trim()), repo = encodeURIComponent(githubRepoName(env));
   const r = await github(env, `/repos/${owner}/${repo}/actions/runs/${id}`);
   return `BUILD #${r.id}\n${r.name}\nStatus: ${r.status}\nResult: ${r.conclusion || "pending"}\nBranch: ${r.head_branch}\nStarted: ${r.run_started_at || "not started"}\nUpdated: ${r.updated_at}\n${r.html_url}`;
 }
