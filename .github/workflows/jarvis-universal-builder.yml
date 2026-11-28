@@ -11,11 +11,11 @@ on:
         options: [auto, android-app, kernel, zygisk, kpm, module-zip, aosp]
         default: auto
       source_mode:
-        description: "Use a link you already have, or start a new project with no source."
+        description: "Auto discovers the best accessible source or chooses the correct from-zero foundation."
         required: true
         type: choice
-        options: [source, generated, from-zero]
-        default: source
+        options: [auto, source, generated, from-zero]
+        default: auto
       source_url:
         description: "Optional public Git URL or direct download/share link. Required only for Source mode."
         required: false
@@ -69,6 +69,23 @@ on:
         type: choice
         options: [auto, llvm, gcc]
         default: auto
+      builder_mode:
+        description: "Autopilot infers settings; Guided respects the advanced options JSON; Hybrid combines both."
+        required: false
+        type: choice
+        options: [autopilot, guided, hybrid]
+        default: autopilot
+      kernel_build_system:
+        description: "Optional build-system override. Auto detects Kbuild/Kleaf; advanced settings expose more controls."
+        required: false
+        type: choice
+        options: [auto, kbuild, kleaf, bazel, custom]
+        default: auto
+      kernel_compiler_version:
+        description: "Optional exact Clang/GCC version requirement. Blank means use the source-pinned compiler."
+        required: false
+        type: string
+        default: ""
       root_manager:
         description: "Root implementation to preserve or synchronize for a kernel build."
         required: false
@@ -92,10 +109,9 @@ on:
         options: [latest, latest-dev, ci-latest]
         default: latest
       root_manager_variant:
-        description: "Only used when the selected manager has multiple installable variants."
+        description: "Manager-specific release/CI variant. Use auto unless you need an exact variant name."
         required: false
-        type: choice
-        options: [auto, normal, spoofed]
+        type: string
         default: auto
       susfs_requested:
         description: "Discover and add SUSFS when the kernel build brief requests it."
@@ -112,6 +128,16 @@ on:
         required: false
         type: string
         default: ""
+      susfs_userspace_version:
+        description: "Optional SUSFS userspace module release, resolved independently from the kernel patch version."
+        required: false
+        type: string
+        default: latest
+      advanced_options_json:
+        description: "Optional guided overrides for source, kernel, manager, SUSFS, Android, tests, security and artifacts. See ADVANCED-BUILDER-OPTIONS.md."
+        required: false
+        type: string
+        default: "{}"
 
 permissions:
   contents: read
@@ -139,6 +165,45 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
 
+      - name: Resolve Autopilot and Guided options
+        env:
+          ADVANCED_OPTIONS_JSON: ${{ inputs.advanced_options_json }}
+          BUILDER_MODE_INPUT: ${{ inputs.builder_mode }}
+          KERNEL_BUILD_SYSTEM_INPUT: ${{ inputs.kernel_build_system }}
+          KERNEL_TOOLCHAIN_INPUT: ${{ inputs.kernel_toolchain }}
+          KERNEL_COMPILER_VERSION_INPUT: ${{ inputs.kernel_compiler_version }}
+          ROOT_MANAGER_INPUT: ${{ inputs.root_manager }}
+          ROOT_MANAGER_URL_INPUT: ${{ inputs.root_manager_url }}
+          ROOT_MANAGER_REF_INPUT: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_MODE_INPUT: ${{ inputs.root_manager_mode }}
+          ROOT_MANAGER_VARIANT_INPUT: ${{ inputs.root_manager_variant }}
+          SUSFS_REQUESTED_INPUT: ${{ inputs.susfs_requested }}
+          SUSFS_VERSION_INPUT: ${{ inputs.susfs_version }}
+          SUSFS_ANDROID_VERSION_INPUT: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION_INPUT: ${{ inputs.susfs_userspace_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prep-reports"
+          SET_ARGS=()
+          [[ "$BUILDER_MODE_INPUT" == "autopilot" ]] || SET_ARGS+=(--set "builder_mode=$BUILDER_MODE_INPUT")
+          [[ "$KERNEL_BUILD_SYSTEM_INPUT" == "auto" ]] || SET_ARGS+=(--set "kernel_build_system=$KERNEL_BUILD_SYSTEM_INPUT")
+          [[ "$KERNEL_TOOLCHAIN_INPUT" == "auto" ]] || SET_ARGS+=(--set "kernel_toolchain=$KERNEL_TOOLCHAIN_INPUT")
+          [[ -z "$KERNEL_COMPILER_VERSION_INPUT" ]] || SET_ARGS+=(--set "kernel_compiler_version=$KERNEL_COMPILER_VERSION_INPUT")
+          [[ "$ROOT_MANAGER_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager=$ROOT_MANAGER_INPUT")
+          [[ -z "$ROOT_MANAGER_URL_INPUT" ]] || SET_ARGS+=(--set "root_manager_source_url=$ROOT_MANAGER_URL_INPUT")
+          [[ -z "$ROOT_MANAGER_REF_INPUT" ]] || SET_ARGS+=(--set "root_manager_ref=$ROOT_MANAGER_REF_INPUT")
+          [[ "$ROOT_MANAGER_MODE_INPUT" == "latest" ]] || SET_ARGS+=(--set "root_manager_mode=$ROOT_MANAGER_MODE_INPUT")
+          [[ "$ROOT_MANAGER_VARIANT_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager_variant=$ROOT_MANAGER_VARIANT_INPUT")
+          [[ "$SUSFS_REQUESTED_INPUT" != "true" ]] || SET_ARGS+=(--set "susfs_enabled=true")
+          [[ "$SUSFS_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_kernel_version=$SUSFS_VERSION_INPUT")
+          [[ -z "$SUSFS_ANDROID_VERSION_INPUT" ]] || SET_ARGS+=(--set "susfs_android_version=$SUSFS_ANDROID_VERSION_INPUT")
+          [[ "$SUSFS_USERSPACE_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_userspace_version=$SUSFS_USERSPACE_VERSION_INPUT")
+          python3 scripts/advanced_options.py \
+            --json "$ADVANCED_OPTIONS_JSON" \
+            "${SET_ARGS[@]}" \
+            --output "$RUNNER_TEMP/prep-reports/advanced-options.json" \
+            --github-env "$GITHUB_ENV"
+
       - name: Fetch an existing source or create a clean starter
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
@@ -156,6 +221,7 @@ jobs:
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
           SUSFS_VERSION: ${{ inputs.susfs_version }}
           SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION: ${{ inputs.susfs_userspace_version }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -163,13 +229,21 @@ jobs:
           set -euo pipefail
           DEST="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/source-metadata.json"
-          if [[ "$SOURCE_MODE" == "source" ]]; then
+          EFFECTIVE_SOURCE_MODE="$SOURCE_MODE"
+          if [[ "$EFFECTIVE_SOURCE_MODE" == "auto" ]]; then
+            if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source
+            elif [[ -n "$GENERATED_FILES_JSON" ]]; then EFFECTIVE_SOURCE_MODE=generated
+            else EFFECTIVE_SOURCE_MODE=from-zero
+            fi
+          fi
+          echo "Resolved source strategy: $EFFECTIVE_SOURCE_MODE"
+          if [[ "$EFFECTIVE_SOURCE_MODE" == "source" ]]; then
             if [[ -z "$SOURCE_URL" ]]; then
               echo "Paste a repository or download link, or choose From zero." >&2
               exit 2
             fi
             python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
-          elif [[ "$SOURCE_MODE" == "generated" ]]; then
+          elif [[ "$EFFECTIVE_SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
               exit 2
@@ -195,7 +269,7 @@ jobs:
                 exit 2
                 ;;
             esac
-          elif [[ "$SOURCE_MODE" == "from-zero" ]]; then
+          elif [[ "$EFFECTIVE_SOURCE_MODE" == "from-zero" ]]; then
             if [[ "$TASK" == "auto" ]]; then
               echo "Choose the project type when starting from zero: Android app, Kernel, Zygisk, KPM or Module ZIP." >&2
               exit 2
@@ -232,6 +306,15 @@ jobs:
             exit 2
           fi
 
+          ROOT_MANAGER="${JARVIS_ROOT_MANAGER:-$ROOT_MANAGER}"
+          ROOT_MANAGER_URL="${JARVIS_ROOT_MANAGER_URL:-$ROOT_MANAGER_URL}"
+          ROOT_MANAGER_REF="${JARVIS_ROOT_MANAGER_REF:-$ROOT_MANAGER_REF}"
+          ROOT_MANAGER_MODE="${JARVIS_ROOT_MANAGER_MODE:-$ROOT_MANAGER_MODE}"
+          ROOT_MANAGER_VARIANT="${JARVIS_ROOT_MANAGER_VARIANT:-$ROOT_MANAGER_VARIANT}"
+          SUSFS_ENABLED="${JARVIS_SUSFS_ENABLED:-$SUSFS_REQUESTED}"
+          SUSFS_VERSION="${JARVIS_SUSFS_VERSION:-$SUSFS_VERSION}"
+          SUSFS_ANDROID_VERSION="${JARVIS_SUSFS_ANDROID_VERSION:-$SUSFS_ANDROID_VERSION}"
+          SUSFS_USERSPACE_VERSION="${JARVIS_SUSFS_USERSPACE_VERSION:-$SUSFS_USERSPACE_VERSION}"
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
             SOURCE_KIND="$(python3 - "$META" <<'PY'
@@ -248,13 +331,13 @@ jobs:
                          --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
               if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
               if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
-              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ROOT_ARGS+=(--susfs-enabled)
               fi
               python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
               mkdir -p "$RUNNER_TEMP/prep-reports"
               printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
-              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("manager",{}).get("id","kernelsu-next"))
@@ -263,7 +346,7 @@ jobs:
           )"
                 python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
                   --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
-                  --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --susfs-version "$SUSFS_VERSION" --userspace-version "$SUSFS_USERSPACE_VERSION" --manager "$ACTUAL_MANAGER" \
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               fi
             else
@@ -300,6 +383,7 @@ jobs:
           test -d "$RUNNER_TEMP/source"
           tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
           test -s "$RUNNER_TEMP/source-tree.tar"
+          test -s "$RUNNER_TEMP/prep-reports/advanced-options.json"
       - name: Upload source inspection
         uses: actions/upload-artifact@v4
         with:
@@ -419,6 +503,8 @@ jobs:
           KERNEL_TOOLCHAIN: ${{ inputs.kernel_toolchain }}
         run: |
           set -euo pipefail
+          ADVANCED="$RUNNER_TEMP/prepared/prep-reports/advanced-options.json"
+          test -s "$ADVANCED"
           python3 scripts/universal_build.py \
             --source "$RUNNER_TEMP/source" \
             --task "$TASK" \
@@ -428,6 +514,7 @@ jobs:
             --abis "$ABIS" \
             --jobs 2 \
             --run-tests false \
+            --advanced-options "$ADVANCED" \
             --brief "$PROJECT_BRIEF" \
             --toolchain "$KERNEL_TOOLCHAIN" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
