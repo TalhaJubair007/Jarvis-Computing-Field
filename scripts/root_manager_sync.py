@@ -91,7 +91,10 @@ def run(command: list[str], cwd: Path|None=None, timeout: int=240) -> subprocess
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 def read_json_url(url: str, limit: int=5*1024*1024) -> dict:
-    req=urllib.request.Request(url,headers={"User-Agent":"Jarvis-Builder/1.0","Accept":"application/vnd.github+json"})
+    headers={"User-Agent":"Jarvis-Builder/1.0","Accept":"application/vnd.github+json"}
+    if (urllib.parse.urlsplit(url).hostname or "").lower()=="api.github.com" and os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"]="Bearer "+os.environ["GITHUB_TOKEN"]
+    req=urllib.request.Request(url,headers=headers)
     with urllib.request.urlopen(req,timeout=45) as response:
         data=response.read(limit+1)
     if len(data)>limit: die("Upstream metadata response exceeded its size limit.")
@@ -435,6 +438,111 @@ class TelegramChannelParser(html.parser.HTMLParser):
             self.current=None
 
 
+class DiscoveryAnchorParser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links=[]
+        self.current=None
+    def handle_starttag(self,tag,attrs):
+        if tag=="a":
+            a=dict(attrs)
+            if a.get("href"):
+                self.current={"url":a["href"],"text":[]}
+    def handle_data(self,data):
+        if self.current is not None:self.current["text"].append(data)
+    def handle_endtag(self,tag):
+        if tag=="a" and self.current is not None:
+            self.links.append({"url":self.current["url"],"title":" ".join(self.current["text"]).strip()})
+            self.current=None
+
+
+def discover_telegram_source(url: str, limit: int=5) -> dict:
+    channel=urllib.parse.urlsplit(url).path.strip("/").split("/")[0]
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,64}",channel):
+        return {"url":url,"status":"invalid-channel-link"}
+    preview="https://t.me/s/"+channel
+    try:
+        req=urllib.request.Request(preview,headers={"User-Agent":"Mozilla/5.0 (compatible; JarvisBuilder/1.0)","Accept":"text/html"})
+        with urllib.request.urlopen(req,timeout=35) as response:
+            body=response.read(8*1024*1024+1)
+        if len(body)>8*1024*1024:
+            return {"url":preview,"status":"inspection-limit-exceeded"}
+        parser=TelegramChannelParser()
+        parser.feed(body.decode("utf-8","replace"))
+        parser.close()
+        posts=[]
+        for post in parser.posts:
+            text_value=" ".join(" ".join(post["text"]+post["documents"]).split())
+            if not text_value:continue
+            versions=re.findall(r"\bv?\d+\.\d+(?:\.\d+){0,2}\b",text_value)
+            apk_names=re.findall(r"[A-Za-z0-9_.+-]+\.apk\b",text_value,re.I)
+            posts.append({
+                "post":post["post"],"date":post["date"],"versions":versions[:8],
+                "apk_names":apk_names[:6],"links":post["links"][:12],"summary":text_value[:900]
+            })
+            if len(posts)>=limit:break
+        return {"url":preview,"status":"read","latest_posts":posts}
+    except Exception as exc:
+        return {"url":preview,"status":"unavailable","error":str(exc)[:300]}
+
+
+def discover_community_sources(query: str, limit: int=8) -> list[dict]:
+    search_url="https://html.duckduckgo.com/html/?"+urllib.parse.urlencode({"q":query})
+    try:
+        req=urllib.request.Request(search_url,headers={"User-Agent":"Mozilla/5.0 (compatible; JarvisBuilder/1.0)","Accept":"text/html"})
+        with urllib.request.urlopen(req,timeout=35) as response:
+            body=response.read(4*1024*1024+1)
+        if len(body)>4*1024*1024:return [{"search_url":search_url,"status":"inspection-limit-exceeded"}]
+        parser=DiscoveryAnchorParser();parser.feed(body.decode("utf-8","replace"))
+        found=[]
+        for link in parser.links:
+            href=link["url"]
+            if "uddg=" in href:
+                href=urllib.parse.parse_qs(urllib.parse.urlsplit(href).query).get("uddg",[href])[0]
+            host=(urllib.parse.urlsplit(href).hostname or "").lower()
+            if host.endswith("xdaforums.com") or host.endswith("gitlab.com") or host.endswith("t.me"):
+                found.append({"title":link["title"][:180],"url":href,"domain":host})
+            if len(found)>=limit:break
+        return found
+    except Exception as exc:
+        return [{"search_url":search_url,"status":"unavailable","error":str(exc)[:300]}]
+
+
+def discover_manager_sources(manager: str, definition: dict) -> dict:
+    evidence={
+        "manager":manager,
+        "primary_source":{"repository":definition.get("repo",""),"api":definition.get("api","")},
+        "official_release_source":definition.get("release_sources",[]),
+        "ci_or_update_sources":definition.get("ci_sources",[]),
+        "community_queries":definition.get("community_queries",[]),
+        "github_latest_release":{},
+        "telegram_or_ci_posts":[],
+        "community_discussions":[],
+        "policy":"Compare maintainer Git/CI/release sources. XDA threads are corroborating evidence only; forum attachments are not applied as source code."
+    }
+    api=definition.get("api","")
+    if api:
+        try:
+            release=read_json_url(api.rstrip("/")+"/releases/latest",6*1024*1024)
+            evidence["github_latest_release"]={
+                "tag":release.get("tag_name",""),
+                "published_at":release.get("published_at",""),
+                "url":release.get("html_url",""),
+                "assets":[{"name":x.get("name",""),"digest":x.get("digest",""),"url":x.get("browser_download_url","")}
+                          for x in release.get("assets",[])[:24]]
+            }
+        except Exception as exc:
+            evidence["github_latest_release"]={"status":"unavailable","error":str(exc)[:300]}
+    for source in definition.get("ci_sources",[]):
+        if (urllib.parse.urlsplit(source).hostname or "").lower() in {"t.me","www.t.me"}:
+            evidence["telegram_or_ci_posts"].append(discover_telegram_source(source,5))
+        else:
+            evidence["telegram_or_ci_posts"].append({"url":source,"status":"official-CI-source"})
+    for query in definition.get("community_queries",[]):
+        evidence["community_discussions"].append({"query":query,"results":discover_community_sources(query,5)})
+    return evidence
+
+
 def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     variant=variant.lower().strip()
     if variant not in {"normal","spoofed"}:
@@ -755,6 +863,7 @@ def main():
         repo_path=source/".jarvis-root-managers"/selected
         sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
         report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
+        report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
@@ -848,6 +957,7 @@ def main():
                            "source_role":manager_source_role,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
                            "version_metadata":version,"susfs_support":"detected-by-feature-adapter",
                            "upstream_comparison":susfs_fork_comparison}
+        report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
             report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
