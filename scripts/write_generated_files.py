@@ -100,10 +100,11 @@ def main() -> None:
         if not (root / "module.prop").is_file():
             fail("Module ZIP must include module.prop at its root.")
     elif args.task == "zygisk":
-        if not (root / "module.prop").is_file():
-            fail("Zygisk project must include module.prop at its root.")
-        if not any((root / p).exists() for p in ("Android.mk", "jni/Android.mk", "CMakeLists.txt")):
-            fail("Zygisk project must include Android.mk or CMakeLists.txt.")
+        module_root = root / "module" if (root / "module").is_dir() else root
+        if not (module_root / "module.prop").is_file():
+            fail("Zygisk project must include module/module.prop (or module.prop at the source root).")
+        if not any((module_root / p).exists() for p in ("Android.mk", "jni/Android.mk", "CMakeLists.txt")):
+            fail("Zygisk project must include module/jni/Android.mk or module/CMakeLists.txt.")
     elif args.task == "kpm":
         if not (root / "kpms").is_dir():
             fail("KPM files must be placed under kpms/<project>/.")
