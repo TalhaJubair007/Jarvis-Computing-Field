@@ -688,10 +688,6 @@ def main():
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2));return
     else:
-        if existing["manager"]==selected and existing.get("git_root"):
-            repo_path=Path(existing["git_root"])
-        else:
-            repo_path=source/".jarvis-root-managers"/selected
         ci_metadata={}
         effective_ref=a.manager_ref
         effective_mode=a.manager_mode
@@ -701,6 +697,18 @@ def main():
             ci_metadata=resolve_ksunext_ci(a.ksunext_ci_channel,a.manager_variant)
             if not effective_ref:effective_ref=ci_metadata["commit"]
             effective_mode="latest-dev"
+        preferred_path=source/".jarvis-root-managers"/selected
+        if existing["manager"]==selected and existing.get("git_root"):
+            current_checkout=Path(existing["git_root"])
+            status=run(["git","-C",str(current_checkout),"status","--porcelain"],timeout=30)
+            if status.returncode==0 and not status.stdout.strip():
+                repo_path=current_checkout
+            else:
+                suffix=(effective_ref[:10] if effective_ref else "latest")
+                repo_path=source/".jarvis-root-managers"/(selected+"-synced-"+suffix)
+                report["notes"].append("The existing provider manager checkout contains local compatibility changes. It was preserved at "+str(current_checkout)+", and the requested manager revision is synchronized into a separate checkout.")
+        else:
+            repo_path=preferred_path
         sync=sync_git_repo(repo_url,repo_api,branch,effective_ref,effective_mode,repo_path)
         manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
         if selected=="kernelsu-next":
@@ -724,7 +732,7 @@ def main():
                         index=next(i for i,line in enumerate(lines) if anchor in line)
                         compat.write_text("\n".join(lines[:index]).rstrip()+"\n",encoding="utf-8")
                         report["manager"]["bakasu_susfs_compatibility"]="Removed obsolete post-compatibility hard stop while preserving the earlier feature-detection logic."
-        driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch)
+        driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch or existing["manager"]==selected)
         version=compute_manager_version(repo_path,selected,branch)
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
