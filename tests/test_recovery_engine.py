@@ -6,6 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import recovery_engine as recovery
+from scripts import advanced_options
+from scripts import feature_discovery
+from scripts.kernel_toolchain import resolve_kernel_toolchain
 
 
 class RecoveryClassificationTests(unittest.TestCase):
@@ -55,6 +58,95 @@ class RecoveryClassificationTests(unittest.TestCase):
         self.assertIsNotNone(repaired)
         self.assertIn("--refresh-dependencies",repaired[0])
         self.assertIn("--no-daemon",repaired[0])
+
+
+class GuidedOptionsTests(unittest.TestCase):
+    def test_grouped_advanced_options_are_normalized(self):
+        result=advanced_options.normalize(
+            '{"kernel":{"jobs":2,"compiler_version":"18.1.2","toolchain":"auto"},'
+            '"manager":{"variant":"spoofed"},'
+            '"susfs":{"userspace_version":"v1.5.2+ Revision 28"}}'
+        )
+        self.assertEqual(result["kernel_jobs"],2)
+        self.assertEqual(result["kernel_compiler_version"],"18.1.2")
+        self.assertEqual(result["root_manager_variant"],"spoofed")
+        self.assertEqual(result["susfs_userspace_version"],"v1.5.2+ Revision 28")
+
+    def test_multiline_extra_environment_values_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            advanced_options.normalize('{"kernel":{"extra_env":["CC=clang\\nBAD=value"]}}')
+
+
+class KernelToolchainTests(unittest.TestCase):
+    def _fixture(self, root: Path):
+        toolchain=root/"tools/clang/bin"
+        toolchain.mkdir(parents=True)
+        clang=toolchain/"clang"
+        clang.write_text("#!/bin/sh\\nprintf 'clang version 18.1.2\\n'\\n",encoding="utf-8")
+        clang.chmod(0o755)
+        lld=toolchain/"ld.lld"
+        lld.write_text("#!/bin/sh\\nexit 0\\n",encoding="utf-8")
+        lld.chmod(0o755)
+        (root/"build.config").write_text(
+            "CLANG_PREBUILT_BIN=tools/clang/bin\\nLLVM_IAS=1\\n",
+            encoding="utf-8"
+        )
+        return toolchain
+
+    def test_exact_source_pinned_clang_version_is_recognized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self._fixture(root)
+            result=resolve_kernel_toolchain(root,root,"auto",compiler_version="18.1.2")
+            self.assertEqual(result["report"]["selected_mode"],"llvm")
+            self.assertIn("18.1.2",result["report"]["compiler_version"])
+
+    def test_compiler_version_mismatch_is_not_silently_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self._fixture(root)
+            with self.assertRaises(RuntimeError):
+                resolve_kernel_toolchain(root,root,"auto",compiler_version="19.0.0")
+
+
+class SusfsUserspaceDiscoveryTests(unittest.TestCase):
+    def test_userspace_module_version_is_separate_from_kernel_patch(self):
+        release={
+            "tag_name":"v1.5.2-r28",
+            "name":"v1.5.2+ Revision 28",
+            "published_at":"2026-07-26T00:00:00Z",
+            "assets":[{
+                "name":"ksu_module_susfs.zip",
+                "browser_download_url":"https://example.org/ksu_module_susfs.zip",
+                "digest":"sha256:"+"a"*64
+            }]
+        }
+        with patch.object(feature_discovery,"get_json",return_value=release):
+            result=feature_discovery.discover_susfs_userspace("latest")
+        self.assertEqual(result["version"],"v1.5.2+ Revision 28")
+        self.assertTrue(result["kernel_patch_required"])
+        self.assertIn("userspace",result["feature"].lower())
+
+    def test_userspace_module_download_verifies_published_digest(self):
+        data=b"verified test module zip bytes"
+        digest=__import__("hashlib").sha256(data).hexdigest()
+        release={
+            "tag_name":"v1.5.2-r28",
+            "name":"v1.5.2+ Revision 28",
+            "assets":[{
+                "name":"ksu_module_susfs.zip",
+                "browser_download_url":"https://example.org/ksu_module_susfs.zip",
+                "digest":"sha256:"+digest
+            }]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"module.zip"
+            with patch.object(feature_discovery,"get_json",return_value=release), \\
+                 patch.object(feature_discovery,"request",return_value=(data,"https://example.org/ksu_module_susfs.zip")):
+                result=feature_discovery.discover_susfs_userspace("latest",str(target))
+            self.assertTrue(result["downloaded"])
+            self.assertTrue(result["published_digest_verified"])
+            self.assertEqual(target.read_bytes(),data)
 
 
 class ArtifactSelfCheckTests(unittest.TestCase):
