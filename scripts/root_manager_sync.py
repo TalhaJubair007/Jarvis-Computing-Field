@@ -138,14 +138,25 @@ def normalize_manager(name: str) -> str:
 
 def repo_from_url(value: str) -> tuple[str,str]:
     u=urllib.parse.urlsplit(validate_public_url(value))
-    if u.hostname not in {"github.com","www.github.com"}: return "",""
+    host=(u.hostname or "").lower()
+    if host not in {"github.com","www.github.com","gitlab.com","codeberg.org","gitea.com"}:
+        return "",""
     parts=[x for x in u.path.split("/") if x]
-    if len(parts)<2: return "",""
-    owner,repo=parts[0],re.sub(r"\.git$","",parts[1])
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+",owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+",repo): return "",""
+    if len(parts)<2:
+        return "",""
+    # Reject raw files, archives, releases and issue/commit pages as repo roots.
+    if parts[0] in {"raw","releases","issues","pull","pulls","actions"}:
+        return "",""
+    owner=parts[0]
+    repository=re.sub(r"\.git$","",parts[1])
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+",owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+",repository):
+        return "",""
     ref=""
-    if len(parts)>=4 and parts[2] in {"tree","commit","releases","tag"}: ref=parts[3]
-    return owner+"/"+repo,"https://github.com/"+owner+"/"+repo+".git"+("|"+ref if ref else "")
+    if len(parts)>=4 and parts[2] in {"tree","commit","tag","branch"}:
+        ref=parts[3]
+    base="https://"+host+"/"+owner+"/"+repository
+    git_url=base+".git"
+    return owner+"/"+repository,git_url+("|"+ref if ref else "")
 
 def parse_setup_helper(text: str) -> tuple[str,str]:
     if len(text)>1_000_000: die("The setup helper is too large to inspect.")
@@ -772,6 +783,8 @@ def main():
             sync_repo_url=definition.get("susfs_repo",sync_repo_url)
             sync_repo_api=definition.get("susfs_api",sync_repo_api)
             sync_branch=definition.get("susfs_branch","dev-susfs")
+            effective_ref=a.manager_ref
+            effective_mode="latest-dev"
             manager_source_role="SUSFS-enabled KernelSU Next fork, checked against current upstream dev"
             compare_url="https://api.github.com/repos/KernelSU-Next/KernelSU-Next/compare/dev...pershoot:dev-susfs"
             try:
