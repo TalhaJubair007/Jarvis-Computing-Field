@@ -610,21 +610,24 @@ jobs:
           set -euo pipefail
           ADVANCED="$RUNNER_TEMP/prepared/prep-reports/advanced-options.json"
           test -s "$ADVANCED"
-          python3 scripts/universal_build.py \
-            --source "$RUNNER_TEMP/source" \
-            --task "$TASK" \
-            --mode "$MODE" \
-            --device "$DEVICE" \
-            --target "$TARGET" \
-            --abis "$ABIS" \
-            --jobs 2 \
-            --run-tests false \
-            --advanced-options "$ADVANCED" \
-            --brief "$PROJECT_BRIEF" \
-            --toolchain "$KERNEL_TOOLCHAIN" \
-            --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
-            --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
-            --output "$RUNNER_TEMP/result"
+          python3 scripts/recovery_engine.py --context universal-builder-controller \
+            --log "$RUNNER_TEMP/result/builder-controller.log" \
+            --report "$RUNNER_TEMP/result/recovery-controller.json" --retries 0 -- \
+            python3 scripts/universal_build.py \
+              --source "$RUNNER_TEMP/source" \
+              --task "$TASK" \
+              --mode "$MODE" \
+              --device "$DEVICE" \
+              --target "$TARGET" \
+              --abis "$ABIS" \
+              --jobs 2 \
+              --run-tests false \
+              --advanced-options "$ADVANCED" \
+              --brief "$PROJECT_BRIEF" \
+              --toolchain "$KERNEL_TOOLCHAIN" \
+              --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
+              --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
+              --output "$RUNNER_TEMP/result"
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
             cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
           fi
