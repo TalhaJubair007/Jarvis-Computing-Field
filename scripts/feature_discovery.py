@@ -137,8 +137,8 @@ def parse_matrix_rows(body: str, branch: str) -> list[dict]:
     """Extract exact SUSFS version and immutable GitLab commit for one GKI branch."""
     rows=[]
     pattern=re.compile(
-        r"(?im)^\\|\\s*"+re.escape(branch)+
-        r"\\s*\\|(?P<next>.*?)\\|(?P<ksu>.*?)\\|(?P<baka>.*?)\\|\\s*$"
+        r"(?im)^\|\s*"+re.escape(branch)+
+        r"\s*\|(?P<next>.*?)\|(?P<ksu>.*?)\|(?P<baka>.*?)\|\s*$"
     )
     for match in pattern.finditer(body):
         cells=[match.group("next"),match.group("ksu"),match.group("baka")]
@@ -147,8 +147,8 @@ def parse_matrix_rows(body: str, branch: str) -> list[dict]:
         variants={}
         labels=("kernelsu-next","kernelsu","bakasu")
         for label,cell in zip(labels,cells):
-            version_match=re.search(r"\\bv?(\\d+\\.\\d+\\.\\d+)\\b",cell)
-            commit_match=re.search(r"gitlab\\.com/simonpunk/susfs4ksu/-/commit/([0-9a-f]{40})",cell,re.I)
+            version_match=re.search(r"\bv?(\d+\.\d+\.\d+)\b",cell)
+            commit_match=re.search(r"gitlab\.com/simonpunk/susfs4ksu/-/commit/([0-9a-f]{40})",cell,re.I)
             if version_match:
                 variants[label]={
                     "version":"v"+version_match.group(1),
