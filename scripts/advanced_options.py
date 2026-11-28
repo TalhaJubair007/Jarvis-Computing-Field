@@ -47,7 +47,7 @@ BOOLS = {
     "security_dependency_scan","security_secret_scan","security_android_manifest",
     "security_web_headers","security_tls_check","security_include_evidence",
     "generate_checksums","reproducible_build","clean_build","package_manager_apk",
-    "package_susfs_userspace_module",
+    "package_susfs_userspace_module","susfs_enabled",
 }
 STRINGS = {
     "device","source_subdirectory","source_digest","source_url","source_ref",
