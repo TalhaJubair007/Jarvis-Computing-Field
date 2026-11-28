@@ -713,8 +713,8 @@ def _ksunext_post_variant(post: dict) -> tuple[str, str]:
     return "", ""
 
 
-def _ksunext_telegram_posts(channel_name: str, max_pages: int = 8) -> tuple[list[dict], int]:
-    """Read multiple Telegram preview pages so one busy variant cannot hide the other."""
+def _ksunext_telegram_posts(channel_name: str, requested_variant: str, max_pages: int = 8) -> tuple[list[dict], int]:
+    """Read multiple Telegram preview pages until the requested variant is resolvable."""
     preview = "https://t.me/s/" + channel_name
     posts: list[dict] = []
     seen_posts: set[str] = set()
@@ -757,8 +757,8 @@ def _ksunext_telegram_posts(channel_name: str, max_pages: int = 8) -> tuple[list
         # commit or workflow link, older pages cannot supersede that release.
         has_resolvable_variant = False
         for post in new_posts:
-            variant, _ = _ksunext_post_variant(post)
-            if variant not in {"normal", "spoofed"}:
+            post_variant, _ = _ksunext_post_variant(post)
+            if post_variant != requested_variant:
                 continue
             links = post.get("links", [])
             if any(
@@ -869,7 +869,7 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     preview = "https://t.me/s/" + channel_name
     telegram_error = ""
     try:
-        posts, pages_read = _ksunext_telegram_posts(channel_name)
+        posts, pages_read = _ksunext_telegram_posts(channel_name, variant)
     except Exception as exc:
         posts, pages_read = [], 0
         telegram_error = str(exc)
