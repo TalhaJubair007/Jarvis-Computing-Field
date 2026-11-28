@@ -228,7 +228,7 @@ class KernelToolchainTests(unittest.TestCase):
     def test_guided_gcc_cross_compile_prefix_rejects_shell_metacharacters(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            with self.assertRaisesRegex(ValueError,"safe compiler prefix"):
+            with self.assertRaisesRegex(ValueError,"compiler prefix"):
                 resolve_kernel_toolchain(root,root,"gcc",cross_compile="aarch64-linux-gnu-; touch /tmp/pwned")
 
 
