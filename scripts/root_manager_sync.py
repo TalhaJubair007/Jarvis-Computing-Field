@@ -387,10 +387,13 @@ def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
     if len(candidates)==1: return candidates[0]
     die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
 
-def manager_switch_decision(existing: dict, requested: str, policy: str) -> dict:
+def manager_switch_decision(existing: dict, requested: str, policy: str, allow_switch: bool=False) -> dict:
     """Decide whether the requested manager occupies the same kernel-driver slot."""
     if policy not in {"preserve","additive","replace","never-switch"}:
         raise ValueError("root_manager_switch_policy must be preserve, additive, replace or never-switch.")
+    requested_policy=policy
+    if policy=="preserve" and allow_switch:
+        policy="replace"
     current=normalize_manager(str(existing.get("manager","none") or "none"))
     target=normalize_manager(requested)
     if current in {"","none"} or current==target:
@@ -1063,7 +1066,7 @@ def main():
             print(json.dumps(report,indent=2));return
     if selected!="none":
         try:
-            report["switch_decision"]=manager_switch_decision(existing,selected,a.switch_policy)
+            report["switch_decision"]=manager_switch_decision(existing,selected,a.switch_policy,a.allow_manager_switch)
         except ValueError as exc:
             die(str(exc))
         allow_replace=report["switch_decision"].get("switch_required",False) and report["switch_decision"].get("allowed",False)
