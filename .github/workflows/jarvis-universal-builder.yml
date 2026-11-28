@@ -237,6 +237,7 @@ jobs:
             fi
           fi
           echo "Resolved source strategy: $EFFECTIVE_SOURCE_MODE"
+          echo "JARVIS_SOURCE_MODE=$EFFECTIVE_SOURCE_MODE" >> "$GITHUB_ENV"
           if [[ "$EFFECTIVE_SOURCE_MODE" == "source" ]]; then
             if [[ -z "$SOURCE_URL" ]]; then
               echo "Paste a repository or download link, or choose From zero." >&2
@@ -346,7 +347,7 @@ jobs:
           )"
                 python3 scripts/recovery_engine.py --context kernel-feature-adaptation --log "$RUNNER_TEMP/prep-reports/kernel-adaptation.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-adaptation.json" --retries 1 -- python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
                   --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
-                  --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --susfs-version "$SUSFS_VERSION" --userspace-version "$SUSFS_USERSPACE_VERSION" --manager "$ACTUAL_MANAGER" \
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               fi
             else
@@ -505,7 +506,7 @@ jobs:
 
       - name: Select safe defaults for generated projects
         env:
-          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MODE: ${{ env.JARVIS_SOURCE_MODE }}
           TASK: ${{ needs.prepare.outputs.detected_task }}
           TARGET_INPUT: ${{ inputs.target }}
         run: |
@@ -552,7 +553,7 @@ jobs:
       - name: Preserve run metadata
         if: always()
         env:
-          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MODE: ${{ env.JARVIS_SOURCE_MODE }}
           SOURCE_URL: ${{ inputs.source_url }}
           TASK: ${{ needs.prepare.outputs.detected_task }}
           BRIEF: ${{ inputs.project_brief }}
