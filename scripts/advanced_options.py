@@ -34,7 +34,7 @@ ENUMS = {
     "app_framework": {"auto","gradle","cmake","ndk","maven"},
     "app_language": {"auto","kotlin","java","c","cpp","rust"},
     "dependency_policy": {"auto","locked","refresh","update"},
-    "test_profile": {"auto","smoke","unit","integration","full","skip"},
+    "test_profile": {"auto","smoke","unit","integration","full"},
     "security_profile": {"auto","source","apk","web","local-lab"},
     "security_depth": {"quick","standard","deep","forensic"},
     "security_network_policy": {"offline","low-impact-authorized","disabled"},
@@ -43,7 +43,7 @@ ENUMS = {
 BOOLS = {
     "preserve_provider_source","preserve_provider_config","preserve_existing_integration",
     "allow_manager_switch","allow_maintainer_build_script","prefer_uploaded_files","search_all_relevant_sources",
-    "kernel_ccache","run_tests","security_review","security_decompile",
+    "kernel_ccache","run_tests","security_decompile",
     "security_dependency_scan","security_secret_scan","security_android_manifest",
     "security_web_headers","security_tls_check","security_include_evidence",
     "generate_checksums","reproducible_build","clean_build","package_manager_apk",
