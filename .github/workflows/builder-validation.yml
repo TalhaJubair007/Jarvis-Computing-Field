@@ -62,6 +62,17 @@ jobs:
           assert d["state"]=="selected",d
           assert d["target"]=="lineage_peridot-bp1a-userdebug",d
           PY
+      - name: Validate Kleaf/Bazel kernel auto-detection and target discovery
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/kleaf-fixture"
+          mkdir -p "$ROOT/tools" "$ROOT/common"
+          printf '#!/bin/sh\nexit 0\n' > "$ROOT/tools/bazel"
+          chmod +x "$ROOT/tools/bazel"
+          touch "$ROOT/Makefile" "$ROOT/MODULE.bazel"
+          printf 'kernel_dist(name = "kernel_aarch64_dist")\n' > "$ROOT/common/BUILD.bazel"
+          python scripts/universal_build.py --source "$ROOT" --task kernel --mode inspect --jobs 2 --output "$RUNNER_TEMP/kleaf-result"
+          grep -q '//common:kernel_aarch64_dist' "$RUNNER_TEMP/kleaf-result/kleaf-target-discovery.txt"
       - name: Validate KernelPatch project auto-detection
         run: |
           set -euo pipefail
