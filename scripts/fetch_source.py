@@ -240,6 +240,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 def main():
+    global MAX_BYTES
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True)
     parser.add_argument("--ref", default="")
@@ -248,7 +249,6 @@ def main():
     parser.add_argument("--raw-output", default="", help="Save a public download exactly as received instead of unpacking it.")
     parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
     args = parser.parse_args()
-    global MAX_BYTES
     if args.max_bytes < 1024 or args.max_bytes > 6 * 1024 * 1024 * 1024:
         die("--max-bytes must be between 1 KiB and 6 GiB.")
     MAX_BYTES = args.max_bytes
