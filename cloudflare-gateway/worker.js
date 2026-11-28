@@ -705,28 +705,27 @@ function inferSecurityFileType(file) {
 function relevantUpload(files,request,preferredId="") {
   const inventory=Array.isArray(files)?files:[];
   const text=String(request||"").toLowerCase();
-  const explicit=/\\b(this|that|attached|uploaded|my latest|latest upload|from the file|from my file|use the file|use my upload)\\b/.test(text);
-  const intent=/\\b(kernel|rom|aosp|android app|apk|application|module|zygisk|kpm|patch|source|repo|repository|archive|artifact|firmware|boot image|project files?)\\b/.test(text);
+  const stopWords=new Set(["this","that","from","with","the","and","for","build","create","make","please","latest","uploaded","attached","file","source","project","using","use"]);
+  const explicit=/\b(this|that|attached|uploaded|my latest|latest upload|from the file|from my file|use the file|use my upload)\b/.test(text);
+  const intent=/\b(kernel|rom|aosp|android app|apk|application|module|zygisk|kpm|patch|source|repo|repository|archive|artifact|firmware|boot image|project files?)\b/.test(text);
   // A request to create a local lab or generate a project is not a request
   // to consume an unrelated file merely because one happens to be stored.
   if(!explicit&&!intent)return null;
   const candidates=inventory.filter(file=>
-    /\\.(apk|zip|tar|tgz|gz|xz|bz2|7z|jar|aab|img|bin|patch|diff)$/i.test(String(file.filename||""))||
-    /application\\/(zip|vnd\\.android\\.package-archive)|compressed|x-tar/.test(String(file.mime_type||"").toLowerCase())
+    /\.(apk|zip|tar|tgz|gz|xz|bz2|7z|jar|aab|img|bin|patch|diff)$/i.test(String(file.filename||""))||
+    /application\/(zip|vnd\.android\.package-archive)|compressed|x-tar/.test(String(file.mime_type||"").toLowerCase())
   );
   if(!candidates.length)return null;
-  const words=text.split(/[^a-z0-9]+/).filter(word=>word.length>2&&!new Set([
-    "this","that","from","with","the","and","for","build","create","make","please","latest","uploaded","attached","file","source","project","using","use"
-  ]).has(word));
+  const words=text.split(/[^a-z0-9]+/).filter(word=>word.length>2&&!stopWords.has(word));
   const scored=candidates.map(file=>{
     const name=String(file.filename||"").toLowerCase();
     let score=0;
     for(const word of words)if(name.includes(word))score+=4;
-    if(/\\b(kernel|gki|boot|android)\\b/.test(text)&&/kernel|gki|boot|android|device|vendor/.test(name))score+=6;
-    if(/\\b(apk|app|application)\\b/.test(text)&&name.endsWith(".apk"))score+=8;
-    if(/\\b(zygisk|kpm|magisk|kernelsu|module)\\b/.test(text)&&/module|zygisk|kpm|magisk|kernelsu|patch/.test(name))score+=7;
-    if(/\\b(rom|aosp|lineage|crdroid)\\b/.test(text)&&/rom|aosp|lineage|crdroid|manifest|device/.test(name))score+=7;
-    if(/\\b(security|audit|scan|inspect|review)\\b/.test(text)&&/apk|source|project|artifact|security/.test(name))score+=4;
+    if(/\b(kernel|gki|boot|android)\b/.test(text)&&/kernel|gki|boot|android|device|vendor/.test(name))score+=6;
+    if(/\b(apk|app|application)\b/.test(text)&&name.endsWith(".apk"))score+=8;
+    if(/\b(zygisk|kpm|magisk|kernelsu|module)\b/.test(text)&&/module|zygisk|kpm|magisk|kernelsu|patch/.test(name))score+=7;
+    if(/\b(rom|aosp|lineage|crdroid)\b/.test(text)&&/rom|aosp|lineage|crdroid|manifest|device/.test(name))score+=7;
+    if(/\b(security|audit|scan|inspect|review)\b/.test(text)&&/apk|source|project|artifact|security/.test(name))score+=4;
     return {file,score,created:String(file.created_at||"")};
   }).sort((a,b)=>b.score-a.score||b.created.localeCompare(a.created));
   if(preferredId){
