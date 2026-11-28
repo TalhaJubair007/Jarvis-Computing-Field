@@ -185,7 +185,18 @@ def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
     allowed={"arm64-v8a","armeabi-v7a","x86","x86_64"}
     if not abis or set(abis)-allowed:
         raise RuntimeError("Unsupported ABI list. Use arm64-v8a, armeabi-v7a, x86 or x86_64.")
-    shutil.copy2(src/"module.prop",out/"module/module.prop")
+    package_root=out/"module"
+    package_root.mkdir(parents=True,exist_ok=True)
+    shutil.copy2(src/"module.prop",package_root/"module.prop")
+    # Copy only install-time payload; never ship source trees, Gradle files or developer tooling.
+    for name in ("customize.sh","service.sh","post-fs-data.sh","uninstall.sh","sepolicy.rule","system","common","META-INF","zygisk","webroot"):
+        item=src/name
+        if not item.exists(): continue
+        destination=package_root/name
+        if item.is_dir():
+            shutil.copytree(item,destination,dirs_exist_ok=True,ignore=shutil.ignore_patterns(".git","build","out","*.cpp","*.c","*.h","*.hpp","*.mk","Android.mk"))
+        elif item.is_file():
+            shutil.copy2(item,destination)
     if (src/"Android.mk").exists() or (src/"jni/Android.mk").exists():
         run([str(Path(ndk)/"ndk-build"),"APP_ABI="+",".join(abis),"-j"+str(args.jobs)],cwd=src,log=log)
         so_files=list(src.rglob("*.so"))
@@ -206,7 +217,11 @@ def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
     produced=list(libs.glob("*.so"))
     if not produced:
         raise RuntimeError("Compilation completed without producing any .so libraries.")
-    metadata.update({"build_state":"compiled","abis":abis,"native_libraries":[p.name for p in produced]})
+    install_zip=out/"module-install.zip"
+    with zipfile.ZipFile(install_zip,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+        for f in package_root.rglob("*"):
+            if f.is_file(): z.write(f,f.relative_to(package_root).as_posix())
+    metadata.update({"build_state":"compiled","abis":abis,"native_libraries":[p.name for p in produced],"installable_zip":"module-install.zip"})
     return metadata
 
 def kpm_build(src: Path, out: Path, args, log: Path, metadata):
