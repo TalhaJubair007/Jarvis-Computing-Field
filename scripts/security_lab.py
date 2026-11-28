@@ -214,6 +214,8 @@ def main():
     p.add_argument("--authorized",default="false")
     p.add_argument("--output",required=True)
     a=p.parse_args()
+    out=Path(a.output)
+    out.parent.mkdir(parents=True,exist_ok=True)
     findings=[]; meta={"mode":a.mode,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"scope":"Static review of supplied artifact/source."}
     if a.mode=="source":
         if not a.root: raise SystemExit("--root is required for source mode")
@@ -230,7 +232,6 @@ def main():
         findings=result["findings"]; meta["scope"]=result["scope"]
     counts={s:sum(1 for f in findings if f["severity"]==s) for s in ["critical","high","medium","low","info"]}
     report={"tool":"Jarvis Security Lab","version":"1.0","metadata":meta,"summary":{"total_findings":len(findings),"severity_counts":counts},"findings":findings,"limitations":["Heuristic static checks can produce false positives and false negatives.","No security certification or proof of exploitability is implied.","Web mode is a low-impact baseline check only; it does not attempt exploitation."]}
-    out=Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,indent=2),encoding="utf-8")
     md=["# Jarvis Security Lab Report","",f"Mode: {a.mode}",f"Findings: {len(findings)}","","## Severity summary",""]
     md += [f"- {k.title()}: {v}" for k,v in counts.items()]
