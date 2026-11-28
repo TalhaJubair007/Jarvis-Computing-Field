@@ -258,13 +258,31 @@ test('general AI shortcut routes to existing Jarvis Worker API', async () => {
 test('AOSP fails closed unless a suitable self-hosted runner is explicitly enabled', async () => {
   const original = globalThis.fetch;
   const calls = [];
-  globalThis.fetch = async (url, options = {}) => { calls.push(String(url)); return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    calls.push({ url: target, options });
+    if (target.includes('/api/bot/chat')) {
+      return new Response(JSON.stringify({ answer: JSON.stringify({
+        task: 'aosp',
+        source_url: 'https://github.com/LineageOS/android',
+        source_ref: 'lineage-22.2',
+        device: 'onyx',
+        target: 'aosp_onyx-userdebug'
+      }) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
   try {
-    await handleText({ TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123' }, {
+    await handleText({
+      TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
+      JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared'
+    }, {
       from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/aosp https://github.com/LineageOS/android.git lineage-22.2 aosp_onyx-userdebug'
     });
-    assert.equal(calls.some(x => x.includes('/dispatches')), false);
-    assert.ok(calls.some(x => x.includes('/sendMessage')));
+    assert.equal(calls.some(x => x.url.includes('/dispatches')), false);
+    assert.ok(calls.some(x => x.url.includes('/sendMessage')));
+    const reply = calls.find(x => x.url.includes('/sendMessage'));
+    assert.match(JSON.parse(reply.options.body).text, /dedicated.*runner.*not enabled/i);
   } finally { globalThis.fetch = original; }
 });
 test('webhook rejects a missing or incorrect secret before scheduling work', async () => {
