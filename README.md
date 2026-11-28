@@ -15,29 +15,44 @@ It is not an AOSP build machine. Google documents 64 GB RAM and 400 GB free disk
 
 Because the builder repository is public, workflow files, logs and artifacts may be visible to people who can read the repository. Use public source trees only. Never put API keys, Telegram tokens, private vendor blobs or private code in this repository or its build logs.
 
+## Simplified build entry points
+
+The preferred interface is natural language in the private Telegram chat:
+
+```text
+/build <describe the project; paste a source or download link if you have one>
+/securitylab <describe what you want audited or tested>
+/status
+/job <run-id>
+```
+
+Jarvis selects the specialist builder, accepts public Git or direct archive/share links, uses the repository default when no branch is supplied, discovers kernel defconfigs and ROM lunch targets when possible, and returns build artifacts and reports. You no longer need to manually enter an ARM64 target or commit hash for ordinary builds.
+
+A no-source project can be generated for Android apps, script modules, Zygisk and KPM. A generic ARM64 Linux kernel and generic AOSP can start from their official upstream foundations. A device-ready kernel/ROM still needs device-specific kernel/device/vendor sources; a generated prompt cannot replace those hardware foundations.
+
+Security Lab profiles include source review, APK structure/signing review, a low-impact authorized web baseline and generated local scanner-training fixtures. Web mode requires an explicit ownership/permission statement and does not perform exploitation, fuzzing or crawling.
+
+See [the complete build and Security Lab guide](docs/JARVIS-BUILD-AND-SECURITY-LABS.md) for supported sources, from-zero behaviour, target discovery, artifact outputs and limitations.
+
+The dedicated AOSP runner is disabled until a trusted self-hosted Linux x86-64 runner with at least 64 GiB RAM and 400 GiB free disk is configured.
+
 ## Quick start
 
-Follow `SETUP-GUIDE.md`. You need:
+Follow `SETUP-GUIDE.md` for the initial Cloudflare, GitHub and Telegram connection. After that one-time setup, use the natural-language commands above. You do not need to open GitHub's mobile workflow editor for ordinary builds.
 
-1. Existing Jarvis 1.14.0 Worker deployed and its D1 binding/provider settings preserved.
-2. One Telegram bot from `@BotFather` and your numeric Telegram user ID.
-3. One public GitHub repository containing these kit files.
-4. A fine-grained GitHub token limited to that repository with Actions read/write.
-5. One separate Cloudflare Worker for the Telegram webhook.
+## Core builder files
 
-No compilation software is installed on your Windows PC. Windows is used only to extract and push the workflow files once. The PC can be turned off during builds.
+- `cloudflare-gateway/worker.js`: private Telegram gateway, natural-language build router and Security Lab router.
+- `.github/workflows/jarvis-universal-builder.yml`: unified Android, kernel, Zygisk, KPM, module ZIP and AOSP front door.
+- `.github/workflows/jarvis-security-lab.yml`: source, APK, web-baseline and local-lab security reports.
+- `scripts/fetch_source.py`: multi-source intake for Git repositories and public downloadable source archives.
+- `scripts/universal_build.py`: source detection, specialist compilation, packaging and static review.
+- `scripts/scaffold_from_zero.py` and `scripts/write_generated_files.py`: safe from-zero project scaffolding and generated-source materialization.
+- `scripts/security_lab.py` and `scripts/create_security_fixture.py`: source/APK/web checks and local Security Lab fixtures.
+- `scripts/discover_aosp_lunch.py`: device-aware AOSP lunch target discovery.
+- `.github/workflows/builder-validation.yml` and `tests.mjs`: automated syntax, fixture and gateway regression validation.
 
-## Files
-
-- `cloudflare-gateway/worker.js`: webhook gateway and Jarvis chat bridge.
-- `.github/workflows/kernel-build.yml`: generic arm64 Kbuild workflow.
-- `.github/workflows/zygisk-build.yml`: Android NDK r30 native module workflow.
-- `.github/workflows/kpm-build.yml`: APatch/KernelPatch KPM workflow.
-- `.github/workflows/aosp-self-hosted.yml`: optional AOSP workflow for a properly sized self-hosted machine.
-- `.github/workflows/notify-telegram.yml`: sends build result and artifacts back to your bot.
-- `scripts/notify_telegram.py`: artifact delivery helper.
-- `scripts/set-webhook.ps1`: Windows PowerShell helper to configure Telegram webhook.
-- `tests.mjs`: offline gateway tests.
+Legacy specialist workflows remain in the repository for direct maintenance and fallback use.
 
 ## Offline validation
 
