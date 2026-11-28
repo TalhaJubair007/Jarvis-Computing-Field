@@ -46,7 +46,7 @@ def kleaf_signature(path: Path) -> bool:
 def detect_task(root: Path, requested: str) -> tuple[str, Path]:
     if requested != "auto":
         selectors = {
-            "kernel": lambda p: (p / "Makefile").is_file() and ((p / "arch/arm64/configs").is_dir() or kleaf_signature(p)),
+            "kernel": lambda p: (p / "Makefile").is_file() and (any((p / n).is_dir() for n in ("arch/arm64/configs","common/arch/arm64/configs","aosp/arch/arm64/configs","kernel/arch/arm64/configs")) or kleaf_signature(p)),
             "android-app": lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts")),
             "zygisk": lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt")),
             "kpm": lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile")),
@@ -59,7 +59,7 @@ def detect_task(root: Path, requested: str) -> tuple[str, Path]:
             raise RuntimeError("The source was downloaded, but no supported " + requested + " project layout was found. Check that you supplied the source archive/repository, not a release notes or browser page.")
         return requested, root_found
     candidates = [
-        ("kernel", lambda p: (p / "Makefile").is_file() and ((p / "arch/arm64/configs").is_dir() or kleaf_signature(p))),
+        ("kernel", lambda p: (p / "Makefile").is_file() and (any((p / n).is_dir() for n in ("arch/arm64/configs","common/arch/arm64/configs","aosp/arch/arm64/configs","kernel/arch/arm64/configs")) or kleaf_signature(p))),
         ("android-app", lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts"))),
         ("zygisk", lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt"))),
         ("kpm", lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile"))),
@@ -143,70 +143,236 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     return metadata
 
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
-    config_dir=src/"arch/arm64/configs"
-    if not config_dir.is_dir():
-        return kleaf_build(src,out,args,log,metadata)
-    configs=sorted(p.relative_to(config_dir).as_posix() for p in config_dir.rglob("*") if p.is_file() and (p.name.endswith("_defconfig") or p.name=="defconfig"))
-    if not configs:
-        if kleaf_signature(src):
-            return kleaf_build(src,out,args,log,metadata)
-        raise RuntimeError("No ARM64 defconfig files were found and no Kleaf/Bazel workspace was detected.")
-    (out/"defconfig-discovery.txt").write_text("ARM64 kernel defconfig candidates\n\n"+"\n".join(configs)+"\n",encoding="utf-8")
-    target=args.target.strip()
-    selected=""
-    if target:
-        selected=target.removeprefix("arch/arm64/configs/").strip("/")
-    elif args.device:
-        hits=[c for c in configs if args.device.lower() in Path(c).name.lower()]
-        if len(hits)==1:
-            selected=hits[0]
-        elif len(hits)>1:
-            print("More than one defconfig matches the device hint: "+", ".join(hits))
-    elif len(configs)==1:
-        selected=configs[0]
-    if not selected:
-        (out/"DISCOVERY-ONLY.txt").write_text(
-            "Source inspection completed. No kernel was compiled because a unique device defconfig could not be selected safely.\n"
-            "Architecture is ARM64.\n\nChoose one exact path from defconfig-discovery.txt, then run the same build again with Target set to that path. "
-            "You can also supply a device codename when it uniquely matches one filename.\n",encoding="utf-8")
-        print("DISCOVERY COMPLETE: " + str(len(configs)) + " ARM64 defconfigs found. No compile was started.")
-        return {"build_state":"needs-device-config","architecture":"arm64","defconfigs_found":len(configs),"selected_defconfig":None}
-    if selected not in configs:
-        raise RuntimeError("The selected defconfig was not found. Pick an exact path from defconfig-discovery.txt.")
-    if args.mode=="inspect":
-        return {"build_state":"inspection-only","architecture":"arm64","defconfigs_found":len(configs),"selected_defconfig":selected}
-    if selected.startswith("//"):
-        raise RuntimeError("Kleaf/Bazel targets are not defconfig paths. Use a Kbuild source tree with an exact defconfig, or use the source's documented Kleaf workflow.")
-    build_env=os.environ.copy()
-    build_env.update({"ARCH":"arm64","SUBARCH":"arm64","LLVM":"1","LLVM_IAS":"1",
-                      "CROSS_COMPILE":"aarch64-linux-gnu-","CROSS_COMPILE_ARM32":"arm-linux-gnueabihf-"})
-    outdir=Path(os.environ.get("RUNNER_TEMP",str(out.parent)))/"kernel-out"
-    outdir.mkdir(parents=True,exist_ok=True)
-    run(["make","-C",src,"O="+str(outdir),selected],env=build_env,log=log)
-    run(["make","-C",src,"O="+str(outdir),"-j"+str(args.jobs)],env=build_env,log=log)
-    copied=[]
-    for rel in ["arch/arm64/boot/Image","arch/arm64/boot/Image.gz","arch/arm64/boot/Image.lz4","arch/arm64/boot/dtbo.img"]:
-        for base in (outdir,src):
-            f=base/rel
-            if f.exists():
-                dest=out/"kernel-output"/rel
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copy2(f,dest); copied.append(str(dest.relative_to(out))); break
-    dts=outdir/"arch/arm64/boot/dts"
-    if dts.exists():
-        shutil.copytree(dts,out/"kernel-output/arch/arm64/boot/dts",dirs_exist_ok=True)
+    """Build from the provider's live tree/configuration, then add requested config changes."""
+    config_dirs = [
+        src / "arch/arm64/configs",
+        src / "common/arch/arm64/configs",
+        src / "aosp/arch/arm64/configs",
+        src / "kernel/arch/arm64/configs",
+    ]
+    config_dir = next((p for p in config_dirs if p.is_dir()), None)
+    kleaf = config_dir is None and kleaf_signature(src)
+    if config_dir is None and not kleaf:
+        nested = [p for p in src.glob("*/arch/arm64/configs") if p.is_dir()]
+        if len(nested) == 1:
+            config_dir = nested[0]
+        elif len(nested) > 1:
+            raise RuntimeError("Multiple ARM64 kernel roots were found. Jarvis did not choose one arbitrarily.")
+        else:
+            raise RuntimeError("No ARM64 Kbuild config directory or Kleaf workspace was detected.")
+
+    adaptation = {}
+    adaptation_path = Path(args.adaptation_report) if getattr(args, "adaptation_report", "") else None
+    if adaptation_path and adaptation_path.is_file():
+        try: adaptation = json.loads(adaptation_path.read_text(encoding="utf-8"))
+        except Exception: adaptation = {}
+    susfs_requested = bool(adaptation.get("inspection", {}).get("requested_features", {}).get("susfs")) or bool(
+        re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
+
+    if kleaf:
+        result = kleaf_build(src, out, args, log, metadata)
+        if susfs_requested:
+            result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
+            (out / "KLEAF-FEATURE-REVIEW-REQUIRED.txt").write_text(
+                "SUSFS was requested. The source adaptation ran before this build, but this generic Kleaf path cannot assume how this repository merges config fragments. Review the final .config and build log before treating SUSFS as enabled.\n",
+                encoding="utf-8")
+        return result
+
+    kbuild_root = config_dir.parents[2]
+    if not (kbuild_root / "Makefile").is_file():
+        kbuild_root = src if (src / "Makefile").is_file() else config_dir.parents[2]
+    configs = sorted(
+        p.relative_to(config_dir).as_posix()
+        for p in config_dir.rglob("*")
+        if p.is_file() and (p.name.endswith("_defconfig") or p.name == "defconfig")
+    )
+    (out / "defconfig-discovery.txt").write_text(
+        "ARM64 defconfig candidates\n\n" + ("\n".join(configs) if configs else "(none)") + "\n",
+        encoding="utf-8")
+
+    target = args.target.strip().replace("\\", "/")
+    target = target.removeprefix("arch/arm64/configs/").strip("/")
+    selected = ""
+    built_in_defconfig = target == "defconfig"
+    if target and not built_in_defconfig:
+        selected = target
+    elif not target and args.device:
+        device = args.device.lower().strip()
+        exact, partial = [], []
+        for config in configs:
+            stem = Path(config).name
+            stem = stem[:-len("_defconfig")] if stem.endswith("_defconfig") else Path(config).stem
+            if stem.lower() == device:
+                exact.append(config)
+            elif device in stem.lower():
+                partial.append(config)
+        hits = exact or partial
+        if len(hits) == 1:
+            selected = hits[0]
+        elif len(hits) > 1:
+            (out / "defconfig-discovery.txt").write_text(
+                "Multiple configurations matched device " + args.device + ":\n\n" +
+                "\n".join(hits) + "\n", encoding="utf-8")
+    elif not target and len(configs) == 1:
+        selected = configs[0]
+
+    source_configs = [
+        kbuild_root / ".config",
+        src / ".config",
+        kbuild_root / "out/.config",
+        src / "out/.config",
+    ]
+    original_config = next((p for p in source_configs if p.is_file() and p.stat().st_size > 0), None)
+    if not original_config and not selected and not built_in_defconfig:
+        (out / "DISCOVERY-ONLY.txt").write_text(
+            "Source inspection completed. No provider .config and no unique ARM64 defconfig could be selected.\n"
+            "The source tree and provider changes were preserved. Jarvis did not reset to a generic defconfig.\n"
+            "See defconfig-discovery.txt for available candidates. A device hint can select a unique match.\n",
+            encoding="utf-8")
+        print("DISCOVERY COMPLETE: " + str(len(configs)) + " defconfigs found; no config reset and no compilation.")
+        return {"build_state": "needs-device-config", "architecture": "arm64",
+                "defconfigs_found": len(configs), "selected_defconfig": None,
+                "provider_config_preserved": False}
+
+    if selected and selected not in configs:
+        raise RuntimeError("The selected defconfig " + selected + " was not found in the supplied provider tree. See defconfig-discovery.txt; no fallback defconfig was substituted.")
+
+    if args.mode == "inspect":
+        return {"build_state": "inspection-only", "architecture": "arm64",
+                "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
+                "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root)}
+
+    build_env = os.environ.copy()
+    build_env.update({
+        "ARCH": "arm64", "SUBARCH": "arm64", "LLVM": "1", "LLVM_IAS": "1",
+        "CROSS_COMPILE": "aarch64-linux-gnu-",
+        "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
+    })
+    outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    if original_config:
+        shutil.copy2(original_config, outdir / ".config")
+        print("Preserving provider .config from " + str(original_config))
+        run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
+        config_origin = str(original_config.relative_to(src)) if src in original_config.parents else str(original_config)
+    else:
+        defconfig_target = "defconfig" if built_in_defconfig else selected
+        run(["make", "-C", kbuild_root, "O=" + str(outdir), defconfig_target], env=build_env, log=log)
+        config_origin = "provider-defconfig:" + defconfig_target
+
+    config_file = outdir / ".config"
+    if not config_file.is_file():
+        raise RuntimeError("Provider config stage did not produce .config. The build stopped before compilation.")
+    before_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
+
+    feature_flags = adaptation.get("inspection", {}).get("requested_features", {})
+    susfs_requested = bool(feature_flags.get("susfs")) or susfs_requested
+    explicit_configs = re.findall(r"\b(CONFIG_[A-Z0-9_]+)\s*=\s*(y|m|n|[0-9]+)\b", getattr(args, "brief", ""))
+    config_script = kbuild_root / "scripts/config"
+    if not config_script.is_file():
+        raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
+
+    if susfs_requested:
+        ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
+        changes = adaptation.get("changes", [])
+        integrated = ksu_report.get("has_susfs") or any(
+            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel"}
+            for item in changes
+        )
+        if not integrated:
+            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable KernelSU tree. No clean-kernel fallback was substituted.")
+        symbols = set(ksu_report.get("config_symbols", []))
+        for change in changes:
+            symbols.update(change.get("config_symbols", []))
+        command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
+        for symbol in sorted(symbols):
+            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
+                command += ["--enable", symbol]
+        run(command, env=build_env, log=log)
+
+    for name, value in explicit_configs:
+        action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
+        command = [str(config_script), "--file", str(config_file), action, name.removeprefix("CONFIG_")]
+        if action == "--set-val":
+            command.append(value)
+        run(command, env=build_env, log=log)
+
+    run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
+    final_config = config_file.read_text(encoding="utf-8", errors="ignore")
+    if susfs_requested:
+        for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
+            if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
+                raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+    final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
+
+    run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    copied = []
+    image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst", "dtbo.img", "boot.img"]
+    for name in image_names:
+        for candidate in (outdir / "arch/arm64/boot" / name, kbuild_root / "arch/arm64/boot" / name):
+            if candidate.is_file():
+                dest = out / "kernel-output" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(candidate, dest)
+                copied.append(str(dest.relative_to(out)))
+                break
+    dts = outdir / "arch/arm64/boot/dts"
+    if dts.is_dir():
+        shutil.copytree(dts, out / "kernel-output/arch/arm64/boot/dts", dirs_exist_ok=True)
         copied.append("kernel-output/arch/arm64/boot/dts")
-    for pattern in ("*.ko","vmlinux","System.map",".config"):
-        for f in outdir.rglob(pattern):
-            if f.is_file():
-                dest=out/"kernel-output"/f.relative_to(outdir)
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copy2(f,dest); copied.append(str(dest.relative_to(out)))
+    for pattern in ("*.ko", "vmlinux", "System.map", ".config"):
+        for file in outdir.rglob(pattern):
+            if file.is_file():
+                dest = out / "kernel-output" / file.relative_to(outdir)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, dest)
+                copied.append(str(dest.relative_to(out)))
     if not copied:
         raise RuntimeError("Compilation exited successfully, but no recognized kernel output was found.")
-    metadata.update({"build_state":"compiled","architecture":"arm64","selected_defconfig":selected,"output_files":copied})
-    return metadata
 
+    result = {
+        "build_state": "compiled", "architecture": "arm64",
+        "kernel_version": adaptation.get("inspection", {}).get("kernel_version_detected", ""),
+        "kbuild_root": str(kbuild_root.relative_to(src)) if kbuild_root != src else ".",
+        "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
+        "provider_config_preserved": bool(original_config),
+        "provider_config_origin": config_origin,
+        "config_hash_before_requested_changes": before_config_hash,
+        "config_hash_after_requested_changes": final_config_hash,
+        "requested_susfs": susfs_requested,
+        "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
+        "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
+        "output_files": copied,
+    }
+    metadata.update(result)
+
+    # Reuse the provider's AnyKernel recipe; replace only matching kernel payload filenames.
+    anykernel_candidates = [src / "AnyKernel3", src / "AnyKernel", src / "anykernel3"]
+    anykernel = next((p for p in anykernel_candidates if (p / "anykernel.sh").is_file()), None)
+    if anykernel:
+        package = out / "AnyKernel3"
+        shutil.copytree(anykernel, package, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "build", "out", "*.o", "*.ko"))
+        replacements = 0
+        for image in (out / "kernel-output").rglob("*"):
+            if image.is_file() and image.name in {"Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb"}:
+                for candidate in package.rglob(image.name):
+                    shutil.copy2(image, candidate)
+                    replacements += 1
+        if replacements:
+            zip_path = out / "AnyKernel3-provider-preserved.zip"
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                for file in package.rglob("*"):
+                    if file.is_file():
+                        archive.write(file, file.relative_to(package).as_posix())
+            metadata["provider_anykernel_template_preserved"] = True
+            metadata["anykernel_archive"] = zip_path.name
+            metadata["anykernel_image_replacements"] = replacements
+        else:
+            (out / "ANYKERNEL-REVIEW.txt").write_text(
+                "A provider AnyKernel3 template was found and preserved, but there was no filename-matched image to replace. No flashable ZIP was asserted.\n",
+                encoding="utf-8")
+    return metadata
 def android_build(src: Path, out: Path, args, log: Path, metadata):
     wrapper=src/"gradlew"
     gradle="gradle"
@@ -398,6 +564,9 @@ def main():
     ap.add_argument("--jobs",default="2")
     ap.add_argument("--run-tests",default="false")
     ap.add_argument("--output",required=True)
+    ap.add_argument("--brief",default="")
+    ap.add_argument("--adaptation-report",default="")
+    ap.add_argument("--source-metadata",default="")
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
@@ -405,6 +574,35 @@ def main():
     if args.jobs not in {"1","2","3","4"}: raise SystemExit("Build jobs must be between 1 and 4.")
     out.mkdir(parents=True,exist_ok=True)
     (out/"build.log").write_text("",encoding="utf-8")
+    source_meta={}
+    if args.source_metadata and Path(args.source_metadata).is_file():
+        try: source_meta=json.loads(Path(args.source_metadata).read_text(encoding="utf-8"))
+        except Exception: source_meta={}
+    if args.task == "kernel" and source_meta.get("source_kind") == "rom-package":
+        rom_ref=src/"rom-reference"
+        if rom_ref.is_dir():
+            shutil.copytree(rom_ref,out/"rom-reference",dirs_exist_ok=True)
+        metadata={
+            "requested_task":"kernel","detected_task":"kernel",
+            "build_state":"needs-matching-kernel-source",
+            "source_kind":"rom-package","source_profile":"android-rom-package",
+            "provider_rom_kernel_preserved":bool(list((out/"rom-reference").glob("*.img"))) if (out/"rom-reference").exists() else False,
+            "compilation_started":False,
+            "message":"The provider ROM was preserved as the baseline reference. It contains compiled boot/kernel images, not the complete Linux kernel source required to apply source patches and rebuild. No fresh generic kernel was substituted.",
+            "source_revision":source_meta.get("source_revision_or_digest","unknown")
+        }
+        manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
+        if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
+        (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
+        archive=out.parent/"jarvis-build-output.zip"
+        with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+            for p in out.rglob("*"):
+                if p.is_file() and p != archive: z.write(p,p.relative_to(out.parent))
+        digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+        (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\n",encoding="utf-8")
+        print("ROM baseline inspected and preserved. Kernel compilation is blocked until matching source is supplied.")
+        print(json.dumps(metadata,indent=2))
+        return
     task, project=detect_task(src,args.task)
     print("Detected build type:",task)
     print("Project root:",project)
