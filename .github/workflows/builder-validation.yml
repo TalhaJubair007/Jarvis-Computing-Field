@@ -7,6 +7,9 @@ on:
       - ".github/workflows/*.yml"
       - "cloudflare-gateway/worker.js"
       - "tests.mjs"
+      - "tests/*.py"
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
