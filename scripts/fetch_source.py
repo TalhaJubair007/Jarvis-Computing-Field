@@ -71,6 +71,10 @@ def normalize_download_url(raw: str) -> str:
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
         q["dl"] = ["1"]
         query = urllib.parse.urlencode(q, doseq=True)
+    if host in {"1drv.ms", "onedrive.live.com"}:
+        q = urllib.parse.parse_qs(query, keep_blank_values=True)
+        q["download"] = ["1"]
+        query = urllib.parse.urlencode(q, doseq=True)
     if host in {"drive.google.com", "docs.google.com"}:
         file_id = None
         match = re.search(r"/file/d/([A-Za-z0-9_-]+)", path)
@@ -158,6 +162,26 @@ def resolve_mediafire(url: str) -> str:
         if match:
             return urllib.parse.urljoin(page_url, match.group(1).replace("&amp;", "&"))
     die("MediaFire did not expose a public download link. Paste its direct download URL or upload the archive to another public file host.")
+
+def resolve_mediafire(url: str) -> str:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if "mediafire.com" not in host:
+        return url
+    with open_url(url) as response:
+        html = response.read(4 * 1024 * 1024).decode("utf-8", "ignore")
+        page_url = response.geturl()
+    patterns = [
+        r"""id=["']downloadButton["'][^>]*href=["']([^"']+)""",
+        r"""href=["'](https?://download[^"']+mediafire\.com/[^"']+)["']""",
+        r"""aria-label=["']Download file["'][^>]*href=["']([^"']+)"""
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, html, re.I)
+        if match:
+            resolved = urllib.parse.urljoin(page_url, match.group(1).replace("&amp;", "&"))
+            check_public_url(resolved)
+            return resolved
+    die("MediaFire did not expose a public direct-download link. Use its direct download URL or another public file host.")
 
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
     env = git_environment(url)
