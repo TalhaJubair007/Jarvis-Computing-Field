@@ -296,7 +296,7 @@ def userspace_release_key(value: str) -> tuple[str, int | None]:
     """Normalize display names and release tags such as v1.5.2+ Revision 28 / v1.5.2-r28."""
     text=str(value or "").strip()
     match=re.search(
-        r"v?(\\d+)\\.(\\d+)\\.(\\d+)(?:.*?(?:revision|rev|[-+_]r)[\\s._+-]*(\\d+))?",
+        r"v?(\d+)\.(\d+)\.(\d+)(?:.*?(?:revision|rev|[-+_]r)[\s._+-]*(\d+))?",
         text,re.I
     )
     if not match:
@@ -356,7 +356,7 @@ def discover_susfs_userspace(requested_version: str="latest", output: str="") ->
         release,selection=resolve_userspace_release(repository,requested)
     tag=str(release.get("tag_name",""))
     release_name=str(release.get("name","") or tag)
-    version_match=re.search(r"v?\\d+\\.\\d+\\.\\d+\\+?(?:[_ -]?(?:Revision|R)\\s*\\d+)?",release_name,re.I)
+    version_match=re.search(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:Revision|R)\s*\d+)?",release_name,re.I)
     version=version_match.group(0) if version_match else tag
     assets=[asset for asset in release.get("assets",[])
             if str(asset.get("name","")).lower().endswith(".zip")
