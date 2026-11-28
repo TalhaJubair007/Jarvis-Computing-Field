@@ -332,15 +332,25 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       return true;
     } catch { return false; }
   };
-  if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url)))) source_url = "";
-  if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url)))) root_manager_url = "";
+  if (source_url && !validStoredUrl(source_url)) {
+    throw new Error("The source link is signed, private or uses unsupported query parameters. Use a public repository/archive/object URL without access tokens; GitHub Actions records workflow inputs.");
+  }
+  if (root_manager_url && !validStoredUrl(root_manager_url)) {
+    throw new Error("The manager source link is signed or private. Use a public HTTPS manager source without access-token query parameters.");
+  }
+  if (source_url && !resumed && !urls.includes(source_url)) source_url = "";
+  if (root_manager_url && !resumed && !urls.includes(root_manager_url)) root_manager_url = "";
   if (root_manager_url && root_manager_url === source_url) {
     const at = String(request).indexOf(root_manager_url);
     const before = String(request).slice(Math.max(0, at-100), at).toLowerCase();
     if (/manager|kernelsu|root implementation|setup helper/.test(before)) source_url = "";
     else root_manager_url = "";
   }
-  if (!source_url && urls.length && !root_manager_url) source_url = urls[0];
+  if (!source_url && urls.length && !root_manager_url) {
+    const safeSource = urls.find(validStoredUrl);
+    if (safeSource) source_url = safeSource;
+    else throw new Error("The supplied source link contains an access token or private signature. Use a public source archive or public object-storage URL.");
+  }
 
   let source_mode = source_url ? "source" : "from-zero";
   let generated_files_json = "";
