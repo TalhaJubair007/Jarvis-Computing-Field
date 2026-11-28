@@ -169,7 +169,14 @@ def susfs_release_matrix(branch: str, manager: str, requested_version: str="late
     releases=get_json(url,15*1024*1024)
     if not isinstance(releases,list):
         fail("The GKI integration matrix did not return a release list.")
-    wanted=manager if manager in {"kernelsu-next","kernelsu","bakasu"} else "kernelsu-next"
+    supported_columns={"kernelsu-next","kernelsu","bakasu"}
+    if manager not in supported_columns:
+        fail(
+            "The maintained SUSFS release matrix has no exact manager column for " + manager + ". "
+            "Jarvis will not substitute KernelSU Next compatibility patches for a different manager. "
+            "Keep the provider integration unchanged or choose a manager with a verified matrix entry."
+        )
+    wanted=manager
     exact=requested_version.lower().removeprefix("v")
     records=[]
     for release in releases:
