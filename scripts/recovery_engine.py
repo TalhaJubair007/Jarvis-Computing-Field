@@ -327,9 +327,16 @@ def validate_artifacts(task: str, output_root: str | Path) -> dict:
     root = Path(output_root).resolve()
     findings: list[dict] = []
     checked = 0
+    skipped_empty_diagnostics: list[str] = []
     artifacts = [p for p in root.rglob("*") if p.is_file()]
     for item in artifacts:
         if item.stat().st_size == 0:
+            # Inspect-only runs intentionally create an empty build.log because
+            # no compiler command was started. Empty diagnostic logs are not
+            # distributable artifacts; all other zero-byte files remain errors.
+            if item.suffix.lower() == ".log":
+                skipped_empty_diagnostics.append(str(item.relative_to(root)))
+                continue
             findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"empty-artifact"})
             continue
         checked += 1
@@ -378,7 +385,8 @@ def validate_artifacts(task: str, output_root: str | Path) -> dict:
                         findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"abi-machine-mismatch","expected":expected[abi],"actual":machine})
             except OSError as exc:
                 findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"shared-library-unreadable","detail":str(exc)[:300]})
-    result={"task":task,"artifact_count":len(artifacts),"artifacts_checked":checked,"findings":findings,
+    result={"task":task,"artifact_count":len(artifacts),"artifacts_checked":checked,
+            "skipped_empty_diagnostic_logs":skipped_empty_diagnostics,"findings":findings,
             "status":"passed" if not any(x["severity"]=="error" for x in findings) else "failed"}
     result["manifest"] = [
         {"path":str(p.relative_to(root)),"size":p.stat().st_size,
