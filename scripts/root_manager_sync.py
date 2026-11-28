@@ -441,10 +441,10 @@ class TelegramChannelParser(html.parser.HTMLParser):
         classes=attrs.get("class","")
         # Telegram places data-post on the inner tgme_widget_message element,
         # not on its outer tgme_widget_message_wrap container.
-        is_message_root=(
-            tag=="div" and attrs.get("data-post") and
-            ("tgme_widget_message" in classes or "tgme_widget_message_wrap" in classes)
-        )
+        # Treat any Telegram div carrying data-post as a message root.
+        # Telegram has changed wrapper class names several times; the stable
+        # data-post attribute is the reliable message identifier.
+        is_message_root=(tag=="div" and bool(attrs.get("data-post")) and "/" in attrs.get("data-post",""))
         if is_message_root:
             if self.current is not None:
                 self.posts.append(self.current)
