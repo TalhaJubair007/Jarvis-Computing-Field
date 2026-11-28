@@ -368,9 +368,9 @@ jobs:
 
       - name: Initialize and sync the manifest source
         env:
-          SOURCE_MODE: \${{ inputs.source_mode }}
-          SOURCE_URL: \${{ inputs.source_url }}
-          SOURCE_REF: \${{ inputs.source_ref }}
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           set -euo pipefail
           MANIFEST_URL="$SOURCE_URL"
@@ -397,9 +397,9 @@ jobs:
 
       - name: Discover the lunch target and build when unique
         env:
-          MODE: \${{ inputs.mode }}
-          DEVICE: \${{ inputs.device }}
-          TARGET: \${{ inputs.target }}
+          MODE: ${{ inputs.mode }}
+          DEVICE: ${{ inputs.device }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/jarvis-aosp"
@@ -453,8 +453,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-aosp-universal-\${{ github.run_number }}
+          name: jarvis-aosp-universal-${{ github.run_number }}
           path: |
-            \${{ runner.temp }}/aosp-result/**
+            ${{ runner.temp }}/aosp-result/**
           if-no-files-found: warn
           retention-days: 14
