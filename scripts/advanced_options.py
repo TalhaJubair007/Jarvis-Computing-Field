@@ -285,6 +285,8 @@ def main() -> None:
         exports = {
             "builder_mode":"JARVIS_BUILDER_MODE",
             "source_strategy":"JARVIS_SOURCE_STRATEGY",
+            "source_url":"JARVIS_SOURCE_URL",
+            "source_ref":"JARVIS_SOURCE_REF",
             "source_provider":"JARVIS_SOURCE_PROVIDER",
             "source_provider_order":"JARVIS_SOURCE_PROVIDER_ORDER",
             "source_ref_type":"JARVIS_SOURCE_REF_TYPE",
