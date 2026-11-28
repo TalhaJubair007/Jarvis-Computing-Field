@@ -76,19 +76,19 @@ jobs:
         if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          python3 scripts/recovery_engine.py --context security-android-sdk-install --log "$RUNNER_TEMP/security-report/setup.log" --report "$RUNNER_TEMP/security-report/recovery-android-sdk.json" --retries 2 -- sdkmanager "platforms;android-36" "build-tools;36.0.0"
           echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
       - name: Install checksum-verified JADX and Apktool
         if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         run: |
           set -euo pipefail
-          curl -fL --retry 3 "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip" -o "$RUNNER_TEMP/jadx.zip"
+          python3 scripts/recovery_engine.py --context security-jadx-download --log "$RUNNER_TEMP/security-report/setup.log" --report "$RUNNER_TEMP/security-report/recovery-jadx-download.json" --retries 2 -- curl -fL "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip" -o "$RUNNER_TEMP/jadx.zip"
           echo "545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974  $RUNNER_TEMP/jadx.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
           test -x "$RUNNER_TEMP/jadx/bin/jadx"
           echo "$RUNNER_TEMP/jadx/bin" >> "$GITHUB_PATH"
 
-          curl -fL --retry 3 "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o "$RUNNER_TEMP/apktool.jar"
+          python3 scripts/recovery_engine.py --context security-apktool-download --log "$RUNNER_TEMP/security-report/setup.log" --report "$RUNNER_TEMP/security-report/recovery-apktool-download.json" --retries 2 -- curl -fL "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o "$RUNNER_TEMP/apktool.jar"
           echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  $RUNNER_TEMP/apktool.jar" | sha256sum -c -
           cat > "$RUNNER_TEMP/apktool" <<'SH'
           #!/usr/bin/env bash
@@ -104,6 +104,7 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
           AUTHORIZED_SCOPE: ${{ inputs.authorized_scope }}
           REQUEST: ${{ inputs.request }}
+          SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
           SECURITY_DEPTH: ${{ env.JARVIS_SECURITY_DEPTH }}
           SECURITY_MAX_FILES: ${{ env.JARVIS_SECURITY_MAX_FILES }}
           SECURITY_MAX_FILE_MB: ${{ env.JARVIS_SECURITY_MAX_FILE_MB }}
@@ -118,8 +119,10 @@ jobs:
           SECURITY_WEB_TIMEOUT: ${{ env.JARVIS_SECURITY_WEB_TIMEOUT }}
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3 git git-lfs curl unzip file
+          python3 scripts/recovery_engine.py --context security-runner-apt-update --log "$RUNNER_TEMP/security-report/setup.log" --report "$RUNNER_TEMP/security-report/recovery-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context security-runner-apt-install --log "$RUNNER_TEMP/security-report/setup.log" --report "$RUNNER_TEMP/security-report/recovery-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends python3 git git-lfs curl unzip file
+          MAX_GB="${SOURCE_MAX_GB:-6}"
+          MAX_BYTES="$((MAX_GB * 1024 * 1024 * 1024))"
           mkdir -p "$RUNNER_TEMP/security-target" "$RUNNER_TEMP/security-report"
           printf '%s\n' "$REQUEST" > "$RUNNER_TEMP/security-report/request.txt"
           printf 'Target type: %s\nSource ref: %s\n' "$TARGET_TYPE" "$SOURCE_REF" > "$RUNNER_TEMP/security-report/run-context.txt"
@@ -159,7 +162,7 @@ jobs:
           case "$MODE" in
             source)
               if [[ -z "$TARGET_URL" ]]; then echo "Source mode needs a repository or downloadable archive link." >&2; exit 2; fi
-              python3 scripts/recovery_engine.py --context security-source-fetch --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json"
+              python3 scripts/recovery_engine.py --context security-source-fetch --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json" --max-bytes "$MAX_BYTES"
               python3 scripts/recovery_engine.py --context security-source-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-review.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json" "${SCAN_ARGS[@]}"
               ;;
             apk)
