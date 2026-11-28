@@ -4,8 +4,7 @@ on:
     branches: [main]
     paths:
       - "scripts/*.py"
-      - ".github/workflows/jarvis-universal-builder.yml"
-      - ".github/workflows/builder-validation.yml"
+      - ".github/workflows/*.yml"
       - "cloudflare-gateway/worker.js"
       - "tests.mjs"
   workflow_dispatch:
@@ -21,6 +20,19 @@ jobs:
           python-version: "3.12"
       - name: Compile Python helper scripts
         run: python -m py_compile scripts/*.py
+      - name: Validate all GitHub Actions workflow YAML
+        run: |
+          python -m pip install --disable-pip-version-check pyyaml
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          paths=sorted(Path(".github/workflows").glob("*.yml"))
+          for path in paths:
+              data=yaml.load(path.read_text(encoding="utf-8"),Loader=yaml.BaseLoader)
+              if not isinstance(data,dict) or not data.get("name") or not data.get("on") or not isinstance(data.get("jobs"),dict):
+                  raise SystemExit(f"Invalid workflow structure: {path}")
+          print("Validated",len(paths),"workflow YAML files.")
+          PY
       - name: Validate source-free project scaffolds
         run: |
           set -euo pipefail
@@ -49,6 +61,19 @@ jobs:
           d=json.load(open(sys.argv[1],encoding="utf-8"))
           assert d["state"]=="selected",d
           assert d["target"]=="lineage_peridot-bp1a-userdebug",d
+          PY
+      - name: Validate KernelPatch project auto-detection
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kpm-fixture/kpms/demo"
+          printf 'all:\n\t@true\n' > "$RUNNER_TEMP/kpm-fixture/kpms/demo/Makefile"
+          python - "$RUNNER_TEMP/kpm-fixture" <<'PY'
+          import pathlib,sys
+          from scripts.universal_build import detect_task
+          kind,root=detect_task(pathlib.Path(sys.argv[1]),"kpm")
+          assert kind=="kpm",kind
+          assert (root/"kpms/demo/Makefile").exists()
+          print("KernelPatch source root detected:",root)
           PY
       - name: Validate Security Lab scanner against generated local fixture
         run: |
