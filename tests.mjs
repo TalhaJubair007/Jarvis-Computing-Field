@@ -73,29 +73,9 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.ok(calls.some(c => c.url.includes('/sendMessage')));
   } finally { globalThis.fetch = original; }
 });
-test('KernelSU Next CI variant prompt saves and resumes the original kernel build', async () => {
+test('KernelSU Next uses the Spoofed unattended default and dispatches with SUSFS helpers', async () => {
   const original=globalThis.fetch;
   const calls=[];
-  let saved=null;
-  const database={
-    prepare(sql){
-      return {
-        bind(...values){
-          return {
-            run:async()=>{
-              if(sql.startsWith("INSERT INTO gateway_pending_builds")) {
-                saved={owner_id:values[0],request_id:values[1],request_text:values[2],plan_json:values[3],created_at:values[4],expires_at:values[5]};
-              } else if(sql.startsWith("DELETE FROM gateway_pending_builds")) {
-                saved=null;
-              }
-              return {success:true};
-            },
-            first:async()=>saved
-          };
-        }
-      };
-    }
-  };
   globalThis.fetch=async(url,options={})=>{
     calls.push({url:String(url),options});
     if(String(url).includes("/api/bot/chat")) {
@@ -104,7 +84,8 @@ test('KernelSU Next CI variant prompt saves and resumes the original kernel buil
         source_ref:"",device:"onyx",target:"",kernel_version:"6.6.144",
         root_manager:"kernelsu-next",root_manager_url:"",root_manager_ref:"",
         root_manager_mode:"ci-latest",root_manager_variant:"",
-        susfs_requested:true,susfs_version:"2.4.0",susfs_android_version:"android15"
+        susfs_requested:true,susfs_version:"2.4.0",susfs_userspace_version:"1.5.2",
+        susfs_android_version:"android15"
       })}),{status:200,headers:{"content-type":"application/json"}});
     }
     if(String(url).includes("/dispatches")) return new Response(null,{status:204});
@@ -113,37 +94,34 @@ test('KernelSU Next CI variant prompt saves and resumes the original kernel buil
   const env={
     TELEGRAM_BOT_TOKEN:"123:abc",TELEGRAM_OWNER_ID:"123",
     JARVIS_WORKER_URL:"https://jarvis.example",JARVIS_TELEGRAM_SECRET:"shared",
-    GITHUB_TOKEN:"ghp_test",GITHUB_OWNER:"owner",GITHUB_REPO:"builder",GITHUB_REF:"main",
-    BUILDER_STATE:database
+    GITHUB_TOKEN:"ghp_test",GITHUB_OWNER:"owner",GITHUB_REPO:"builder",GITHUB_REF:"main"
   };
   try {
     await handleText(env,{
       from:{id:123},chat:{id:123,type:"private"},
-      text:"/build build a 6.6.144 kernel for onyx from https://sourceforge.net/projects/example/files/kernel.zip?token=signed with KernelSU Next and SUSFS 2.4.0"
+      text:"/build build a 6.6.144 kernel for onyx from https://sourceforge.net/projects/example/files/kernel.zip?token=signed with the latest KernelSU Next and SUSFS 2.4.0"
     });
-    assert.ok(saved,"pending build choice should be saved");
-    assert.ok(!saved.request_text.includes("token=signed"),"stored visible request must redact signed query");
-    assert.ok(saved.plan_json.includes("token=signed"),"the exact source URL should remain in the private structured plan");
-    assert.equal(calls.some(x=>x.url.includes("/dispatches")),false,"no build should dispatch before the user chooses a variant");
-    const prompt=calls.find(x=>x.url.includes("/sendMessage"));
-    const message=JSON.parse(prompt.options.body);
-    assert.equal(message.reply_markup.inline_keyboard[0][0].callback_data,"jarvis_rootmgr:spoofed");
-    assert.equal(message.reply_markup.inline_keyboard[0][1].callback_data,"jarvis_rootmgr:normal");
-
-    await handleCallbackQuery(env,{
-      id:"callback-1",from:{id:123},data:"jarvis_rootmgr:spoofed",
-      message:{chat:{id:123,type:"private"}}
-    });
-    assert.equal(saved,null,"pending choice should be cleared after selection");
     const dispatch=calls.find(x=>x.url.includes("/dispatches"));
-    assert.ok(dispatch,"selected build should continue and dispatch");
+    assert.ok(dispatch,"KernelSU Next should dispatch without a variant follow-up");
     const payload=JSON.parse(dispatch.options.body);
     assert.equal(payload.inputs.root_manager,"kernelsu-next");
     assert.equal(payload.inputs.root_manager_mode,"ci-latest");
     assert.equal(payload.inputs.root_manager_variant,"spoofed");
+    assert.equal(payload.inputs.susfs_requested,"true");
     assert.equal(payload.inputs.susfs_version,"2.4.0");
+    assert.equal(payload.inputs.susfs_userspace_version,"1.5.2");
+    assert.equal(payload.inputs.susfs_android_version,"android15");
+    const advanced=JSON.parse(payload.inputs.advanced_options_json);
+    assert.equal(advanced.manager.implementation,"kernelsu-next");
+    assert.equal(advanced.manager.variant,"spoofed");
+    assert.equal(advanced.susfs.enabled,true);
+    assert.equal(advanced.susfs.kernel_version,"2.4.0");
+    assert.equal(advanced.susfs.userspace_version,"1.5.2");
     assert.equal(payload.inputs.source_url,"https://sourceforge.net/projects/example/files/kernel.zip?token=signed");
     assert.ok(!payload.inputs.project_brief.includes("token=signed"));
+    const messages=calls.filter(x=>x.url.includes("/sendMessage"));
+    assert.ok(messages.length>0,"the bot should confirm the accepted dispatch");
+    assert.ok(messages.every(x=>!JSON.parse(x.options.body).text.includes("Which one should Jarvis sync")));
   } finally {
     globalThis.fetch=original;
   }
