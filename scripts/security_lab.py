@@ -29,14 +29,76 @@ RULES = [
 def add(findings, severity, rule, file, line, evidence, remediation):
     findings.append({"severity":severity,"rule":rule,"location":f"{file}:{line}" if file else file,"evidence":evidence[:220],"remediation":remediation})
 
-def safe_read(path: Path):
+def safe_read(path: Path, max_file_bytes: int = MAX_FILE):
     try:
-        if path.stat().st_size > MAX_FILE: return None
+        if path.stat().st_size > max_file_bytes: return None
         return path.read_text(encoding="utf-8", errors="ignore")
     except (OSError, UnicodeError):
         return None
 
-def source_scan(root: Path):
+def dependency_manifest_review(root: Path, findings) -> dict:
+    """Check dependency manifest pinning. This is not a CVE or malware audit."""
+    manifests = [
+        root/"package.json", root/"requirements.txt", root/"pyproject.toml",
+        root/"Cargo.toml", root/"go.mod"
+    ]
+    manifests = [p for p in manifests if p.is_file()]
+    reviewed = 0
+    unpinned = 0
+
+    def note(path, line, name, version):
+        nonlocal unpinned
+        unpinned += 1
+        add(findings,"low","dependency-version-not-exactly-pinned",
+            path.relative_to(root).as_posix(),line,
+            str(name)+": "+str(version)[:100],
+            "Pin and lock the dependency to a reviewed immutable version. This heuristic does not check known CVEs.")
+
+    package = root/"package.json"
+    if package.is_file():
+        try:
+            data=json.loads(package.read_text(encoding="utf-8",errors="replace"))
+            for section in ("dependencies","devDependencies","optionalDependencies","peerDependencies"):
+                for name,version in (data.get(section,{}) or {}).items():
+                    value=str(version).strip()
+                    if value and not re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?",value):
+                        note(package,1,name,value)
+            reviewed += 1
+        except (OSError,ValueError,AttributeError):
+            pass
+
+    requirements = root/"requirements.txt"
+    if requirements.is_file():
+        try:
+            for number,line in enumerate(requirements.read_text(encoding="utf-8",errors="replace").splitlines(),1):
+                item=line.strip()
+                if not item or item.startswith(("#","-")) or item.startswith(("http://","https://")):
+                    continue
+                if "==" not in item and "===" not in item and "@ sha256:" not in item:
+                    note(requirements,number,item.split(";",1)[0],item)
+            reviewed += 1
+        except OSError:
+            pass
+
+    for name in ("build.gradle","build.gradle.kts","settings.gradle","settings.gradle.kts"):
+        path=root/name
+        if path.is_file():
+            try:
+                text=path.read_text(encoding="utf-8",errors="replace")
+                for number,line in enumerate(text.splitlines(),1):
+                    match=re.search(r"(?i)(?:implementation|api|compileOnly|runtimeOnly|classpath)\s*\(?\s*['\"]([^'\"]+:([^'\"]+))['\"]",line)
+                    if match and re.search(r"(?:\+|SNAPSHOT|latest|\*)",match.group(2),re.I):
+                        note(path,number,match.group(1),match.group(2))
+                reviewed += 1
+            except OSError:
+                pass
+    return {"manifests_reviewed":reviewed,"unpinned_dependencies":unpinned,
+            "note":"Version pinning heuristics only; no external vulnerability database was queried."}
+
+
+def source_scan(root: Path, max_files: int = MAX_FILES, max_file_bytes: int = MAX_FILE,
+                secret_scan: bool = True, android_manifest: bool = True,
+                dependency_scan: bool = True):
     findings=[]; files=[]; scanned=0
     for base, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP]
@@ -45,24 +107,27 @@ def source_scan(root: Path):
             try: rel=path.relative_to(root).as_posix()
             except ValueError: continue
             files.append(rel)
-            if len(files)>MAX_FILES: break
+            if len(files)>max_files: break
             if path.suffix.lower() not in TEXT_EXTS and name not in {"Dockerfile","Makefile","Jenkinsfile","module.prop"}: continue
-            text=safe_read(path)
+            text=safe_read(path,max_file_bytes)
             if text is None: continue
             scanned += 1
             for number,line in enumerate(text.splitlines(),1):
-                for rule,pattern in SECRETS:
-                    if pattern.search(line):
-                        add(findings,"critical" if rule=="private-key" else "high",rule,rel,number,"Potential credential detected; value redacted.","Remove it from source, rotate/revoke it, and load secrets from a protected secret store.")
+                if secret_scan:
+                    for rule,pattern in SECRETS:
+                        if pattern.search(line):
+                            add(findings,"critical" if rule=="private-key" else "high",rule,rel,number,"Potential credential detected; value redacted.","Remove it from source, rotate/revoke it, and load secrets from a protected secret store.")
                 for severity,rule,pattern in RULES:
                     if pattern.search(line):
                         add(findings,severity,rule,rel,number,line.strip(),"Review the call site and use a safe API or validated input.")
-        if len(files)>MAX_FILES: break
+        if len(files)>max_files: break
     manifest_files=[root/"package.json",root/"requirements.txt",root/"pyproject.toml",root/"Cargo.toml",root/"go.mod"]
     manifests=[p.relative_to(root).as_posix() for p in manifest_files if p.is_file()]
-    for p in root.rglob("AndroidManifest.xml"):
+    dependency_findings = dependency_manifest_review(root,findings) if dependency_scan else {"manifests_reviewed":0,"unpinned_dependencies":0}
+    if android_manifest:
+      for p in root.rglob("AndroidManifest.xml"):
         if any(part in SKIP for part in p.parts): continue
-        raw=safe_read(p)
+        raw=safe_read(p,max_file_bytes)
         if not raw: continue
         try:
             tree=ET.fromstring(raw)
@@ -78,13 +143,16 @@ def source_scan(root: Path):
                         add(findings,"info","android-exported-component","AndroidManifest.xml",1,comp.tag+" is exported; verify its permission and intent filters.","Restrict exported components and protect sensitive entry points with permissions.")
         except ET.ParseError:
             pass
-    return findings, {"files_seen":len(files),"text_files_scanned":scanned,"manifests_found":manifests,"truncated":len(files)>MAX_FILES}
+    return findings, {"files_seen":len(files),"text_files_scanned":scanned,"manifests_found":manifests,
+                      "truncated":len(files)>max_files,"secret_scan_enabled":secret_scan,
+                      "android_manifest_checks_enabled":android_manifest,
+                      "dependency_review":dependency_findings}
 
 def which(name):
     import shutil
     return shutil.which(name)
 
-def apk_scan(apk: Path, findings, report_dir: Path):
+def apk_scan(apk: Path, findings, report_dir: Path, decompile: bool = True):
     digest=hashlib.sha256()
     with apk.open("rb") as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b""): digest.update(chunk)
@@ -108,7 +176,9 @@ def apk_scan(apk: Path, findings, report_dir: Path):
             result["tools"][tool]={"exit_code":p.returncode,"output":(p.stdout+p.stderr)[:5000]}
         else:
             result["tools"][tool]="not installed"
-    if not result.get("decompilation",{}).get("status")=="skipped":
+    if not decompile:
+        result["decompilation"]={"status":"disabled-by-guided-option"}
+    if decompile and not result.get("decompilation",{}).get("status")=="skipped":
         decompile_root=report_dir/"decompiled"
         decompile_root.mkdir(parents=True,exist_ok=True)
         decompilation={}
@@ -170,16 +240,28 @@ class SameHostRedirect(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(newurl,403,"Cross-host redirect outside approved scope",headers,fp)
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
-def web_baseline(url):
+def web_baseline(url, timeout: int = 20, check_headers: bool = True, check_tls: bool = True):
     u=urllib.parse.urlsplit(url)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.port not in (None,443):
         raise ValueError("Web baseline requires a public HTTPS origin URL.")
     host=u.hostname.lower()
     public_host(host)
     opener=urllib.request.build_opener(SameHostRedirect(host))
+    tls_info={"status":"not-requested"}
+    if check_tls:
+        context=ssl.create_default_context()
+        try:
+            with socket.create_connection((host,u.port or 443),timeout=timeout) as raw_socket:
+                with context.wrap_socket(raw_socket,server_hostname=host) as tls_socket:
+                    cipher=tls_socket.cipher()
+                    tls_info={"status":"validated","protocol":tls_socket.version(),
+                              "cipher":cipher[0] if cipher else "",
+                              "certificate_validation":"default trust-store verification enabled"}
+        except (OSError,ssl.SSLError) as exc:
+            tls_info={"status":"failed","error":str(exc)[:400]}
     req=urllib.request.Request(urllib.parse.urlunsplit((u.scheme,u.netloc,u.path or "/",u.query,"")),headers={"User-Agent":"Jarvis-Security-Lab/1.0","Accept":"text/html,application/xhtml+xml,*/*"})
     started=time.time()
-    with opener.open(req,timeout=20) as response:
+    with opener.open(req,timeout=timeout) as response:
         headers={k.lower():v for k,v in response.headers.items()}
         body=response.read(65536)
         status=response.status
@@ -192,18 +274,27 @@ def web_baseline(url):
         "referrer-policy":("low","Set a privacy-conscious Referrer-Policy."),
         "permissions-policy":("info","Set Permissions-Policy to disable unused browser capabilities."),
     }
-    for header,(severity,fix) in required.items():
+    if check_headers:
+      for header,(severity,fix) in required.items():
         if not headers.get(header): add(findings,severity,"missing-"+header,host,1,"Response header absent",fix)
-    if headers.get("access-control-allow-origin")=="*":
+    if check_headers and headers.get("access-control-allow-origin")=="*":
         add(findings,"medium","wildcard-cors",host,1,"Access-Control-Allow-Origin: *","Restrict CORS to trusted origins, especially when credentials or private data are involved.")
-    if "set-cookie" in headers:
+    if check_headers and "set-cookie" in headers:
         cookie=headers["set-cookie"].lower()
         for flag in ("secure","httponly","samesite"):
             if flag not in cookie: add(findings,"low","cookie-missing-"+flag,host,1,"Set-Cookie missing "+flag,"Set Secure, HttpOnly and an appropriate SameSite attribute.")
     disclosure=headers.get("server","")
-    if disclosure and re.search(r"\d",disclosure):
+    if check_headers and disclosure and re.search(r"\d",disclosure):
         add(findings,"info","server-version-disclosure",host,1,"Server header exposes version metadata","Reduce unnecessary server/version disclosure.")
-    return {"target":urllib.parse.urlunsplit((u.scheme,u.netloc,u.path or "/", "", "")),"status":status,"final_url":final,"elapsed_ms":round((time.time()-started)*1000),"headers_checked":list(required)+["access-control-allow-origin","set-cookie","server"],"findings":findings,"scope":"Single HTTPS origin; one GET request; no crawling, fuzzing, exploitation or brute force.","body_bytes_sampled":len(body)}
+    if check_tls and tls_info.get("status")=="failed":
+        add(findings,"high","tls-handshake-failed",host,1,tls_info.get("error","TLS handshake failed"),
+            "Check certificate chain, hostname and supported TLS settings. Certificate validation was not bypassed.")
+    return {"target":urllib.parse.urlunsplit((u.scheme,u.netloc,u.path or "/", "", "")),"status":status,
+            "final_url":final,"elapsed_ms":round((time.time()-started)*1000),
+            "headers_checked":(list(required)+["access-control-allow-origin","set-cookie","server"]) if check_headers else [],
+            "tls":tls_info,"findings":findings,
+            "scope":"Single HTTPS origin; one GET request; no crawling, fuzzing, exploitation or brute force.",
+            "body_bytes_sampled":len(body)}
 
 def main():
     p=argparse.ArgumentParser()
