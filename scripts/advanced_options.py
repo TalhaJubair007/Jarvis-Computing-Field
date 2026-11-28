@@ -381,7 +381,7 @@ def main() -> None:
                 if key not in result:
                     continue
                 value = result[key]
-                text_value = json.dumps(value,separators=(",",":")) if isinstance(value,(list,dict)) else str(value)
+                text_value = json.dumps(value,separators=(",",":")) if isinstance(value,(list,dict)) else (str(value).lower() if isinstance(value,bool) else str(value))
                 if "\n" in text_value or "\r" in text_value:
                     fail("Refusing a multiline GitHub environment value for " + key + ".")
                 env.write(name + "=" + text_value + "\n")
