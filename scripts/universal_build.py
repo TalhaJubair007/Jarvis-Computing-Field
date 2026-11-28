@@ -96,7 +96,7 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
             continue
         try: text=build_file.read_text(encoding="utf-8",errors="ignore")
         except OSError: continue
-        if re.search(r'name\\s*=\\s*["\\']kernel_aarch64_dist["\\']',text):
+        if re.search(r'name\s*=\s*["\']kernel_aarch64_dist["\']',text):
             rel=build_file.parent.relative_to(src).as_posix()
             label="//"+(rel if rel!="." else "")+":kernel_aarch64_dist"
             candidates.append(label)
@@ -107,7 +107,7 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     elif len(candidates)==1:
         selected=candidates[0]
     elif len(candidates)>1:
-        (out/"kleaf-target-discovery.txt").write_text("Kleaf dist targets found:\\n"+"\\n".join(candidates)+"\\n",encoding="utf-8")
+        (out/"kleaf-target-discovery.txt").write_text("Kleaf dist targets found:\n"+"\n".join(candidates)+"\n",encoding="utf-8")
         raise RuntimeError("More than one Kleaf dist target was found. Jarvis saved kleaf-target-discovery.txt; the build was not guessed.")
     else:
         raise RuntimeError("This looks like a Bazel kernel workspace, but Jarvis could not find a unique kernel_aarch64_dist target. Check the workspace BUILD files.")
@@ -121,7 +121,7 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     else:
         raise RuntimeError("Kleaf workspace detected but no tools/bazel wrapper or Bazel executable is available on the runner.")
     if args.mode=="inspect":
-        (out/"kleaf-target-discovery.txt").write_text("Selected Kleaf dist target: "+selected+"\\nLauncher: "+str(launcher if launcher.is_file() else command[0])+"\\n",encoding="utf-8")
+        (out/"kleaf-target-discovery.txt").write_text("Selected Kleaf dist target: "+selected+"\nLauncher: "+str(launcher if launcher.is_file() else command[0])+"\n",encoding="utf-8")
         return {"build_state":"inspection-only","build_system":"kleaf-bazel","target":selected}
     dest=Path(os.environ.get("RUNNER_TEMP",str(out.parent)))/"kleaf-dist"
     dest.mkdir(parents=True,exist_ok=True)
