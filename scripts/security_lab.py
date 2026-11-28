@@ -84,14 +84,21 @@ def which(name):
     import shutil
     return shutil.which(name)
 
-def apk_scan(apk: Path, findings):
-    result={"apk":apk.name,"size_bytes":apk.stat().st_size,"sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"tools":{}}
+def apk_scan(apk: Path, findings, report_dir: Path):
+    digest=hashlib.sha256()
+    with apk.open("rb") as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b""): digest.update(chunk)
+    result={"apk":apk.name,"size_bytes":apk.stat().st_size,"sha256":digest.hexdigest(),"tools":{}}
     with zipfile.ZipFile(apk) as z:
         names=z.namelist()
+        uncompressed=sum(x.file_size for x in z.infolist())
         result["entry_count"]=len(names)
+        result["uncompressed_bytes"]=uncompressed
         result["native_abis"]=sorted({m.split("/")[1] for m in names if m.startswith("lib/") and len(m.split("/"))>2})
-        result["dex_files"]=[n for n in names if re.fullmatch(r"classes\d*\.dex",Path(n).name)]
+        result["dex_files"]=[n for n in names if re.fullmatch(r"classes\\d*\\.dex",Path(n).name)]
         result["has_android_manifest"]="AndroidManifest.xml" in names
+        if len(names)>100000 or uncompressed>2*1024*1024*1024:
+            result["decompilation"]={"status":"skipped","reason":"APK structure exceeds the configured decompilation safety limits."}
         if any(n.endswith("debug.keystore") for n in names):
             add(findings,"medium","debug-keystore-in-apk",apk.name,1,"A keystore-like file is bundled in the APK.","Remove development signing material from application packages.")
     for tool,args in [("apksigner",["verify","--verbose","--print-certs",str(apk)]),("aapt",["dump","permissions",str(apk)])]:
@@ -100,7 +107,45 @@ def apk_scan(apk: Path, findings):
             p=subprocess.run([exe,*args],capture_output=True,text=True,timeout=45)
             result["tools"][tool]={"exit_code":p.returncode,"output":(p.stdout+p.stderr)[:5000]}
         else:
-            result["tools"][tool]="not installed; structural checks only"
+            result["tools"][tool]="not installed"
+    if not result.get("decompilation",{}).get("status")=="skipped":
+        decompile_root=report_dir/"decompiled"
+        decompile_root.mkdir(parents=True,exist_ok=True)
+        decompilation={}
+        jadx=which("jadx")
+        if jadx:
+            jadx_out=decompile_root/"jadx"
+            try:
+                p=subprocess.run([jadx,"-d",str(jadx_out),str(apk)],capture_output=True,text=True,timeout=240)
+                decompilation["jadx"]={"exit_code":p.returncode,"summary":(p.stdout+p.stderr)[-2500:],
+                    "source_files":sum(1 for _ in jadx_out.rglob("*.java")) if jadx_out.exists() else 0,
+                    "output_directory":"decompiled/jadx"}
+            except subprocess.TimeoutExpired:
+                decompilation["jadx"]={"status":"timeout"}
+        else:
+            decompilation["jadx"]={"status":"not-installed"}
+        apktool=which("apktool")
+        if apktool:
+            smali_out=decompile_root/"apktool"
+            try:
+                p=subprocess.run([apktool,"d","-f","-o",str(smali_out),str(apk)],capture_output=True,text=True,timeout=240)
+                decompilation["apktool"]={"exit_code":p.returncode,"summary":(p.stdout+p.stderr)[-2500:],
+                    "smali_files":sum(1 for _ in smali_out.rglob("*.smali")) if smali_out.exists() else 0,
+                    "resource_files":sum(1 for _ in smali_out.rglob("*") if _.is_file()) if smali_out.exists() else 0,
+                    "output_directory":"decompiled/apktool"}
+            except subprocess.TimeoutExpired:
+                decompilation["apktool"]={"status":"timeout"}
+        else:
+            decompilation["apktool"]={"status":"not-installed"}
+        archive=report_dir/"apk-decompilation.zip"
+        files=[p for p in decompile_root.rglob("*") if p.is_file()]
+        if files:
+            with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=5) as z:
+                for item in files:
+                    z.write(item,item.relative_to(report_dir).as_posix())
+            decompilation["archive"]={"file":"apk-decompilation.zip","files":len(files),"size_bytes":archive.stat().st_size,
+                "sha256":hashlib.sha256(archive.read_bytes()).hexdigest()}
+        result["decompilation"]=decompilation
     return result
 
 def public_host(host):
@@ -171,7 +216,7 @@ def main():
     elif a.mode=="apk":
         if not a.apk: raise SystemExit("--apk is required for APK mode")
         apk=Path(a.apk).resolve()
-        meta["apk_analysis"]=apk_scan(apk,findings)
+        meta["apk_analysis"]=apk_scan(apk,findings,out.parent)
     else:
         if a.authorized.lower()!="true": raise SystemExit("Web testing requires explicit confirmation that you own or are authorized to test this origin.")
         result=web_baseline(a.url)
