@@ -265,6 +265,21 @@ class SecurityScanOptionTests(unittest.TestCase):
             self.assertIn("does not check known CVEs",note)
             self.assertEqual(stats["dependency_review"]["unpinned_dependencies"],1)
 
+    def test_oversized_dependency_manifests_are_skipped_without_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"package.json").write_text('{"dependencies":{"oversized":"^9.9.9"}}'+" "*2048,encoding="utf-8")
+            (root/"small.py").write_text("print('safe')\\n",encoding="utf-8")
+            findings,stats=security_lab.source_scan(
+                root,max_files=100,max_file_bytes=256,secret_scan=False,
+                android_manifest=False,dependency_scan=True
+            )
+            review=stats["dependency_review"]
+            self.assertEqual(review["manifests_reviewed"],0)
+            self.assertEqual(review["oversized_manifests_skipped"][0]["path"],"package.json")
+            self.assertEqual(review["oversized_manifests_skipped"][0]["limit_bytes"],256)
+            self.assertFalse(any(x["rule"]=="dependency-version-not-exactly-pinned" for x in findings))
+
 
 class ArtifactSelfCheckTests(unittest.TestCase):
     def test_valid_zip_passes_and_hash_is_recorded(self):
