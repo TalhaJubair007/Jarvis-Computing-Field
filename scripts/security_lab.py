@@ -95,7 +95,7 @@ def apk_scan(apk: Path, findings, report_dir: Path):
         result["entry_count"]=len(names)
         result["uncompressed_bytes"]=uncompressed
         result["native_abis"]=sorted({m.split("/")[1] for m in names if m.startswith("lib/") and len(m.split("/"))>2})
-        result["dex_files"]=[n for n in names if re.fullmatch(r"classes\\d*\\.dex",Path(n).name)]
+        result["dex_files"]=[n for n in names if re.fullmatch(r"classes\d*\.dex",Path(n).name)]
         result["has_android_manifest"]="AndroidManifest.xml" in names
         if len(names)>100000 or uncompressed>2*1024*1024*1024:
             result["decompilation"]={"status":"skipped","reason":"APK structure exceeds the configured decompilation safety limits."}
@@ -139,12 +139,18 @@ def apk_scan(apk: Path, findings, report_dir: Path):
             decompilation["apktool"]={"status":"not-installed"}
         archive=report_dir/"apk-decompilation.zip"
         files=[p for p in decompile_root.rglob("*") if p.is_file()]
-        if files:
+        total_output=sum(p.stat().st_size for p in files)
+        if files and len(files)<=50000 and total_output<=1024*1024*1024:
             with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=5) as z:
                 for item in files:
                     z.write(item,item.relative_to(report_dir).as_posix())
-            decompilation["archive"]={"file":"apk-decompilation.zip","files":len(files),"size_bytes":archive.stat().st_size,
-                "sha256":hashlib.sha256(archive.read_bytes()).hexdigest()}
+            archive_hash=hashlib.sha256()
+            with archive.open("rb") as stream:
+                for chunk in iter(lambda:stream.read(1024*1024),b""): archive_hash.update(chunk)
+            decompilation["archive"]={"file":"apk-decompilation.zip","files":len(files),"input_bytes":total_output,"size_bytes":archive.stat().st_size,
+                "sha256":archive_hash.hexdigest()}
+        elif files:
+            decompilation["archive"]={"status":"skipped","reason":"Decompilation output exceeded the configured archive safety limit.","files":len(files),"input_bytes":total_output}
         result["decompilation"]=decompilation
     return result
 
