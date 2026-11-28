@@ -50,7 +50,7 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     GITHUB_REPO: 'https://github.com/owner/builder.git', GITHUB_REF: '\tmain'
   };
   try {
-    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip' });
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token password=hunter2' });
     const dispatch = calls.find(c => c.url.includes('/dispatches'));
     assert.ok(dispatch);
     assert.match(dispatch.url, /jarvis-universal-builder\.yml\/dispatches$/);
@@ -58,7 +58,12 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.equal(body.ref, 'main');
     assert.equal(body.inputs.task, 'kernel');
     assert.equal(body.inputs.source_mode, 'source');
-    assert.equal(body.inputs.source_url, 'https://sourceforge.net/projects/example/files/kernel.zip');
+    assert.equal(body.inputs.source_url, 'https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token');
+    assert.ok(!body.inputs.project_brief.includes('private-signed-token'));
+    assert.ok(!body.inputs.project_brief.includes('hunter2'));
+    const plannerCall = calls.find(c => c.url.includes('/api/bot/chat'));
+    assert.ok(!plannerCall.options.body.includes('private-signed-token'));
+    assert.ok(!plannerCall.options.body.includes('hunter2'));
     assert.equal(body.inputs.source_ref, '');
     assert.equal(body.inputs.device, 'onyx');
     assert.equal(body.inputs.target, '');
