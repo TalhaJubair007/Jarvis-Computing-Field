@@ -98,6 +98,12 @@ def normalize(raw: str) -> dict:
     # Accept readable grouped JSON and compact flat fields. These are the
     # same controls, not separate builder implementations.
     aliases = {
+        "source": {
+            "strategy":"source_strategy","provider":"source_provider",
+            "provider_order":"source_provider_order","ref_type":"source_ref_type",
+            "max_gb":"source_max_gb","subdirectory":"source_subdirectory",
+            "url":"source_url","ref":"source_ref","prefer_uploads":"prefer_uploaded_files"
+        },
         "kernel": {
             "build_system":"kernel_build_system","defconfig":"kernel_defconfig",
             "bazel_target":"kernel_bazel_target","build_script":"kernel_build_script",
@@ -201,6 +207,8 @@ def normalize(raw: str) -> dict:
                 text = str(entry).strip()
                 if not text or len(text) > 300 or "\n" in text or "\r" in text:
                     fail(key + " contains an empty, oversized or multiline entry.")
+                if key == "source_provider_order" and text not in {"github","gitlab","googlesource","sourceforge","telegram","xda","official","direct"}:
+                    fail("source_provider_order contains an unsupported provider.")
                 if key == "kernel_config_fragments":
                     text = safe_relpath(text, key)
                 if key == "zygisk_abis" and text not in {"arm64-v8a","armeabi-v7a","x86","x86_64"}:
@@ -276,6 +284,12 @@ def main() -> None:
     if args.github_env:
         exports = {
             "builder_mode":"JARVIS_BUILDER_MODE",
+            "source_strategy":"JARVIS_SOURCE_STRATEGY",
+            "source_provider":"JARVIS_SOURCE_PROVIDER",
+            "source_provider_order":"JARVIS_SOURCE_PROVIDER_ORDER",
+            "source_ref_type":"JARVIS_SOURCE_REF_TYPE",
+            "source_max_gb":"JARVIS_SOURCE_MAX_GB",
+            "source_subdirectory":"JARVIS_SOURCE_SUBDIRECTORY",
             "kernel_build_system":"JARVIS_KERNEL_BUILD_SYSTEM",
             "kernel_toolchain":"JARVIS_KERNEL_TOOLCHAIN",
             "kernel_compiler_version":"JARVIS_KERNEL_COMPILER_VERSION",
@@ -289,6 +303,8 @@ def main() -> None:
             "root_manager_variant":"JARVIS_ROOT_MANAGER_VARIANT",
             "root_manager_variant_id":"JARVIS_ROOT_MANAGER_VARIANT_ID",
             "root_manager_switch_policy":"JARVIS_ROOT_MANAGER_SWITCH_POLICY",
+            "root_manager_ci_channel":"JARVIS_ROOT_MANAGER_CI_CHANNEL",
+            "package_susfs_userspace_module":"JARVIS_PACKAGE_SUSFS_USERSPACE",
             "susfs_enabled":"JARVIS_SUSFS_ENABLED",
             "susfs_kernel_version":"JARVIS_SUSFS_VERSION",
             "susfs_userspace_version":"JARVIS_SUSFS_USERSPACE_VERSION",
