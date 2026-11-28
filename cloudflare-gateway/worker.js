@@ -490,7 +490,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
 
   let sourceRef=String(plan.source_ref||"").trim();
   if(sourceRef&&(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(sourceRef)||sourceRef.includes("..")))sourceRef="";
-  const explicitScope=/\\b(?:my|our)\\s+(?:website|site|domain|server|api|application|app|system|infrastructure)\\b|\\b(?:I|we)\\s+own\\s+(?:this\\s+)?(?:website|site|domain|server|api|application|system)\\b|\\b(?:I|we)\\s+have\\s+(?:explicit\\s+)?permission\\s+to\\s+(?:test|assess|scan)\\b|\\b(?:authorized|authorised|approved)\\s+to\\s+(?:test|assess|scan)\\b/i.test(request);
+  const explicitScope=/\b(?:my|our)\s+(?:website|site|domain|server|api|application|app|system|infrastructure)\b|\b(?:I|we)\s+own\s+(?:this\s+)?(?:website|site|domain|server|api|application|system)\b|\b(?:I|we)\s+have\s+(?:explicit\s+)?permission\s+to\s+(?:test|assess|scan)\b|\b(?:authorized|authorised|approved)\s+to\s+(?:test|assess|scan)\b/i.test(request);
   if(targetType==="web"&&(!targetUrl||!explicitScope)){
     return send(env,chatId,targetUrl
       ?"Jarvis identified a website baseline test, but needs one safety confirmation: do you own this site or have permission to test it?"
@@ -521,6 +521,103 @@ async function askJarvis(env, userId, prompt, task, research) {
   if (!r.ok) throw new Error(String(d.error || `Jarvis returned HTTP ${r.status}`).slice(0, 600));
   return String(d.answer || "Jarvis returned an empty response.");
 }
+async function jarvisWorkerApi(env, userId, path, init = {}) {
+  if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
+  const base=String(env.JARVIS_WORKER_URL).replace(/\/$/,"");
+  const response=await fetch(base+path,{
+    method:init.method||"GET",
+    headers:{
+      authorization:"Bearer "+env.JARVIS_TELEGRAM_SECRET,
+      ...(init.body && !(init.body instanceof FormData)?{"content-type":"application/json"}:{}),
+      ...(init.headers||{})
+    },
+    ...(init.body!==undefined?{body:init.body instanceof FormData?init.body:JSON.stringify(init.body)}:{}),
+    signal:AbortSignal.timeout(25000)
+  });
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(String(data.error||"Jarvis file service returned HTTP "+response.status).slice(0,500));
+  return data;
+}
+
+async function listJarvisUploads(env,userId) {
+  try {
+    const data=await jarvisWorkerApi(env,userId,"/api/bot/uploads?telegramUserId="+encodeURIComponent(String(userId)));
+    return Array.isArray(data.files)?data.files:[];
+  } catch(error) {
+    console.warn("Jarvis upload discovery unavailable:",String(error.message||error).slice(0,180));
+    return [];
+  }
+}
+
+async function signedJarvisUpload(env,userId,fileId) {
+  const data=await jarvisWorkerApi(env,userId,"/api/bot/source-url",{
+    method:"POST",body:{telegramUserId:String(userId),fileId:String(fileId)}
+  });
+  if(!data.url||!data.file?.id)throw new Error("Jarvis could not create a private source link for the selected upload.");
+  return {url:String(data.url),file:data.file};
+}
+
+function uploadInventoryForPrompt(files) {
+  return files.slice(0,40).map(file=>({
+    id:String(file.id),name:String(file.filename||""),mime_type:String(file.mime_type||""),
+    size:Number(file.size||0),created_at:String(file.created_at||"")
+  }));
+}
+
+function telegramAttachmentDescriptor(message) {
+  const document=message?.document;
+  if(document?.file_id)return {fileId:document.file_id,filename:String(document.file_name||"telegram-document.bin"),mimeType:String(document.mime_type||"application/octet-stream"),size:Number(document.file_size||0)};
+  const photos=Array.isArray(message?.photo)?message.photo:[];
+  const photo=photos.length?photos[photos.length-1]:null;
+  if(photo?.file_id)return {fileId:photo.file_id,filename:"telegram-photo.jpg",mimeType:"image/jpeg",size:Number(photo.file_size||0)};
+  const media=message?.video||message?.audio||message?.animation||message?.voice;
+  if(media?.file_id) {
+    const ext=message?.video||message?.animation?"mp4":message?.voice?"ogg":(String(media.mime_type||"").includes("mpeg")?"mp3":"bin");
+    return {fileId:media.file_id,filename:String(media.file_name||("telegram-media."+ext)),mimeType:String(media.mime_type||(ext==="mp4"?"video/mp4":ext==="ogg"?"audio/ogg":"application/octet-stream")),size:Number(media.file_size||0)};
+  }
+  return null;
+}
+
+async function uploadTelegramAttachment(env,userId,descriptor) {
+  if(!descriptor?.fileId)return null;
+  const maxBytes=15*1024*1024;
+  if(descriptor.size>maxBytes)throw new Error("This Telegram file exceeds Jarvis's 15 MB private-upload limit. Use a private HTTPS share link for larger sources.");
+  const details=await tg(env,"getFile",{file_id:descriptor.fileId});
+  if(!details?.file_path)throw new Error("Telegram did not provide a downloadable path for this attachment.");
+  const response=await fetch("https://api.telegram.org/file/bot"+env.TELEGRAM_BOT_TOKEN+"/"+details.file_path,{signal:AbortSignal.timeout(25000)});
+  if(!response.ok)throw new Error("Telegram file download failed (HTTP "+response.status+").");
+  const bytes=await response.arrayBuffer();
+  if(!bytes.byteLength||bytes.byteLength>maxBytes)throw new Error("The attachment is empty or exceeds Jarvis's 15 MB upload limit.");
+  const form=new FormData();
+  form.append("telegramUserId",String(userId));
+  form.append("file",new Blob([bytes],{type:descriptor.mimeType||"application/octet-stream"}),descriptor.filename||"telegram-source.bin");
+  return jarvisWorkerApi(env,userId,"/api/bot/uploads",{method:"POST",body:form});
+}
+
+function inferSecurityFileType(file) {
+  const name=String(file?.filename||"").toLowerCase();
+  const mime=String(file?.mime_type||file?.mimeType||"").toLowerCase();
+  return name.endsWith(".apk")||mime==="application/vnd.android.package-archive"?"apk":"source";
+}
+
+function relevantUpload(files,request,preferredId="") {
+  if(preferredId)return files.find(file=>String(file.id)===String(preferredId))||null;
+  const text=String(request||"").toLowerCase();
+  const explicit=/\b(this|that|attached|uploaded|my latest|latest upload|from the file|from my file)\b/.test(text);
+  const candidates=files.filter(file=>/\.(apk|zip|tar|tgz|gz|xz|bz2|7z|jar|aab|img|bin|patch|diff)$/i.test(String(file.filename||""))||/application\/(zip|vnd\.android\.package-archive)|compressed|x-tar/.test(String(file.mime_type||"").toLowerCase()));
+  if(!candidates.length||(!explicit&&candidates.length!==1))return null;
+  if(candidates.length===1)return candidates[0];
+  const scored=candidates.map(file=>{
+    const name=String(file.filename||"").toLowerCase();let score=0;
+    for(const word of text.split(/[^a-z0-9]+/).filter(x=>x.length>2))if(name.includes(word))score+=3;
+    if(/kernel/.test(text)&&/kernel|boot|android|gki|susfs/.test(name))score+=4;
+    if(/apk|app|application/.test(text)&&name.endsWith(".apk"))score+=6;
+    if(/source|repo|project|code/.test(text)&&/\.(zip|tar|tgz|gz|xz|7z)$/.test(name))score+=5;
+    return {file,score,created:String(file.created_at||"")};
+  }).sort((a,b)=>b.score-a.score||b.created.localeCompare(a.created));
+  return scored[0].score>0?scored[0].file:candidates[0];
+}
+
 async function resetJarvis(env, userId) {
   const base = String(env.JARVIS_WORKER_URL || "").replace(/\/$/, "");
   if (!base || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
@@ -541,7 +638,7 @@ function help() {
     "Shortcuts: /code /study /math /write /think /data /translate /summarize /plan /creative /travel /shop /present /security /health /legal /finance.",
     "Conversation: /new resets Telegram chat history in Jarvis. /cancel cancels a pending build choice.",
     "",
-    "Builder: /build <describe the project; include any source or download link you have>",
+    "Builder: /build <one-sentence outcome>. Attach a source/archive when useful; Jarvis searches saved uploads and current maintainer sources automatically.",
     "Examples: /build compile this ARM64 kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
     "/build create a small Android app from zero",
     "/build create a Zygisk module from zero",
@@ -636,8 +733,9 @@ async function handleText(env, message) {
     return send(env, chatId, await jobText(env, id));
   }
   if (command === "/build") {
-    if (!argument) return send(env, chatId, "Tell Jarvis what to build. You can include a public Git, SourceForge, Dropbox, Google Drive or direct archive link. Example: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip. For a clean project: /build create an Android app from zero.");
-    return buildFromNaturalLanguage(env, fromId, chatId, argument, null, attachment);
+    if (!argument && !attachment) return send(env,chatId,"Give Jarvis the outcome in one sentence, such as /build create a budget tracker app or /build build a kernel for my device. No source path, branch or defconfig is required.");
+    const goal=argument||(attachment?"Inspect the attached project and choose the correct build, patch or security workflow automatically.":"");
+    return buildFromNaturalLanguage(env,fromId,chatId,goal,null,attachment);
   }
   if (command === "/securitylab") {
     const goal = argument || (attachment ? "Audit this attached Android/source artifact automatically." : "Create and run a harmless local Security Lab training fixture from zero.");
@@ -645,20 +743,8 @@ async function handleText(env, message) {
   }
   const args = parseArgs(argument);
   if (command === "/aosp") {
-    if (env.AOSP_SELF_HOSTED_ENABLED !== "true") return send(env, chatId, "A full AOSP build cannot be responsibly run on the free GitHub-hosted runner: it has 16 GB RAM and 14 GB SSD, while Google's current AOSP baseline is 64 GB RAM and 400 GB free disk. Your 12 GB/i3 PC is also below that baseline. Use university HPC / a lab x86-64 Linux server with at least 64 GB RAM and 400 GB free disk. After registering a trusted GitHub self-hosted runner with the label aosp64, an administrator can enable AOSP_SELF_HOSTED_ENABLED=true in this Gateway.");
-    if (args.length < 3 || args.length > 5) throw new Error("Usage: /aosp <manifest-https-url> <branch> <lunch-target> [workspace] [goal]");
-    const manifest_url = validRepo(args[0]), branch = validBranch(args[1]);
-    if (!/^[A-Za-z0-9_.+-]{3,120}$/.test(args[2])) throw new Error("Invalid lunch target.");
-    const workspace_name = validName(args[3] || "aosp-build");
-    const goal = args[4] || "all";
-    if (!/^[A-Za-z0-9_.+-]{1,80}$/.test(goal)) throw new Error("Invalid build goal.");
-    await dispatch(env, "aosp-self-hosted.yml", { manifest_url, branch, lunch_target: args[2], workspace_name, build_goal: goal });
-    return send(env, chatId, `AOSP job dispatched to your configured self-hosted runner. It will remain queued until that runner is online.
-Manifest: ${manifest_url}
-Branch: ${branch}
-Lunch: ${args[2]}
-Goal: ${goal}
-Use /status to monitor it.`);
+    const goal="Build or inspect AOSP/Android platform from the official current manifest or an existing source/upload. Discover the branch, lunch target and build goal automatically. Do not ask for a manual manifest branch or lunch target. "+argument;
+    return buildFromNaturalLanguage(env,fromId,chatId,goal,null,attachment);
   }
   if (command === "/kernelrepo") {
     const goal = "Build or inspect an ARM64 kernel. Discover the device profile, compatible maintainer source, defconfig and compiler automatically from available uploads and relevant upstream/maintainer sources. If no device source is verifiable, clearly distinguish a generic upstream baseline from a device-ready build. " + argument;
