@@ -10,19 +10,76 @@ import argparse, hashlib, html.parser, ipaddress, io, json, os, re, shutil, sock
 from pathlib import Path
 
 MANAGERS = {
-    "kernelsu-next": {"repo":"https://github.com/KernelSU-Next/KernelSU-Next.git","api":"https://api.github.com/repos/KernelSU-Next/KernelSU-Next","branch":"dev","kernel":"kernel","kind":"ksu","susfs":"native-or-external"},
-    "kernelsu": {"repo":"https://github.com/tiann/KernelSU.git","api":"https://api.github.com/repos/tiann/KernelSU","branch":"main","kernel":"kernel","kind":"ksu","susfs":"external-enable-patch"},
-    "bakasu": {"repo":"https://github.com/Baka-SU/BakaSU.git","api":"https://api.github.com/repos/Baka-SU/BakaSU","branch":"main","kernel":"kernel","kind":"ksu","susfs":"native"},
-    "sukisu-ultra": {"repo":"https://github.com/SukiSU-Ultra/SukiSU-Ultra.git","api":"https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra","branch":"main","kernel":"kernel","kind":"ksu","susfs":"native"},
-    "kowsu": {"repo":"https://github.com/KOWX712/KernelSU.git","api":"https://api.github.com/repos/KOWX712/KernelSU","branch":"master","kernel":"kernel","kind":"ksu","susfs":"incompatible"},
-    "finasu": {"repo":"https://github.com/LyraVoid/FinaSU.git","api":"https://api.github.com/repos/LyraVoid/FinaSU","branch":"master","kernel":"kernel","kind":"ksu","susfs":"native"},
-    "apatch": {"repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch","branch":"main","kernel":"","kind":"boot-image","engine":"https://github.com/bmax121/KernelPatch.git","engine_api":"https://api.github.com/repos/bmax121/KernelPatch"},
-    "magisk": {"repo":"https://github.com/topjohnwu/Magisk.git","api":"https://api.github.com/repos/topjohnwu/Magisk","branch":"master","kernel":"","kind":"boot-image"},
-    "kernelpatch": {"repo":"https://github.com/bmax121/KernelPatch.git","api":"https://api.github.com/repos/bmax121/KernelPatch","branch":"main","kernel":"","kind":"kpm-engine"},
+    "kernelsu-next": {
+        "repo":"https://github.com/KernelSU-Next/KernelSU-Next.git",
+        "api":"https://api.github.com/repos/KernelSU-Next/KernelSU-Next",
+        "branch":"dev","kernel":"kernel","kind":"ksu",
+        "susfs_repo":"https://github.com/pershoot/KernelSU-Next.git",
+        "susfs_api":"https://api.github.com/repos/pershoot/KernelSU-Next",
+        "susfs_branch":"dev-susfs",
+        "ci_sources":["https://t.me/ksunext_ci"],
+        "release_sources":["https://github.com/KernelSU-Next/KernelSU-Next/releases"],
+        "community_queries":["KernelSU Next Android root manager XDA"]
+    },
+    "kernelsu": {
+        "repo":"https://github.com/tiann/KernelSU.git","api":"https://api.github.com/repos/tiann/KernelSU",
+        "branch":"main","kernel":"kernel","kind":"ksu",
+        "ci_sources":["https://github.com/tiann/KernelSU/actions"],
+        "release_sources":["https://github.com/tiann/KernelSU/releases"],
+        "community_queries":["KernelSU Android kernel integration XDA"]
+    },
+    "bakasu": {
+        "repo":"https://github.com/Baka-SU/BakaSU.git","api":"https://api.github.com/repos/Baka-SU/BakaSU",
+        "branch":"main","kernel":"kernel","kind":"ksu","susfs":"native",
+        "ci_sources":["https://github.com/Baka-SU/BakaSU/actions"],
+        "release_sources":["https://nightly.link/Baka-SU/BakaSU/workflows"],
+        "community_queries":["BakaSU root manager Android XDA"]
+    },
+    "sukisu-nova": {
+        "repo":"https://github.com/SukiSU-Nova/SukiSU-Nova.git","api":"https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova",
+        "branch":"main","kernel":"kernel","kind":"ksu","susfs":"native",
+        "ci_sources":["https://github.com/SukiSU-Nova/SukiSU-Nova/actions"],
+        "release_sources":["https://github.com/SukiSU-Nova/SukiSU-Nova/releases"],
+        "community_queries":["SukiSU Nova Android root manager XDA"]
+    },
+    "kowsu": {
+        "repo":"https://github.com/KOWX712/KernelSU.git","api":"https://api.github.com/repos/KOWX712/KernelSU",
+        "branch":"master","kernel":"kernel","kind":"ksu","susfs":"incompatible",
+        "release_sources":["https://github.com/KOWX712/KernelSU/releases"],
+        "community_queries":["KowSU Android kernel XDA"]
+    },
+    "finasu": {
+        "repo":"https://github.com/LyraVoid/FinaSU.git","api":"https://api.github.com/repos/LyraVoid/FinaSU",
+        "branch":"master","kernel":"kernel","kind":"ksu","susfs":"native",
+        "ci_sources":["https://github.com/LyraVoid/FinaSU/actions","https://t.me/FinaSU"],
+        "release_sources":["https://github.com/LyraVoid/FinaSU/releases"],
+        "community_queries":["FinaSU Android root manager XDA"]
+    },
+    "apatch": {
+        "repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch",
+        "branch":"main","kernel":"","kind":"boot-image",
+        "engine":"https://github.com/bmax121/KernelPatch.git","engine_api":"https://api.github.com/repos/bmax121/KernelPatch",
+        "ci_sources":["https://github.com/bmax121/APatch/actions","https://t.me/APatchChannel"],
+        "release_sources":["https://github.com/bmax121/APatch/releases"],
+        "community_queries":["APatch Android root manager release XDA"]
+    },
+    "magisk": {
+        "repo":"https://github.com/topjohnwu/Magisk.git","api":"https://api.github.com/repos/topjohnwu/Magisk",
+        "branch":"master","kernel":"","kind":"boot-image",
+        "release_sources":["https://github.com/topjohnwu/Magisk/releases"],
+        "community_queries":["Magisk official Android root release XDA"]
+    },
+    "kernelpatch": {
+        "repo":"https://github.com/bmax121/KernelPatch.git","api":"https://api.github.com/repos/bmax121/KernelPatch",
+        "branch":"main","kernel":"","kind":"kpm-engine",
+        "ci_sources":["https://github.com/bmax121/KernelPatch/actions"],
+        "release_sources":["https://github.com/bmax121/KernelPatch/releases"],
+        "community_queries":["KernelPatch KPM module development XDA"]
+    },
 }
 ALIASES = {
     "next":"kernelsu-next","ksun":"kernelsu-next","kernel-su-next":"kernelsu-next",
-    "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-ultra","sukisu-u":"sukisu-ultra",
+    "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-nova","sukisu-u":"sukisu-nova","sukisu-ultra":"sukisu-nova","sukisu-nova":"sukisu-nova",
     "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
 }
 KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
@@ -193,7 +250,7 @@ def find_existing(root: Path) -> dict:
         remote=repo_remote(gitroot) if gitroot else ""
         identity=(str(resolved)+" "+remote).lower()
         manager="kernelsu-next" if "kernelsu-next" in identity else (
-            "sukisu-ultra" if "sukisu" in identity else (
+            "sukisu-nova" if ("sukisu" in identity or "sukisu-nova" in identity) else (
             "bakasu" if "bakasu" in identity else (
             "kowsu" if "kowsu" in identity else (
             "finasu" if "finasu" in identity else "kernelsu"))))
@@ -522,6 +579,7 @@ def extract_archive(data: bytes, destination: Path) -> None:
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--source",required=True)
+    p.add_argument("--brief",default="")
     p.add_argument("--manager",default="auto",choices=["auto","none",*MANAGERS.keys(),"custom"])
     p.add_argument("--manager-url",default="")
     p.add_argument("--manager-ref",default="")
@@ -651,8 +709,9 @@ def main():
             if not a.manager_ref:a.manager_ref=custom_ref
             selected=selected if selected not in {"auto","none"} else "custom"
 
+    susfs_requested = a.susfs_enabled or bool(re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b",a.brief))
     if selected=="auto":
-        selected=existing["manager"] if existing["manager"]!="none" else "none"
+        selected=existing["manager"] if existing["manager"]!="none" else ("kernelsu-next" if susfs_requested else "none")
         if selected=="none":
             report["manager"]={"id":"none","status":"no-manager-requested-and-none-found"}
             report["result"]="unchanged"
