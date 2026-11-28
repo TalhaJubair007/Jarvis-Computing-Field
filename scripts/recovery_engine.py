@@ -96,6 +96,35 @@ def _safe_repair(command: list[str], cwd: Path | None, env: dict[str, str],
     updated = env.copy()
     executable = Path(str(retry[0])).name.lower() if retry else ""
 
+    if failure == "disk-space" and attempt == 1:
+        cleaned=[]
+        home=Path.home().resolve()
+        cache_paths=[
+            home/".cache/pip",
+            home/".cache/uv",
+            home/".npm/_cacache",
+            home/".cache/go-build",
+            home/".cache/clangd",
+        ]
+        for cache in cache_paths:
+            try:
+                resolved=cache.resolve()
+                if home in resolved.parents and resolved.is_dir():
+                    shutil.rmtree(resolved)
+                    cleaned.append(str(resolved))
+            except OSError:
+                continue
+        sudo=shutil.which("sudo")
+        apt=shutil.which("apt-get")
+        if sudo and apt:
+            try:
+                result=subprocess.run([sudo,apt,"clean"],capture_output=True,text=True,timeout=30,check=False)
+                if result.returncode==0:
+                    cleaned.append("apt-package-cache")
+            except (OSError,subprocess.SubprocessError):
+                pass
+        if cleaned:
+            return retry,updated,"Reclaimed disposable package/build caches only ("+", ".join(cleaned)+"). Provider source, project dependencies recorded in manifests, build outputs and artifacts were preserved."
     if failure == "gradle-wrapper-permission" and attempt == 1 and cwd:
         wrapper = (cwd / retry[0]).resolve() if not Path(retry[0]).is_absolute() else Path(retry[0])
         if wrapper.is_file() and cwd.resolve() in wrapper.parents:
