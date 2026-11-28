@@ -168,8 +168,8 @@ function validateGeneratedProject(payload, task) {
   const has = (pattern) => clean.some(x => pattern.test(x.path));
   if (task === "android-app" && (!has(/(^|\/)settings\.gradle\.kts?$/) || !has(/(^|\/)app\/build\.gradle\.kts?$/) || !has(/AndroidManifest\.xml$/))) throw new Error("Generated Android project is missing required Gradle or manifest files.");
   if (task === "module-zip" && !has(/(^|\/)module\.prop$/)) throw new Error("Generated module is missing module.prop.");
-  if (task === "zygisk" && (!has(/^module\/module\.prop$/) || !has(/^module\/jni\/Android\.mk$/) || !has(/^module\/jni\/example\.cpp$/))) throw new Error("Generated Zygisk project is missing required native project files.");
-  if (task === "kpm" && (!has(/^kpms\/demo-hello\/Makefile$/) || !has(/^kpms\/demo-hello\/hello\.c$/) || !has(/^kpms\/demo-hello\/hello\.lds$/))) throw new Error("Generated KPM project is missing the KernelPatch module files.");
+  if (task === "zygisk" && (!has(/^module\/module\.prop$/) || !has(/^module\/jni\/JarvisGenerated\.mk$/) || !has(/^module\/jni\/jarvis_generated\.cpp$/))) throw new Error("Generated Zygisk additive overlay is missing module metadata or its dedicated native files.");
+  if (task === "kpm" && (!has(/^kpms\/jarvis-generated\/Makefile$/) || !has(/^kpms\/jarvis-generated\/jarvis_generated\.c$/) || !has(/^kpms\/jarvis-generated\/jarvis_generated\.lds$/))) throw new Error("Generated KPM overlay is missing its dedicated Jarvis project files.");
   return clean;
 }
 async function generateBuilderProject(env, userId, task, request) {
@@ -177,8 +177,8 @@ async function generateBuilderProject(env, userId, task, request) {
   const rules = {
     "android-app": "Generate a real, compact Android application implementing the user's requested MVP, not a hello-world placeholder. Use Java, Gradle Kotlin DSL, Android Gradle Plugin 8.9.1, Gradle 8.13, JDK 17, compileSdk 36 and minSdk 23. No third-party libraries unless required. Include settings.gradle.kts, root build.gradle.kts, app/build.gradle.kts, AndroidManifest.xml, Activity source and any resources. The app must compile.",
     "module-zip": "Generate a functional Magisk/KernelSU/APatch script module matching the brief. Include module.prop, customize.sh, service.sh, post-fs-data.sh, uninstall.sh and supporting scripts as needed. Scripts must be syntactically valid, narrowly scoped, idempotent and reversible. Never write raw partitions, alter boot images, disable SELinux, remove user data or silently weaken device security.",
-    "zygisk": "Generate a Zygisk native module overlay for the official topjohnwu sample base fetched by the workflow. Return module/module.prop, module/jni/Android.mk and module/jni/example.cpp. Do not regenerate zygisk.hpp, libcxx, Gradle wrapper or other upstream framework files. Use the official Zygisk API and REGISTER_ZYGISK_MODULE. Keep native behavior explicit and limited to the user's request.",
-    "kpm": "Generate a KernelPatch KPM overlay for the official bmax121/KernelPatch base fetched by the workflow. Return kpms/demo-hello/Makefile, kpms/demo-hello/hello.c and kpms/demo-hello/hello.lds. Follow the upstream demo-hello Makefile convention using TARGET_COMPILE, KP_DIR, kernel headers, aarch64-none-elf-gcc and output hello.kpm. Keep callbacks minimal and do not assume a particular device kernel."
+    "zygisk": "Generate an ADDITIVE Zygisk native module overlay for the official topjohnwu sample base fetched by the workflow. Return exactly module/module.prop, module/jni/JarvisGenerated.mk and module/jni/jarvis_generated.cpp. The materializer appends one include for JarvisGenerated.mk to the existing module/jni/Android.mk. NEVER overwrite or regenerate the provider Android.mk, example.cpp, zygisk.hpp, libcxx, Gradle wrapper or any other upstream file. JarvisGenerated.mk must build a separate shared library named jarvis_generated from jarvis_generated.cpp, link libcxx and -llog, and use the existing Zygisk API with REGISTER_ZYGISK_MODULE. Preserve provider examples and custom sources.",
+    "kpm": "Generate an ADDITIVE KernelPatch KPM project at kpms/jarvis-generated/ in the official bmax121/KernelPatch base. Return kpms/jarvis-generated/Makefile, kpms/jarvis-generated/jarvis_generated.c and kpms/jarvis-generated/jarvis_generated.lds. NEVER modify or overwrite kpms/demo-hello, demo-btf, demo-inlinehook or any existing provider project. Follow the official KPM Makefile convention using TARGET_COMPILE, KP_DIR, kernel headers, aarch64-none-elf-gcc and output jarvis_generated.kpm."
   };
   const prompt = [
     "You are Jarvis's " + brain + " engineering brain. Generate complete source code files, not a plan.",
@@ -224,9 +224,6 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     generated_files_json = JSON.stringify({ files: generated.files, summary: generated.summary });
     source_mode = "generated";
     generationSummary = generated.summary;
-  }
-  if (!source_url && task === "kernel" && device) {
-    return send(env, chatId, "This is a device-specific kernel request for " + device + ". A new kernel cannot be compiled from an LLM prompt alone: it needs the correct device kernel tree, configuration and vendor integration. Send any public archive or download link; you do not need to know its branch or defconfig.");
   }
   const source_ref = String(plan.source_ref || "").trim();
   if (source_ref && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(source_ref) || source_ref.includes(".."))) {
