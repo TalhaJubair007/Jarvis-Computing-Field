@@ -262,7 +262,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     source_url,
     source_ref,
     generated_files_json,
-    project_brief: request.slice(0, 6500),
+    project_brief: redactBuildText(request).slice(0, 6500),
     mode: "auto",
     device,
     target,
