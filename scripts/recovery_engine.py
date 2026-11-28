@@ -375,14 +375,26 @@ def validate_artifacts(task: str, output_root: str | Path) -> dict:
                 data=item.read_bytes()[:20]
                 if len(data)<20 or data[:4]!=b"\x7fELF":
                     findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"invalid-elf-shared-library"})
-                elif data[4] != 2:
-                    findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"shared-library-not-elf64"})
                 else:
-                    machine=int.from_bytes(data[18:20],"little")
-                    expected={"arm64-v8a":183,"armeabi-v7a":40,"x86":3,"x86_64":62}
-                    abi=item.stem
-                    if abi in expected and machine!=expected[abi]:
-                        findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"abi-machine-mismatch","expected":expected[abi],"actual":machine})
+                    # Android ABIs intentionally span ELF32 and ELF64.
+                    # Match the class and e_machine against the ABI directory/name
+                    # rather than requiring ELF64 for every Zygisk library.
+                    expected={
+                        "arm64-v8a":{"class":2,"machine":183},
+                        "armeabi-v7a":{"class":1,"machine":40},
+                        "x86":{"class":1,"machine":3},
+                        "x86_64":{"class":2,"machine":62},
+                    }
+                    abi=next((part for part in item.parts if part in expected),item.stem)
+                    spec=expected.get(abi)
+                    if spec and data[4]!=spec["class"]:
+                        findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"abi-elf-class-mismatch",
+                                         "abi":abi,"expected":spec["class"],"actual":data[4]})
+                    elif spec:
+                        machine=int.from_bytes(data[18:20],"little")
+                        if machine!=spec["machine"]:
+                            findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"abi-machine-mismatch",
+                                             "expected":spec["machine"],"actual":machine})
             except OSError as exc:
                 findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"shared-library-unreadable","detail":str(exc)[:300]})
     result={"task":task,"artifact_count":len(artifacts),"artifacts_checked":checked,
