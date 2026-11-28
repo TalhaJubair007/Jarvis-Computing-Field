@@ -9,7 +9,7 @@ on:
         type: choice
         options: [kernel-kbuild, kernel-kleaf, zygisk, kpm, module-zip]
       source_url:
-        description: Public source repository URL (GitHub, GitLab or android.googlesource.com)
+        description: Public Git repository, source archive, file-share or database-object URL
         required: true
         type: string
       source_ref:
@@ -45,6 +45,70 @@ on:
         required: true
         default: false
         type: boolean
+      device:
+        description: Device codename or hardware family hint, e.g. onyx
+        required: false
+        type: string
+        default: ""
+      root_manager:
+        description: Root manager integration. KSU-family managers are alternatives; APatch/Magisk are boot-image workflows.
+        required: true
+        type: choice
+        options: [auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, kazesu, apatch, magisk, kernelpatch, custom]
+        default: auto
+      root_manager_url:
+        description: Optional manager repository, patch, setup-helper or source archive link
+        required: false
+        type: string
+        default: ""
+      root_manager_ref:
+        description: Exact manager tag, branch or commit. Blank resolves the selected latest channel.
+        required: false
+        type: string
+        default: ""
+      root_manager_mode:
+        description: Latest stable, development branch, or latest maintainer CI build
+        required: true
+        type: choice
+        options: [latest, latest-dev, ci-latest]
+        default: latest
+      root_manager_variant:
+        description: Choose when the manager publishes multiple variants. KSU Next latest CI requires Normal or Spoofed.
+        required: false
+        type: choice
+        options: [auto, normal, spoofed]
+        default: auto
+      susfs_requested:
+        description: Resolve and integrate latest compatible SUSFS into an existing KSU-family kernel source
+        required: true
+        type: boolean
+        default: false
+      susfs_version:
+        description: Exact SUSFS version or latest/latest-compatible
+        required: false
+        type: string
+        default: latest
+      susfs_android_version:
+        description: Android GKI release, e.g. android16. Blank uses source/kernel matching.
+        required: false
+        type: string
+        default: ""
+      susfs_profile:
+        description: SUSFS options to enable after source detection
+        required: true
+        type: choice
+        options: [core, recommended, all, custom]
+        default: recommended
+      susfs_features:
+        description: Custom comma-separated Kconfig feature suffixes when profile is custom
+        required: false
+        type: string
+        default: ""
+      project_brief:
+        description: Additional compatibility, source and build instructions
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -70,6 +134,18 @@ jobs:
       OUTPUT_NAME: ${{ inputs.output_name }}
       TEST_PROFILE: ${{ inputs.test_profile }}
       TRUST_MAINTAINER_SCRIPT: ${{ inputs.trust_maintainer_script }}
+      DEVICE: ${{ inputs.device }}
+      ROOT_MANAGER: ${{ inputs.root_manager }}
+      ROOT_MANAGER_URL: ${{ inputs.root_manager_url }}
+      ROOT_MANAGER_REF: ${{ inputs.root_manager_ref }}
+      ROOT_MANAGER_MODE: ${{ inputs.root_manager_mode }}
+      ROOT_MANAGER_VARIANT: ${{ inputs.root_manager_variant }}
+      SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
+      SUSFS_VERSION: ${{ inputs.susfs_version }}
+      SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+      SUSFS_PROFILE: ${{ inputs.susfs_profile }}
+      SUSFS_FEATURES: ${{ inputs.susfs_features }}
+      PROJECT_BRIEF: ${{ inputs.project_brief }}
       ANDROID_NDK_HOME: /opt/android-ndk-r30
       KPM_TOOLCHAIN_PREFIX: aarch64-none-elf-
       TZ: UTC
@@ -118,8 +194,26 @@ jobs:
           compiler="$(find /opt/jarvis-kpm-toolchain -type f -name aarch64-none-elf-gcc -perm -u+x -print -quit)"
           test -n "$compiler"
           echo "KPM_TOOLCHAIN_BIN=$(dirname "$compiler")" >> "$GITHUB_ENV"
-      - name: Fetch pinned public source
+      - name: Fetch existing kernel tree or source project
         id: source
+        if: startsWith(inputs.build_kind, 'kernel-')
+        run: |
+          set -euo pipefail
+          REF_ARGS=()
+          if [[ -n "$SOURCE_REF" ]]; then REF_ARGS+=(--ref "$SOURCE_REF"); fi
+          python3 scripts/fetch_source.py --url "$SOURCE_URL" "${REF_ARGS[@]}" \
+            --dest "$RUNNER_TEMP/source" --metadata "$RUNNER_TEMP/source-metadata.json" --purpose kernel
+          commit="$(python3 - "$RUNNER_TEMP/source-metadata.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          print(d.get("source_revision_or_digest","unknown"))
+          PY
+          )"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Fetched existing kernel source reference: $commit"
+      - name: Fetch non-kernel source repository
+        id: nonkernel-source
+        if: "!startsWith(inputs.build_kind, 'kernel-')"
         run: |
           set -euo pipefail
           git init source
@@ -129,7 +223,76 @@ jobs:
           commit="$(git -C source rev-parse HEAD)"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "Fetched source commit: $commit"
-      - name: Compile and package artifacts
+      - name: Synchronize selected root manager without replacing provider source
+        if: startsWith(inputs.build_kind, 'kernel-')
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prep/root-manager-artifacts"
+          ROOT_ARGS=(--source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF"
+            --manager "$ROOT_MANAGER" --manager-url "$ROOT_MANAGER_URL"
+            --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
+            --artifact-dir "$RUNNER_TEMP/prep/root-manager-artifacts"
+            --output "$RUNNER_TEMP/prep/root-manager-report.json"
+            --ksunext-ci-channel "https://t.me/ksunext_ci")
+          if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
+          if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
+          if [[ "$SUSFS_REQUESTED" == "true" ]]; then ROOT_ARGS+=(--susfs-enabled); fi
+          python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
+      - name: Add or validate version-locked SUSFS on the supplied kernel source
+        if: startsWith(inputs.build_kind, 'kernel-') && inputs.susfs_requested
+        run: |
+          set -euo pipefail
+          ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep/root-manager-report.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          manager=d.get("manager",{})
+          if manager.get("kind") != "KSU-family":
+              raise SystemExit("SUSFS integration requires a compatible KSU-family kernel manager. APatch/Magisk are boot-image manager paths, not CONFIG_KSU sources. No unsafe manager shim was added.")
+          print(manager.get("id",""))
+          PY
+          )"
+          python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" \
+            --brief "$PROJECT_BRIEF SUSFS" --device "$DEVICE" \
+            --android-version "$SUSFS_ANDROID_VERSION" --susfs-version "$SUSFS_VERSION" \
+            --manager "$ACTUAL_MANAGER" --apply --output "$RUNNER_TEMP/prep/kernel-adaptation.json"
+      - name: Preserve complete source, manager metadata and adaptation reports
+        if: startsWith(inputs.build_kind, 'kernel-')
+        run: |
+          set -euo pipefail
+          test -d "$RUNNER_TEMP/source"
+          mkdir -p "$RUNNER_TEMP/prep"
+          tar -cpf "$RUNNER_TEMP/prep/source-tree.tar" -C "$RUNNER_TEMP" source
+          test -s "$RUNNER_TEMP/prep/source-tree.tar"
+          python3 - "$RUNNER_TEMP/prep" <<'PY'
+          import hashlib,pathlib,sys,json
+          root=pathlib.Path(sys.argv[1])
+          p=root/"source-tree.tar"
+          (root/"source-tree.sha256").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"  source-tree.tar\n",encoding="utf-8")
+          print("Source snapshot SHA-256:",hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - name: Compile the supplied kernel with shared compiler and recovery engine
+        if: startsWith(inputs.build_kind, 'kernel-')
+        env:
+          SOURCE_REVISION: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          TARGET="$DEFCONFIG"
+          if [[ "$BUILD_KIND" == "kernel-kleaf" ]]; then TARGET="$BAZEL_TARGET"; fi
+          ADAPT_ARGS=()
+          if [[ -f "$RUNNER_TEMP/prep/kernel-adaptation.json" ]]; then ADAPT_ARGS+=(--adaptation-report "$RUNNER_TEMP/prep/kernel-adaptation.json"); fi
+          python3 scripts/universal_build.py \
+            --source "$RUNNER_TEMP/source" --task kernel --mode build \
+            --device "$DEVICE" --target "$TARGET" --jobs 2 --run-tests false \
+            --brief "$PROJECT_BRIEF" --source-metadata "$RUNNER_TEMP/source-metadata.json" \
+            "${ADAPT_ARGS[@]}" --susfs-profile "$SUSFS_PROFILE" \
+            --susfs-features "$SUSFS_FEATURES" --output "$RUNNER_TEMP/kernel-result"
+          mkdir -p artifacts
+          cp "$RUNNER_TEMP/jarvis-build-output.zip" artifacts/artifact_bundle.zip
+          cp "$RUNNER_TEMP/jarvis-build-output.zip.sha256" artifacts/artifact_bundle.zip.sha256
+          cp -a "$RUNNER_TEMP/kernel-result" artifacts/kernel-result
+          cp -a "$RUNNER_TEMP/prep" artifacts/preparation
+      - name: Compile and package non-kernel artifacts
+        if: "!startsWith(inputs.build_kind, 'kernel-')"
         run: bash github-builder/scripts/build.sh
       - name: Upload immutable build bundle
         uses: actions/upload-artifact@v4
