@@ -303,22 +303,48 @@ def main():
     p.add_argument("--apk",default="")
     p.add_argument("--url",default="")
     p.add_argument("--authorized",default="false")
+    p.add_argument("--max-files",type=int,default=MAX_FILES)
+    p.add_argument("--max-file-mb",type=int,default=MAX_FILE//(1024*1024))
+    p.add_argument("--secret-scan",default="true")
+    p.add_argument("--dependency-scan",default="true")
+    p.add_argument("--android-manifest",default="true")
+    p.add_argument("--decompile",default="true")
+    p.add_argument("--web-headers",default="true")
+    p.add_argument("--tls-check",default="true")
+    p.add_argument("--web-timeout",type=int,default=20)
     p.add_argument("--output",required=True)
     a=p.parse_args()
+    if not 100 <= a.max_files <= 50000: raise SystemExit("--max-files must be between 100 and 50000.")
+    if not 1 <= a.max_file_mb <= 20: raise SystemExit("--max-file-mb must be between 1 and 20.")
+    if not 3 <= a.web_timeout <= 30: raise SystemExit("--web-timeout must be between 3 and 30 seconds.")
+    enabled=lambda value: str(value).lower() in {"true","1","yes","on"}
+    secret_scan=enabled(a.secret_scan)
+    dependency_scan=enabled(a.dependency_scan)
+    android_manifest=enabled(a.android_manifest)
+    decompile=enabled(a.decompile)
+    web_headers=enabled(a.web_headers)
+    tls_check=enabled(a.tls_check)
     out=Path(a.output)
     out.parent.mkdir(parents=True,exist_ok=True)
     findings=[]; meta={"mode":a.mode,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"scope":"Static review of supplied artifact/source."}
     if a.mode=="source":
         if not a.root: raise SystemExit("--root is required for source mode")
         root=Path(a.root).resolve()
-        findings,stats=source_scan(root); meta.update(stats)
+        findings,stats=source_scan(
+            root,max_files=a.max_files,max_file_bytes=a.max_file_mb*1024*1024,
+            secret_scan=secret_scan,android_manifest=android_manifest,
+            dependency_scan=dependency_scan
+        )
+        meta.update(stats)
+        meta["scan_limits"]={"max_files":a.max_files,"max_file_mb":a.max_file_mb}
     elif a.mode=="apk":
         if not a.apk: raise SystemExit("--apk is required for APK mode")
         apk=Path(a.apk).resolve()
-        meta["apk_analysis"]=apk_scan(apk,findings,out.parent)
+        meta["apk_analysis"]=apk_scan(apk,findings,out.parent,decompile=decompile)
+        meta["decompilation_requested"]=decompile
     else:
         if a.authorized.lower()!="true": raise SystemExit("Web testing requires explicit confirmation that you own or are authorized to test this origin.")
-        result=web_baseline(a.url)
+        result=web_baseline(a.url,timeout=a.web_timeout,check_headers=web_headers,check_tls=tls_check)
         meta.update({k:v for k,v in result.items() if k!="findings"})
         findings=result["findings"]; meta["scope"]=result["scope"]
     counts={s:sum(1 for f in findings if f["severity"]==s) for s in ["critical","high","medium","low","info"]}
