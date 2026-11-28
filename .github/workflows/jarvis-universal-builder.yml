@@ -285,7 +285,7 @@ jobs:
           set -euo pipefail
           TARGET="$TARGET_INPUT"
           if [[ "$SOURCE_MODE" == "from-zero" && "$TASK" == "kernel" && -z "$TARGET" ]]; then TARGET="defconfig"; fi
-          if [[ "$SOURCE_MODE" == "from-zero" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
+          if [[ "$SOURCE_MODE" != "source" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
           echo "JARVIS_TARGET=$TARGET" >> "$GITHUB_ENV"
 
       - name: Auto-build, discover configuration and run the source review
