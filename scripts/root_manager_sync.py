@@ -839,7 +839,7 @@ def main():
     report["existing_provider_manager"]=existing
     selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
     if a.inspect_only:
-        susfs_requested=a.susfs_enabled or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",a.brief))
+        susfs_requested=a.susfs_enabled or bool(re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b",a.brief))
         if selected=="auto":
             selected=existing["manager"] if existing.get("manager")!="none" else ("kernelsu-next" if susfs_requested else "none")
         capability=manager_compatibility(selected)
@@ -872,9 +872,6 @@ def main():
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2))
         return
-    existing=find_existing(root)
-    report["existing_provider_manager"]=existing
-    selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
     custom_repo=""
     custom_ref=""
     helper_path=a.manager_file
