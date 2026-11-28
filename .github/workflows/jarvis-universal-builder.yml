@@ -302,11 +302,11 @@ jobs:
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context zero-zygisk-base --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zero-zygisk.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context zero-kpm-base --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zero-kpm.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               *)
