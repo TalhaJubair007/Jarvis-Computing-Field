@@ -200,6 +200,33 @@ class SusfsUserspaceDiscoveryTests(unittest.TestCase):
             self.assertTrue(result["published_digest_verified"])
             self.assertEqual(target.read_bytes(),data)
 
+    def test_pinned_display_version_resolves_the_different_upstream_release_tag(self):
+        release={
+            "tag_name":"v1.5.2-r28",
+            "name":"v1.5.2+ Revision 28",
+            "published_at":"2026-07-26T00:00:00Z",
+            "assets":[{
+                "name":"ksu_module_susfs.zip",
+                "browser_download_url":"https://example.org/ksu_module_susfs.zip",
+                "digest":""
+            }]
+        }
+        with patch.object(feature_discovery,"get_json",return_value=[release]) as fetch:
+            result=feature_discovery.discover_susfs_userspace("v1.5.2+ Revision 28")
+        self.assertEqual(result["release_tag"],"v1.5.2-r28")
+        self.assertEqual(result["version"],"v1.5.2+ Revision 28")
+        self.assertEqual(result["selection_method"],"user-pinned release display version")
+        fetch.assert_called_once_with(
+            "https://api.github.com/repos/sidex15/susfs4ksu-module/releases?per_page=100&page=1",
+            8*1024*1024
+        )
+
+    def test_userspace_release_version_normalizer_accepts_tag_and_display_shapes(self):
+        expected=("1.5.2",28)
+        self.assertEqual(feature_discovery.userspace_release_key("v1.5.2+ Revision 28"),expected)
+        self.assertEqual(feature_discovery.userspace_release_key("v1.5.2-r28"),expected)
+        self.assertEqual(feature_discovery.userspace_release_key("1.5.2"),("1.5.2",None))
+
 
 class SecurityScanOptionTests(unittest.TestCase):
     def test_source_scan_honors_file_size_limit(self):
