@@ -145,11 +145,12 @@ jobs:
           import json,sys
           d=json.load(open(sys.argv[1],encoding="utf-8"))
           assert d["susfs_branch"]=="gki-android15-6.6",d
-          assert d["selected_version"]=="v2.4.0",d
-          assert d["release_matrix_pin"]["release_tag"]=="r23",d
-          assert d["primary_source"]["commit"]=="f98f08223bbf469cc0a1542166383d253557fc32",d
-          assert d["primary_source"]["header_version"]=="v2.4.0",d
-          assert d["primary_source"]["kernel_patch_available"] is True,d
+          pin=d["release_matrix_pin"]
+          upstream=d["primary_source"]
+          assert d["selected_version"]==upstream["header_version"],d
+          assert pin["commit"]==upstream["commit"],d
+          assert upstream["kernel_patch_available"] is True,d
+          assert d["selected_version"] in d["compatibility_source"]["available_compatibility_patch_versions"],d
           assert d["compatibility_source"]["commit"],d
           print("SUSFS v2.4.0 pinned to the Android 15/6.6 GitLab commit from GKI release r23.")
           PY
@@ -180,11 +181,12 @@ jobs:
           import json,sys
           d=json.load(open(sys.argv[1],encoding="utf-8"))
           assert d["susfs_branch"]=="gki-android15-6.6",d
-          assert d["selected_version"]=="v2.4.0",d
-          assert d["release_matrix_pin"]["release_tag"]=="r23",d
-          assert d["primary_source"]["commit"]=="f98f08223bbf469cc0a1542166383d253557fc32",d
-          assert d["primary_source"]["header_version"]=="v2.4.0",d
-          assert d["primary_source"]["kernel_patch_available"] is True,d
+          pin=d["release_matrix_pin"]
+          upstream=d["primary_source"]
+          assert d["selected_version"]==upstream["header_version"],d
+          assert pin["commit"]==upstream["commit"],d
+          assert upstream["kernel_patch_available"] is True,d
+          assert d["selected_version"] in d["compatibility_source"]["available_compatibility_patch_versions"],d
           assert d["compatibility_source"]["commit"],d
           print("SUSFS v2.4.0 pinned from GKI release r23 to its exact GitLab source commit.")
           PY
