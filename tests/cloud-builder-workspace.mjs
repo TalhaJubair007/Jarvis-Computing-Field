@@ -1,7 +1,18 @@
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { __test } from "../cloudflare-workspace/worker.js";
 const { inferCloudBuilderTask, validateUniversalBuilderDispatch } = __test;
+
+test("workspace UI no longer exposes the legacy mandatory build internals", async () => {
+  const source = await readFile(new URL("../cloudflare-workspace/worker.js", import.meta.url), "utf8");
+  assert.match(source, /id="cloudBuildGoal"/);
+  assert.match(source, /Start autonomous build/);
+  assert.match(source, /jarvis-universal-builder\.yml/);
+  for (const legacyId of ["cloudBuildKind", "cloudDefconfig", "cloudBazelTarget", "cloudKpmSubdir", "cloudTestProfile", "cloudTrustMaintainerScript"]) {
+    assert.equal(source.includes(legacyId), false, "legacy UI control still present: " + legacyId);
+  }
+});
 
 test("goal-first classification recognizes an Android phone kernel without a defconfig", () => {
   assert.equal(inferCloudBuilderTask("Build a stable POCO F7 kernel with SUSFS and KernelSU Next"), "kernel");
