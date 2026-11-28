@@ -209,6 +209,21 @@ class GuidedOptionsTests(unittest.TestCase):
         self.assertIn("build_warnings",metadata)
         self.assertIn("kernel_compiler_url",metadata["guided_options_not_applied"])
 
+    def test_exported_boolean_values_are_lowercase_for_shell_workflows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output=Path(tmp)/"advanced-options.json"
+            envfile=Path(tmp)/"github.env"
+            raw='{"manager":{"allow_switch":true},"susfs":{"enabled":true,"package_userspace_module":false},"security":{"secret_scan":false}}'
+            argv=["advanced_options.py","--json",raw,"--output",str(output),"--github-env",str(envfile)]
+            with patch.object(advanced_options.sys,"argv",argv):
+                advanced_options.main()
+            exports=envfile.read_text(encoding="utf-8").splitlines()
+            self.assertIn("JARVIS_ROOT_MANAGER_SWITCH_POLICY=preserve",exports)
+            self.assertIn("JARVIS_PACKAGE_SUSFS_USERSPACE=false",exports)
+            self.assertIn("JARVIS_SUSFS_ENABLED=true",exports)
+            self.assertIn("JARVIS_SECURITY_SECRET_SCAN=false",exports)
+            self.assertFalse(any(line.endswith("=True") or line.endswith("=False") for line in exports))
+
 
 class KernelToolchainTests(unittest.TestCase):
     def _fixture(self, root: Path):
