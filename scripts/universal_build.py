@@ -3,7 +3,10 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
-from builder_recovery import diagnose, retry_command
+try:
+    from .builder_recovery import diagnose, retry_command
+except ImportError:
+    from builder_recovery import diagnose, retry_command
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 RUN_EVENTS = []
@@ -403,7 +406,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         symbols = set(ksu_report.get("config_symbols", []))
         for change in changes:
             symbols.update(change.get("config_symbols", []))
-        from susfs_feature_profiles import write_feature_plan
+        try:
+            from .susfs_feature_profiles import write_feature_plan
+        except ImportError:
+            from susfs_feature_profiles import write_feature_plan
         feature_plan = write_feature_plan(
             out / "susfs-feature-selection.json",
             sorted(symbols),
