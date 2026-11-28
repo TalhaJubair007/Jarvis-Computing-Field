@@ -666,10 +666,12 @@ input:focus,textarea:focus,select:focus{border-color:rgba(157,193,255,.62);box-s
 <option value="latest-dev">Latest development branch</option>
 <option value="ci-latest">Latest verified CI build</option>
 </select></div>
-<div class="field" id="cloudManagerVariantField"><label for="cloudManagerVariant">KernelSU Next CI variant</label><select id="cloudManagerVariant"><option value="auto">Autopilot (Spoofed recommended)</option><option value="spoofed">Spoofed</option><option value="normal">Normal</option></select></div>
-<div class="field"><label for="cloudManagerSwitchPolicy">Existing manager policy</label><select id="cloudManagerSwitchPolicy"><option value="auto">Preserve existing by default</option><option value="preserve">Preserve existing integration</option><option value="replace">Replace only after explicit selection</option><option value="never-switch">Never switch an existing manager</option></select></div>
+<div class="field hidden" id="cloudManagerVariantField"><label for="cloudManagerVariant">KernelSU Next CI variant</label><select id="cloudManagerVariant"><option value="auto">Autopilot (Spoofed recommended)</option><option value="spoofed">Spoofed</option><option value="normal">Normal</option></select><div class="muted">Only used for KernelSU Next CI Manager builds. Autopilot selects Spoofed when no variant is specified.</div></div>
+<div class="field"><label for="cloudManagerSwitchPolicy">Existing manager policy</label><select id="cloudManagerSwitchPolicy"><option value="auto">Preserve existing by default</option><option value="preserve">Preserve existing integration</option><option value="additive">Authorize a new manager while retaining the provider source</option><option value="replace">Replace the active manager link (keep a backup)</option><option value="never-switch">Never switch an existing manager</option></select></div>
+<div class="field"><label for="cloudManagerRef">Manager branch / tag / exact commit</label><input id="cloudManagerRef" maxlength="120" placeholder="Leave blank for the selected release channel"></div>
 <div class="field"><label for="cloudManagerSourceUrl">Custom manager source / release helper URL</label><input id="cloudManagerSourceUrl" maxlength="700" placeholder="Optional public HTTPS Git, archive, release or maintainer helper"></div>
 <div class="field"><label for="cloudManagerCiChannel">Manager CI / Telegram channel</label><input id="cloudManagerCiChannel" maxlength="500" placeholder="Optional, e.g. https://t.me/ksunext_ci"></div>
+<div class="field"><label for="cloudManagerPackageApk">Manager companion APK</label><select id="cloudManagerPackageApk"><option value="auto">Autopilot (package only verified assets)</option><option value="true">Package verified manager APK</option><option value="false">Skip manager APK package</option></select><div class="muted">FinaSU requires its verified APK to derive the manager certificate, so its safety check cannot be bypassed.</div></div>
 </div>
 <div class="notice" id="cloudManagerCapabilityHint">Manager helpers distinguish kernel-side KSU integrations from boot-image managers and the KPM engine. Jarvis will use the correct integration path rather than treating every manager as CONFIG_KSU.</div>
 <div class="divider"></div>
@@ -957,10 +959,14 @@ function cloudIntegrationAdvancedOptions(){
  if($('cloudManagerMode').value!=='auto')manager.mode=$('cloudManagerMode').value;
  if($('cloudManagerVariant').value!=='auto')manager.variant=$('cloudManagerVariant').value;
  if($('cloudManagerSwitchPolicy').value!=='auto')manager.switch_policy=$('cloudManagerSwitchPolicy').value;
+ const managerRef=$('cloudManagerRef').value.trim();
  const managerUrl=$('cloudManagerSourceUrl').value.trim();
  const managerChannel=$('cloudManagerCiChannel').value.trim();
+ const managerPackageApk=$('cloudManagerPackageApk').value;
+ if(managerRef)manager.ref=managerRef;
  if(managerUrl)manager.source_url=managerUrl;
  if(managerChannel)manager.ci_channel=managerChannel;
+ if(managerPackageApk!=='auto')manager.package_apk=managerPackageApk==='true';
  advanced.manager=manager;
  const susfs={...(advanced.susfs&&typeof advanced.susfs==='object'&&!Array.isArray(advanced.susfs)?advanced.susfs:{})};
  if($('cloudSusfsEnabled').checked)susfs.enabled=true;
@@ -983,7 +989,9 @@ function updateCloudIntegrationHelpers(){
  const selected=$('cloudRootManager')?.value||'auto';
  const inferred=selected==='auto' ? inferCloudManagerFromGoal(goal) : selected;
  const capability=cloudManagerIntegrationCapabilities(inferred);
- if($('cloudManagerVariantField'))$('cloudManagerVariantField').classList.toggle('hidden',inferred!=='kernelsu-next');
+ const managerMode=$('cloudManagerMode')?.value||'auto';
+ const ciRequested=managerMode==='ci-latest'||(managerMode==='auto'&&/\\b(latest|newest|current|up-to-date|update)\\b/i.test(goal));
+ if($('cloudManagerVariantField'))$('cloudManagerVariantField').classList.toggle('hidden',!(inferred==='kernelsu-next'&&ciRequested));
  if($('cloudManagerCapabilityHint')){
   let note=capability.description;
   if(inferred==='finasu')note+=' FinaSU requires SUSFS, so Jarvis enables its compatible SUSFS path automatically.';
@@ -1003,8 +1011,7 @@ function updateCloudIntegrationHelpers(){
 $('cloudBuildRefresh').onclick=loadCloudBuilder;
 $('cloudBuildTask').addEventListener('change',updateCloudIntegrationHelpers);
 $('cloudBuildGoal').addEventListener('input',updateCloudIntegrationHelpers);
-$('cloudRootManager').addEventListener('change',updateCloudIntegrationHelpers);
-$('cloudSusfsEnabled').addEventListener('change',updateCloudIntegrationHelpers);
+for(const id of ['cloudRootManager','cloudManagerMode','cloudManagerVariant','cloudSusfsEnabled'])$(id).addEventListener('change',updateCloudIntegrationHelpers);
 updateCloudIntegrationHelpers();
 $('cloudBuildStart').onclick=async()=>{
  const button=$('cloudBuildStart'), goal=$('cloudBuildGoal').value.trim();
