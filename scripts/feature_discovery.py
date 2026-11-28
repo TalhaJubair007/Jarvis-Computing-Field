@@ -169,7 +169,14 @@ def susfs_release_matrix(branch: str, manager: str, requested_version: str="late
     releases=get_json(url,15*1024*1024)
     if not isinstance(releases,list):
         fail("The GKI integration matrix did not return a release list.")
-    wanted=manager if manager in {"kernelsu-next","kernelsu","bakasu"} else "kernelsu-next"
+    supported_columns={"kernelsu-next","kernelsu","bakasu"}
+    if manager not in supported_columns:
+        fail(
+            "The maintained SUSFS release matrix has no exact manager column for " + manager + ". "
+            "Jarvis will not substitute KernelSU Next compatibility patches for a different manager. "
+            "Keep the provider integration unchanged or choose a manager with a verified matrix entry."
+        )
+    wanted=manager
     exact=requested_version.lower().removeprefix("v")
     records=[]
     for release in releases:
@@ -292,6 +299,115 @@ def community_search(query: str, limit: int=8) -> list[dict]:
         return results
     except Exception as exc:
         return [{"search_url":url,"status":"unavailable","error":str(exc)}]
+def userspace_release_key(value: str) -> tuple[str, int | None]:
+    """Normalize display names and release tags such as v1.5.2+ Revision 28 / v1.5.2-r28."""
+    text=str(value or "").strip()
+    match=re.search(
+        r"v?(\d+)\.(\d+)\.(\d+)(?:.*?(?:revision|rev|[-+_]r)[\s._+-]*(\d+))?",
+        text,re.I
+    )
+    if not match:
+        return "",None
+    base=".".join(match.group(i) for i in (1,2,3))
+    revision=int(match.group(4)) if match.group(4) is not None else None
+    return base,revision
+
+
+def resolve_userspace_release(repository: str, requested: str) -> tuple[dict,str]:
+    """Resolve a display-version pin against real release names and tags."""
+    api="https://api.github.com/repos/"+repository
+    pinned_key=userspace_release_key(requested)
+    if not pinned_key[0]:
+        fail("The pinned SUSFS userspace version is not recognizable: "+requested)
+    matches=[]
+    # Release display names and Git tags are not guaranteed to use identical
+    # spellings. Search bounded release pages and compare normalized versions.
+    for page in range(1,6):
+        releases=get_json(api+"/releases?per_page=100&page="+str(page),8*1024*1024)
+        if not isinstance(releases,list):
+            fail("The SUSFS userspace release list returned an unexpected response.")
+        for release in releases:
+            if not isinstance(release,dict) or release.get("draft"):
+                continue
+            tag=str(release.get("tag_name",""))
+            name=str(release.get("name","") or tag)
+            keys=[userspace_release_key(tag),userspace_release_key(name)]
+            valid=[key for key in keys if key[0]==pinned_key[0]]
+            if not valid:
+                continue
+            revision_values=[key[1] for key in valid if key[1] is not None]
+            actual_revision=max(revision_values) if revision_values else 0
+            if pinned_key[1] is not None and actual_revision!=pinned_key[1]:
+                continue
+            matches.append((actual_revision,str(release.get("published_at","") or release.get("created_at","")),release))
+        if len(releases)<100:
+            break
+    if not matches:
+        fail("The SUSFS userspace repository has no published release matching "+requested+
+             ". Jarvis will not substitute a different companion version.")
+    # A base-version pin without a revision selects the newest published
+    # revision of that base; an explicit revision must match exactly.
+    matches.sort(key=lambda item:(item[0],item[1]),reverse=True)
+    return matches[0][2], "user-pinned release display version"
+
+
+def discover_susfs_userspace(requested_version: str="latest", output: str="") -> dict:
+    """Resolve the separate SUSFS userspace module release and optionally download it."""
+    repository="sidex15/susfs4ksu-module"
+    api="https://api.github.com/repos/"+repository
+    requested=(requested_version or "latest").strip()
+    if requested.lower() in {"latest","auto","latest-compatible"}:
+        release=get_json(api+"/releases/latest",8*1024*1024)
+        selection="latest published stable release"
+    else:
+        release,selection=resolve_userspace_release(repository,requested)
+    tag=str(release.get("tag_name",""))
+    release_name=str(release.get("name","") or tag)
+    version_match=re.search(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:Revision|R)\s*\d+)?",release_name,re.I)
+    version=version_match.group(0) if version_match else tag
+    assets=[asset for asset in release.get("assets",[])
+            if str(asset.get("name","")).lower().endswith(".zip")
+            and "source code" not in str(asset.get("name","")).lower()
+            and "debug" not in str(asset.get("name","")).lower()]
+    assets.sort(key=lambda asset:("ksu_module_susfs" not in str(asset.get("name","")).lower(),len(str(asset.get("name","")))))
+    if not assets:
+        fail("The SUSFS userspace release "+tag+" did not publish a stable module ZIP asset.")
+    asset=assets[0]
+    url=str(asset.get("browser_download_url",""))
+    if not url.startswith("https://"):
+        fail("The SUSFS userspace release has no verified HTTPS download URL.")
+    result={
+        "feature":"SUSFS userspace module",
+        "repository":repository,
+        "repository_url":"https://github.com/"+repository,
+        "release_tag":tag,
+        "release_name":release_name,
+        "version":version,
+        "selection_method":selection,
+        "published_at":release.get("published_at",""),
+        "asset":asset.get("name",""),
+        "asset_url":re.sub(r"\\?.*$","?[redacted]",url),
+        "published_digest":asset.get("digest",""),
+        "kernel_patch_required":True,
+        "compatibility_note":"This is the separate KernelSU userspace companion. It does not add kernel patches by itself and must be installed only with a compatible SUSFS-patched KernelSU kernel."
+    }
+    if output:
+        data,final=request(url,160*1024*1024,{"Accept":"application/octet-stream"})
+        actual=__import__("hashlib").sha256(data).hexdigest()
+        digest=str(asset.get("digest",""))
+        if digest.startswith("sha256:") and actual.lower()!=digest.split(":",1)[1].lower():
+            fail("The SUSFS userspace module failed the upstream SHA-256 digest check.")
+        target=Path(output)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(data)
+        result.update({
+            "downloaded":True,"path":str(target),"sha256":actual,
+            "published_digest_verified":digest.startswith("sha256:"),
+            "downloaded_bytes":len(data)
+        })
+    return result
+
+
 def discover_susfs(kernel_version: str, android_version: str, manager: str,
                    requested_version: str="latest") -> dict:
     branch=branch_for(android_version,kernel_version)
@@ -343,15 +459,19 @@ def discover_susfs(kernel_version: str, android_version: str, manager: str,
     return result
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--feature",required=True,choices=["susfs"])
-    p.add_argument("--kernel-version",required=True)
+    p.add_argument("--feature",required=True,choices=["susfs","susfs-userspace"])
+    p.add_argument("--kernel-version",default="")
     p.add_argument("--android-version",default="")
     p.add_argument("--manager",default="kernelsu-next")
     p.add_argument("--version",default="latest")
+    p.add_argument("--userspace-version",default="latest")
+    p.add_argument("--userspace-output",default="")
     p.add_argument("--output",required=True)
     a=p.parse_args()
     if a.feature=="susfs":
         result=discover_susfs(a.kernel_version,a.android_version,a.manager,a.version)
+    elif a.feature=="susfs-userspace":
+        result=discover_susfs_userspace(a.userspace_version,a.userspace_output)
     else:
         fail("Unsupported feature.")
     out=Path(a.output);out.parent.mkdir(parents=True,exist_ok=True)

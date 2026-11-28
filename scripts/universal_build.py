@@ -3,19 +3,31 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
+try:
+    from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
+    from recovery_engine import run_recoverable, validate_artifacts
+    from susfs_options import build_feature_plan as build_susfs_feature_plan
+except ModuleNotFoundError:
+    from scripts.kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
+    from scripts.recovery_engine import run_recoverable, validate_artifacts
+    from scripts.susfs_options import build_feature_plan as build_susfs_feature_plan
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
-    print("+", " ".join(map(str, cmd)), flush=True)
-    p = subprocess.run(list(map(str, cmd)), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if log:
-        Path(log).parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("$ " + " ".join(map(str, cmd)) + "\n" + (p.stdout or "") + "\n")
-    print(p.stdout or "", end="", flush=True)
-    if check and p.returncode:
-        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)))
-    return p
+    """Run every build subprocess through Jarvis's mandatory recovery engine."""
+    command = list(map(str, cmd))
+    executable = Path(command[0]).name.lower() if command else "unknown"
+    context = {
+        "make": "kernel-kbuild", "gmake": "kernel-kbuild",
+        "gradle": "android-gradle", "gradlew": "android-gradle",
+        "cmake": "native-cmake", "ninja": "native-ninja",
+        "ndk-build": "zygisk-ndk", "bash": "maintainer-script",
+        "zip": "artifact-package"
+    }.get(executable, "build-" + executable)
+    log_path = Path(log) if log else None
+    report_path = (log_path.parent / ("recovery-" + re.sub(r"[^a-z0-9-]+", "-", context) + ".json")) if log_path else None
+    return run_recoverable(command, cwd=cwd, env=env, log=log, check=check,
+                           context=context, report_path=report_path, retries=2)
 
 def files_under(root: Path, names=None, max_depth=7):
     found=[]
@@ -144,6 +156,13 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
 
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    requested_system = advanced.get("kernel_build_system", "auto")
+    requested_toolchain = advanced.get("kernel_toolchain", getattr(args, "toolchain", "auto"))
+    requested_compiler = advanced.get("kernel_compiler_version", "")
+    requested_llvm_ias = advanced.get("kernel_llvm_ias", "auto")
+    jobs = int(advanced.get("kernel_jobs", args.jobs))
+    make_args = advanced.get("kernel_make_args", [])
     config_dirs = [
         src / "arch/arm64/configs",
         src / "common/arch/arm64/configs",
@@ -151,7 +170,44 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         src / "kernel/arch/arm64/configs",
     ]
     config_dir = next((p for p in config_dirs if p.is_dir()), None)
-    kleaf = config_dir is None and kleaf_signature(src)
+    detected_kleaf = config_dir is None and kleaf_signature(src)
+    if requested_system in {"kleaf","bazel"}:
+        if not kleaf_signature(src):
+            raise RuntimeError("Guided build-system override requested "+requested_system+", but this source does not contain a recognized Kleaf/Bazel kernel workspace.")
+        kleaf = True
+    elif requested_system == "kbuild":
+        if config_dir is None:
+            raise RuntimeError("Guided build-system override requested Kbuild, but no ARM64 Kbuild config directory was found.")
+        kleaf = False
+    elif requested_system == "custom":
+        script = advanced.get("kernel_build_script", "")
+        allow = advanced.get("allow_maintainer_build_script", False)
+        if not script or not allow:
+            raise RuntimeError("Custom kernel build scripts require both kernel_build_script and allow_maintainer_build_script=true. No maintainer script was executed.")
+        script_path = (src / script).resolve()
+        if src.resolve() not in script_path.parents or not script_path.is_file():
+            raise RuntimeError("The selected custom build script is missing or outside the source tree.")
+        if args.mode == "inspect":
+            return {"build_state":"inspection-only","build_system":"custom","script":script}
+        env = os.environ.copy()
+        env["ARCH"] = "arm64"
+        env["SUBARCH"] = "arm64"
+        run(["bash",str(script_path)],cwd=src,env=env,log=log)
+        files = [p for p in src.rglob("*") if p.is_file() and (p.name in {"Image","Image.gz","Image.lz4","boot.img","dtbo.img"} or p.suffix==".zip")]
+        if not files:
+            raise RuntimeError("The custom maintainer build script completed but no recognized kernel artifacts were found.")
+        dest=out/"kernel-output"
+        dest.mkdir(parents=True,exist_ok=True)
+        copied=[]
+        for item in files:
+            if any(part in SKIP for part in item.parts): continue
+            target=item.relative_to(src)
+            (dest/target).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(item,dest/target)
+            copied.append(str(target))
+        return {"build_state":"compiled","build_system":"custom","script":script,"output_files":copied}
+    else:
+        kleaf = detected_kleaf
     if config_dir is None and not kleaf:
         nested = [p for p in src.glob("*/arch/arm64/configs") if p.is_dir()]
         if len(nested) == 1:
@@ -169,18 +225,52 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     susfs_requested = bool(adaptation.get("inspection", {}).get("requested_features", {}).get("susfs")) or bool(
         re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
 
+    susfs_feature_plan = None
+    if susfs_requested:
+        ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
+        preferred_kconfig = str(ksu_report.get("kconfig", "") or "")
+        susfs_feature_plan = build_susfs_feature_plan(
+            src,
+            preferred_kconfig=preferred_kconfig,
+            profile=str(advanced.get("susfs_profile", "auto-hide") or "auto-hide"),
+            feature_overrides=advanced.get("susfs_features", {}) or {},
+            allow_experimental=bool(advanced.get("susfs_allow_experimental", False)),
+        )
+        (out / "susfs-feature-selection.json").write_text(
+            json.dumps(susfs_feature_plan, indent=2), encoding="utf-8"
+        )
+        (out / "susfs-config.fragment").write_text(
+            "".join("CONFIG_" + symbol + "=" + value + "\n"
+                    for symbol, value in susfs_feature_plan["config"].items()),
+            encoding="utf-8",
+        )
+
     if kleaf:
+        if advanced.get("kernel_bazel_target"):
+            args.target = advanced["kernel_bazel_target"]
+        if susfs_requested and args.mode != "inspect":
+            raise RuntimeError(
+                "SUSFS feature selection was discovered and saved, but this Kleaf/Bazel source does not expose a verified config-fragment merge path. "
+                "Compilation was stopped rather than silently building with different SUSFS features. "
+                "Use the repository's documented Kleaf config-fragment input and rerun, or select a verified Kbuild source path."
+            )
         result = kleaf_build(src, out, args, log, metadata)
         if susfs_requested:
-            result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
-            (out / "KLEAF-FEATURE-REVIEW-REQUIRED.txt").write_text(
-                "SUSFS was requested. The source adaptation ran before this build, but this generic Kleaf path cannot assume how this repository merges config fragments. Review the final .config and build log before treating SUSFS as enabled.\n",
-                encoding="utf-8")
+            result["requested_feature_state"] = "planned-not-applied-kleaf-inspection"
+            result["susfs_feature_selection"] = str(out / "susfs-feature-selection.json")
         return result
 
     kbuild_root = config_dir.parents[2]
     if not (kbuild_root / "Makefile").is_file():
         kbuild_root = src if (src / "Makefile").is_file() else config_dir.parents[2]
+    toolchain_selection = resolve_kernel_toolchain(
+        src, kbuild_root, requested_toolchain, requested_compiler, requested_llvm_ias,
+        cross_compile=str(advanced.get("kernel_cross_compile","") or "")
+    )
+    toolchain_report = toolchain_selection["report"]
+    (out / "kernel-toolchain-report.json").write_text(
+        json.dumps(toolchain_report, indent=2), encoding="utf-8"
+    )
     configs = sorted(
         p.relative_to(config_dir).as_posix()
         for p in config_dir.rglob("*")
@@ -190,7 +280,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "ARM64 defconfig candidates\n\n" + ("\n".join(configs) if configs else "(none)") + "\n",
         encoding="utf-8")
 
-    target = args.target.strip().replace("\\", "/")
+    target_input = advanced.get("kernel_defconfig", args.target)
+    target = str(target_input or "").strip().replace("\\", "/")
     target = target.removeprefix("arch/arm64/configs/").strip("/")
     selected = ""
     built_in_defconfig = target == "defconfig"
@@ -222,7 +313,16 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         kbuild_root / "out/.config",
         src / "out/.config",
     ]
+    config_policy = advanced.get("kernel_config_policy","auto")
+    fragment_files = advanced.get("kernel_config_fragments",[])
+    config_overrides = dict(advanced.get("config_overrides",{}))
     original_config = next((p for p in source_configs if p.is_file() and p.stat().st_size > 0), None)
+    if config_policy == "defconfig":
+        original_config = None
+    elif config_policy == "fragment" and not fragment_files:
+        raise RuntimeError("kernel_config_policy=fragment requires at least one kernel_config_fragments entry.")
+    elif config_policy == "merge" and not (fragment_files or config_overrides):
+        raise RuntimeError("kernel_config_policy=merge requires at least one Kconfig override or config fragment.")
     if not original_config and not selected and not built_in_defconfig:
         (out / "DISCOVERY-ONLY.txt").write_text(
             "Source inspection completed. No provider .config and no unique ARM64 defconfig could be selected.\n"
@@ -239,15 +339,34 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     if args.mode == "inspect":
         return {"build_state": "inspection-only", "architecture": "arm64",
+                "build_system":"kbuild",
                 "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
-                "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root)}
+                "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root),
+                "kernel_toolchain": toolchain_report,"advanced_options":advanced,
+                "susfs_feature_selection": susfs_feature_plan}
 
     build_env = os.environ.copy()
-    build_env.update({
-        "ARCH": "arm64", "SUBARCH": "arm64", "LLVM": "1", "LLVM_IAS": "1",
-        "CROSS_COMPILE": "aarch64-linux-gnu-",
-        "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
-    })
+    build_env.update(toolchain_selection["environment"])
+    build_env["JARVIS_TOOLCHAIN_MODE_AUTO"] = "true" if requested_toolchain == "auto" else "false"
+    build_env["JARVIS_LLVM_IAS_PINNED"] = "true" if toolchain_report.get("source_config_values",{}).get("LLVM_IAS") not in (None,"") else "false"
+    if advanced.get("kernel_cross_compile"):
+        build_env["CROSS_COMPILE"] = advanced["kernel_cross_compile"]
+    if advanced.get("kernel_cross_compile_arm32"):
+        build_env["CROSS_COMPILE_ARM32"] = advanced["kernel_cross_compile_arm32"]
+    for assignment in advanced.get("kernel_extra_env",[]):
+        key,value=assignment.split("=",1)
+        if key not in {"PATH","HOME","GITHUB_ENV","RUNNER_TEMP","LD_PRELOAD","PYTHONPATH"}:
+            build_env[key]=value
+    if advanced.get("kernel_ccache"):
+        ccache = shutil.which("ccache")
+        compiler_name = "clang" if toolchain_selection["report"]["selected_mode"]=="llvm" else build_env.get("CC","")
+        if ccache and compiler_name:
+            build_env["CC"] = ccache + " " + (compiler_name if os.path.isabs(compiler_name) else str(Path(toolchain_selection["report"]["compiler_path"])))
+            report = (out/"kernel-toolchain-report.json")
+            toolchain_report.setdefault("warnings",[]).append("ccache enabled for the selected C compiler.")
+            report.write_text(json.dumps(toolchain_report,indent=2),encoding="utf-8")
+        else:
+            toolchain_report.setdefault("warnings",[]).append("ccache was requested but is unavailable or the selected compiler cannot be wrapped; proceeding without it.")
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -273,23 +392,63 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not config_script.is_file():
         raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
 
+    # Guided Kconfig choices are applied through scripts/config, never by text replacement.
+    for symbol, value in config_overrides.items():
+        action = "--enable" if value=="y" else "--module" if value=="m" else "--disable" if value=="n" else "--set-val"
+        command = [str(config_script), "--file", str(config_file), action, symbol.removeprefix("CONFIG_")]
+        if action=="--set-val": command.append(value)
+        run(command,env=build_env,log=log)
+
+    lto = advanced.get("kernel_lto","auto")
+    if lto != "auto":
+        choices = {
+            "none":{"LTO_NONE":"y","LTO_CLANG":"n","LTO_CLANG_THIN":"n","LTO_CLANG_FULL":"n"},
+            "thin":{"LTO_NONE":"n","LTO_CLANG":"y","LTO_CLANG_THIN":"y","LTO_CLANG_FULL":"n"},
+            "full":{"LTO_NONE":"n","LTO_CLANG":"y","LTO_CLANG_THIN":"n","LTO_CLANG_FULL":"y"},
+        }[lto]
+        for symbol,value in choices.items():
+            action = "--enable" if value=="y" else "--disable"
+            run([str(config_script),"--file",str(config_file),action,symbol],env=build_env,log=log)
+
+    for rel in fragment_files:
+        fragment = (src/rel).resolve()
+        if src.resolve() not in fragment.parents or not fragment.is_file():
+            raise RuntimeError("Kernel config fragment is missing or outside the source tree: "+rel)
+        for line in fragment.read_text(encoding="utf-8",errors="replace").splitlines():
+            stripped=line.strip()
+            match=re.fullmatch(r"(?:CONFIG_)?([A-Z0-9_]+)=(y|m|n|-?[0-9]+)",stripped)
+            unset=re.fullmatch(r"# (?:CONFIG_)?([A-Z0-9_]+) is not set",stripped)
+            if match:
+                symbol,value=match.group(1),match.group(2)
+            elif unset:
+                symbol,value=unset.group(1),"n"
+            else:
+                continue
+            action="--enable" if value=="y" else "--module" if value=="m" else "--disable" if value=="n" else "--set-val"
+            command=[str(config_script),"--file",str(config_file),action,symbol]
+            if action=="--set-val": command.append(value)
+            run(command,env=build_env,log=log)
+
     if susfs_requested:
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
         changes = adaptation.get("changes", [])
         integrated = ksu_report.get("has_susfs") or any(
-            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel", "integrated-into-provider-kernel"}
+            item.get("status") in {
+                "already-integrated", "integrated-into-existing-provider-kernelsu",
+                "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel"
+            }
             for item in changes
         )
         if not integrated:
-            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable KernelSU tree. No clean-kernel fallback was substituted.")
-        symbols = set(ksu_report.get("config_symbols", []))
-        for change in changes:
-            symbols.update(change.get("config_symbols", []))
-        command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for symbol in sorted(symbols):
-            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
-                command += ["--enable", symbol]
-        run(command, env=build_env, log=log)
+            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable manager tree. No clean-kernel fallback was substituted.")
+        if not susfs_feature_plan:
+            raise RuntimeError("SUSFS feature selection report is missing. Compilation was blocked.")
+        # Apply exactly the feature plan discovered from the active manager Kconfig.
+        # Unselected feature symbols are explicitly disabled instead of inheriting
+        # arbitrary upstream defaults from a different build config.
+        for symbol, value in susfs_feature_plan["config"].items():
+            action = "--enable" if value == "y" else "--disable"
+            run([str(config_script), "--file", str(config_file), action, symbol], env=build_env, log=log)
 
     for name, value in explicit_configs:
         action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
@@ -304,9 +463,49 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
             if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
                 raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+
+        feature_state = {}
+        for symbol in susfs_feature_plan["selected_features"]:
+            actual = re.search(r"(?m)^CONFIG_" + re.escape(symbol) + r"=([ym])$", final_config)
+            feature_state[symbol] = {"requested": "y", "actual": actual.group(1) if actual else "n",
+                                     "enabled": bool(actual)}
+        for symbol in susfs_feature_plan["disabled_features"]:
+            actual = re.search(r"(?m)^CONFIG_" + re.escape(symbol) + r"=([ym])$", final_config)
+            feature_state[symbol] = {"requested": "n", "actual": actual.group(1) if actual else "n",
+                                     "enabled": bool(actual)}
+
+        missing = [symbol for symbol, state in feature_state.items()
+                   if state["requested"] == "y" and not state["enabled"]]
+        unexpectedly_enabled = [symbol for symbol, state in feature_state.items()
+                                 if state["requested"] == "n" and state["enabled"]]
+        verification = {
+            "tool": "Jarvis SUSFS final .config verification",
+            "status": "passed" if not missing and not unexpectedly_enabled else "failed",
+            "selected_features": sorted(susfs_feature_plan["selected_features"]),
+            "disabled_features": sorted(susfs_feature_plan["disabled_features"]),
+            "feature_state": feature_state,
+            "not_survived_olddefconfig": missing,
+            "unexpectedly_enabled": unexpectedly_enabled,
+            "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
+        }
+        (out / "susfs-feature-verification.json").write_text(
+            json.dumps(verification, indent=2), encoding="utf-8"
+        )
+        if missing or unexpectedly_enabled:
+            raise RuntimeError(
+                "SUSFS feature verification failed after olddefconfig. "
+                "No compilation was started. Missing selected features: "
+                + (", ".join(missing) or "none")
+                + "; unexpectedly enabled features: "
+                + (", ".join(unexpectedly_enabled) or "none")
+                + ". Review susfs-feature-verification.json."
+            )
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
-    run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    try:
+        run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(jobs), *make_args], env=build_env, log=log)
+    except RuntimeError as exc:
+        raise RuntimeError(str(exc) + "\nKernel toolchain diagnosis: " + diagnose_failure(Path(log))) from exc
     copied = []
     image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst", "dtbo.img", "boot.img"]
     for name in image_names:
@@ -331,6 +530,11 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not copied:
         raise RuntimeError("Compilation exited successfully, but no recognized kernel output was found.")
 
+    if build_env.get("JARVIS_RECOVERY_TOOLCHAIN") == "gcc-fallback":
+        toolchain_report.setdefault("recoveries",[]).append("Automatically fell back from LLVM to the available ARM64 cross-GCC after an unsupported compiler flag diagnostic.")
+        toolchain_report["selected_mode_after_recovery"] = "gcc"
+    if build_env.get("LLVM_IAS") == "0" and requested_llvm_ias == "auto":
+        toolchain_report.setdefault("recoveries",[]).append("Automatically switched to GNU assembler after LLVM integrated assembler diagnostics.")
     result = {
         "build_state": "compiled", "architecture": "arm64",
         "kernel_version": adaptation.get("inspection", {}).get("kernel_version_detected", ""),
@@ -344,6 +548,14 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
+        "kernel_toolchain": toolchain_report,
+        "kernel_build_system":"kbuild",
+        "kernel_jobs":jobs,
+        "kernel_lto":lto,
+        "kernel_ccache":bool(advanced.get("kernel_ccache")),
+        "kernel_config_policy":config_policy,
+        "kernel_config_fragments":fragment_files,
+        "config_overrides":config_overrides,
     }
     metadata.update(result)
 
@@ -373,11 +585,58 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "A provider AnyKernel3 template was found and preserved, but there was no filename-matched image to replace. No flashable ZIP was asserted.\n",
                 encoding="utf-8")
     return metadata
+def has_test_files(root: Path) -> bool:
+    return root.is_dir() and any(p.is_file() for p in root.rglob("*"))
+
+
+def connected_android_device() -> str:
+    adb=shutil.which("adb")
+    if not adb:
+        return ""
+    try:
+        result=subprocess.run([adb,"devices"],capture_output=True,text=True,timeout=15,check=False)
+        if result.returncode:
+            return ""
+        for line in result.stdout.splitlines()[1:]:
+            fields=line.strip().split()
+            if len(fields)>=2 and fields[1]=="device" and not fields[0].startswith("emulator-"):
+                return fields[0]
+        return ""
+    except (OSError,subprocess.SubprocessError):
+        return ""
+
+
+def android_test_plan(src: Path, test_profile: str="auto", explicit_test_request: bool=False,
+                      connected_device: str="") -> dict:
+    unit_roots=[src/"src/test",src/"app/src/test",src/"library/src/test"]
+    instrumentation_roots=[src/"src/androidTest",src/"app/src/androidTest",src/"library/src/androidTest"]
+    has_unit=any(has_test_files(root) for root in unit_roots)
+    has_instrumentation=any(has_test_files(root) for root in instrumentation_roots)
+    profile=str(test_profile or "auto").lower()
+    profile_requests=profile in {"smoke","unit","integration","full"}
+    run_unit=bool(explicit_test_request or has_unit or profile_requests)
+    run_instrumentation=bool(has_instrumentation and connected_device)
+    if not run_unit and not has_instrumentation:
+        status="not-configured"
+    elif has_instrumentation and not run_instrumentation:
+        status="pending-incomplete"
+    else:
+        status="pending"
+    return {
+        "has_unit_test_sources":has_unit,
+        "has_instrumentation_test_sources":has_instrumentation,
+        "run_unit_tests":run_unit,
+        "run_instrumentation_tests":run_instrumentation,
+        "connected_device":connected_device or "",
+        "instrumentation_skip_reason":"no-connected-android-device" if has_instrumentation and not connected_device else "",
+        "automated_tests_initial_status":status,
+    }
+
+
 def android_build(src: Path, out: Path, args, log: Path, metadata):
     wrapper=src/"gradlew"
     gradle="gradle"
     if wrapper.is_file():
-        wrapper.chmod(wrapper.stat().st_mode | 0o111)
         gradle="./gradlew"
     elif shutil.which("gradle"):
         gradle="gradle"
@@ -390,8 +649,27 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
             if f.exists(): info.append(p+": "+f.read_text(encoding="utf-8",errors="ignore")[:1200])
         (out/"android-project-inspection.txt").write_text("\n\n".join(info),encoding="utf-8")
         return {"build_state":"inspection-only","gradle_entry":gradle}
-    if str(args.run_tests).lower() in {"true", "1", "yes"}:
-        run([gradle,"testDebugUnitTest","--no-daemon","--stacktrace"],cwd=src,log=log)
+    if wrapper.is_file():
+        wrapper.chmod(wrapper.stat().st_mode | 0o111)
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    explicit_test_request = bool(advanced.get("run_tests",str(args.run_tests).lower() in {"true","1","yes"}))
+    test_profile = advanced.get("test_profile","auto")
+    device=connected_android_device()
+    plan=android_test_plan(src,test_profile,explicit_test_request,device)
+    unit_test_result="not-requested"
+    instrumentation_test_result="not-present" if not plan["has_instrumentation_test_sources"] else "not-run-no-connected-device"
+    if plan["run_unit_tests"]:
+        run([gradle,"test","--no-daemon","--stacktrace"],cwd=src,log=log)
+        unit_test_result="passed"
+    if plan["run_instrumentation_tests"]:
+        run([gradle,"connectedAndroidTest","--no-daemon","--stacktrace"],cwd=src,log=log)
+        instrumentation_test_result="passed"
+    if plan["has_instrumentation_test_sources"] and instrumentation_test_result!="passed":
+        automated_tests="partially-passed" if unit_test_result=="passed" else "not-run"
+    elif unit_test_result=="passed" or instrumentation_test_result=="passed":
+        automated_tests="passed"
+    else:
+        automated_tests="not-configured"
     run([gradle,"assembleDebug","--no-daemon","--stacktrace"],cwd=src,log=log)
     apks=list(src.rglob("*.apk"))
     apks=[p for p in apks if "build" in p.parts]
@@ -401,9 +679,24 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
     dest.mkdir(parents=True,exist_ok=True)
     for apk in apks:
         shutil.copy2(apk,dest/apk.name)
-    metadata.update({"build_state":"compiled","apk_count":len(apks),"apk_files":[p.name for p in apks]})
+    metadata.update({
+        "build_state":"compiled",
+        "apk_count":len(apks),
+        "apk_files":[p.name for p in apks],
+        "automated_tests":automated_tests,
+        "unit_tests":unit_test_result,
+        "instrumentation_tests":instrumentation_test_result,
+        "test_profile_requested":test_profile,
+        "project_unit_test_sources_detected":plan["has_unit_test_sources"],
+        "project_instrumentation_test_sources_detected":plan["has_instrumentation_test_sources"],
+        "instrumentation_skip_reason":plan["instrumentation_skip_reason"],
+        "connected_android_device":device or None
+    })
+    if plan["has_instrumentation_test_sources"] and instrumentation_test_result!="passed":
+        metadata.setdefault("build_warnings",[]).append(
+            "Android instrumentation tests were discovered but not executed because no connected Android device/emulator was available. automated_tests is not reported as fully passed."
+        )
     return metadata
-
 def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
     ndk=os.environ.get("ANDROID_NDK_HOME","")
     if not ndk or not Path(ndk).exists():
@@ -412,7 +705,9 @@ def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
         raise RuntimeError("Zygisk project needs module.prop at its module root.")
     libs=out/"module/zygisk"
     libs.mkdir(parents=True,exist_ok=True)
-    abis=[x.strip() for x in args.abis.split(",") if x.strip()]
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    selected_abis = advanced.get("zygisk_abis", args.abis.split(","))
+    abis=[x.strip() for x in selected_abis if x.strip()]
     allowed={"arm64-v8a","armeabi-v7a","x86","x86_64"}
     if not abis or set(abis)-allowed:
         raise RuntimeError("Unsupported ABI list. Use arm64-v8a, armeabi-v7a, x86 or x86_64.")
@@ -518,6 +813,50 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"packaged","module_files":sum(1 for p in module_root.rglob("*") if p.is_file()),"installable_zip":"module-install.zip"})
     return metadata
 
+def repair_generated_archives(task: str, out: Path, checks: dict) -> dict:
+    """Rebuild only Jarvis-generated package ZIPs after an integrity check failure."""
+    repaired=[]
+    rebuildable={
+        "module-install.zip": (out/"module" if task=="zygisk" else out/"module-files"),
+        "AnyKernel3-provider-preserved.zip": out/"AnyKernel3",
+    }
+    for finding in checks.get("findings",[]):
+        if finding.get("issue") not in {"invalid-zip","zip-crc-failure"}:
+            continue
+        name=Path(finding.get("file","")).name
+        source=rebuildable.get(name)
+        if not source or not source.is_dir():
+            continue
+        target=out/finding["file"]
+        temporary=target.with_suffix(target.suffix+".recovery")
+        try:
+            with zipfile.ZipFile(temporary,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
+                for item in source.rglob("*"):
+                    if item.is_file() and not any(part in SKIP for part in item.parts):
+                        archive.write(item,item.relative_to(source).as_posix())
+            with zipfile.ZipFile(temporary) as archive:
+                bad=archive.testzip()
+                if bad:
+                    raise RuntimeError("Rebuilt ZIP still has a CRC failure at "+bad)
+            os.replace(temporary,target)
+            repaired.append({"archive":str(target.relative_to(out)),"status":"rebuilt-from-generated-files"})
+        except Exception as exc:
+            temporary.unlink(missing_ok=True)
+            repaired.append({"archive":str(target.relative_to(out)),"status":"repair-failed","reason":str(exc)[:500]})
+    return {"attempted":bool(repaired),"repairs":repaired}
+
+
+def record_unapplied_guided_options(metadata: dict, advanced_options: dict) -> dict:
+    unapplied=advanced_options.get("_unapplied_options",{}) if isinstance(advanced_options,dict) else {}
+    if unapplied:
+        metadata["guided_options_not_applied"]=unapplied
+        metadata.setdefault("build_warnings",[]).append(
+            "One or more guided settings were retained but not applied. See guided_options_not_applied for each value and reason; no unsupported override was silently assumed."
+        )
+        print("GUIDED OPTIONS NOT APPLIED:",json.dumps(unapplied,sort_keys=True))
+    return metadata
+
+
 def static_security_review(src: Path, out: Path):
     findings=[]
     patterns=[
@@ -562,6 +901,8 @@ def main():
     ap.add_argument("--target",default="")
     ap.add_argument("--abis",default="arm64-v8a")
     ap.add_argument("--jobs",default="2")
+    ap.add_argument("--toolchain", choices=["auto", "llvm", "gcc"], default="auto")
+    ap.add_argument("--advanced-options",default="")
     ap.add_argument("--run-tests",default="false")
     ap.add_argument("--output",required=True)
     ap.add_argument("--brief",default="")
@@ -570,6 +911,21 @@ def main():
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
+    advanced_path = Path(args.advanced_options) if args.advanced_options else (
+        Path(os.environ["JARVIS_ADVANCED_OPTIONS_FILE"]) if os.environ.get("JARVIS_ADVANCED_OPTIONS_FILE") else None
+    )
+    args.advanced_options_data = {}
+    if advanced_path and advanced_path.is_file():
+        try:
+            args.advanced_options_data = json.loads(advanced_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError("Advanced options file could not be parsed: "+str(exc))
+    source_subdirectory = args.advanced_options_data.get("source_subdirectory","")
+    if source_subdirectory:
+        nested = (src/source_subdirectory).resolve()
+        if src not in nested.parents or not nested.is_dir():
+            raise RuntimeError("Requested source_subdirectory is outside the source tree or missing.")
+        src = nested
     if not src.is_dir(): raise SystemExit("Source directory does not exist.")
     if args.jobs not in {"1","2","3","4"}: raise SystemExit("Build jobs must be between 1 and 4.")
     out.mkdir(parents=True,exist_ok=True)
@@ -591,31 +947,46 @@ def main():
             "message":"The provider ROM was preserved as the baseline reference. It contains compiled boot/kernel images, not the complete Linux kernel source required to apply source patches and rebuild. No fresh generic kernel was substituted.",
             "source_revision":source_meta.get("source_revision_or_digest","unknown")
         }
+        record_unapplied_guided_options(metadata,args.advanced_options_data)
         manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
         if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
+        metadata["recovery_reports"] = [p.name for p in sorted(out.glob("recovery-*.json"))]
+        metadata["recovery_mode"] = "mandatory"
         (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
         archive=out.parent/"jarvis-build-output.zip"
         with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for p in out.rglob("*"):
                 if p.is_file() and p != archive: z.write(p,p.relative_to(out.parent))
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
-        (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\n",encoding="utf-8")
+        (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\\n",encoding="utf-8")
         print("ROM baseline inspected and preserved. Kernel compilation is blocked until matching source is supplied.")
         print(json.dumps(metadata,indent=2))
         return
     task, project=detect_task(src,args.task)
     print("Detected build type:",task)
     print("Project root:",project)
-    metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown")}
+    metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown"),"advanced_options":args.advanced_options_data}
+    record_unapplied_guided_options(metadata,args.advanced_options_data)
     log=out/"build.log"
     if task=="kernel": metadata=kernel_build(project,out,args,log,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
+    metadata["recovery_reports"] = [p.name for p in sorted(out.glob("recovery-*.json"))]
+    metadata["recovery_mode"] = "mandatory"
+    recovery_checks = validate_artifacts(task,out)
+    archive_recovery = repair_generated_archives(task,out,recovery_checks)
+    if archive_recovery["attempted"]:
+        recovery_checks = validate_artifacts(task,out)
+    recovery_checks["automatic_archive_recovery"] = archive_recovery
+    (out/"artifact-self-check.json").write_text(json.dumps(recovery_checks,indent=2),encoding="utf-8")
+    if recovery_checks["status"] != "passed":
+        raise RuntimeError("Mandatory artifact self-check failed after safe archive recovery: " + json.dumps(recovery_checks["findings"][:20]))
+    metadata["artifact_self_check"] = recovery_checks
     findings=static_security_review(project,out)
     metadata["static_review_findings"]=findings
-    metadata["review_note"]="Heuristic source scan only; not a full security audit or device test."
+    metadata["review_note"]="Mandatory heuristic source scan; this is not a full penetration test or device test."
     (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     # Package module or kernel outputs without nesting the archive inside itself.
     archive=out.parent/"jarvis-build-output.zip"

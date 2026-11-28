@@ -11,11 +11,11 @@ on:
         options: [auto, android-app, kernel, zygisk, kpm, module-zip, aosp]
         default: auto
       source_mode:
-        description: "Use a link you already have, or start a new project with no source."
+        description: "Auto discovers the best accessible source or chooses the correct from-zero foundation."
         required: true
         type: choice
-        options: [source, generated, from-zero]
-        default: source
+        options: [auto, source, generated, from-zero]
+        default: auto
       source_url:
         description: "Optional public Git URL or direct download/share link. Required only for Source mode."
         required: false
@@ -63,6 +63,29 @@ on:
         required: true
         type: string
         default: "6.12"
+      kernel_toolchain:
+        description: "Kernel compiler selection. Auto prefers the source tree's declared/bundled toolchain."
+        required: true
+        type: choice
+        options: [auto, llvm, gcc]
+        default: auto
+      builder_mode:
+        description: "Autopilot infers settings; Guided respects the advanced options JSON; Hybrid combines both."
+        required: false
+        type: choice
+        options: [autopilot, guided, hybrid]
+        default: autopilot
+      kernel_build_system:
+        description: "Optional build-system override. Auto detects Kbuild/Kleaf; advanced settings expose more controls."
+        required: false
+        type: choice
+        options: [auto, kbuild, kleaf, bazel, custom]
+        default: auto
+      kernel_compiler_version:
+        description: "Optional exact Clang/GCC version requirement. Blank means use the source-pinned compiler."
+        required: false
+        type: string
+        default: ""
       root_manager:
         description: "Root implementation to preserve or synchronize for a kernel build."
         required: false
@@ -86,7 +109,7 @@ on:
         options: [latest, latest-dev, ci-latest]
         default: latest
       root_manager_variant:
-        description: "Only used when the selected manager has multiple installable variants."
+        description: "KernelSU Next CI variant. CI-latest requires an explicit Normal or Spoofed selection when both exist."
         required: false
         type: choice
         options: [auto, normal, spoofed]
@@ -106,6 +129,16 @@ on:
         required: false
         type: string
         default: ""
+      susfs_userspace_version:
+        description: "Optional SUSFS userspace module release, resolved independently from the kernel patch version."
+        required: false
+        type: string
+        default: latest
+      advanced_options_json:
+        description: "Optional guided overrides for source, kernel, manager, SUSFS, Android, tests, security and artifacts. See docs/ADVANCED-BUILDER-OPTIONS.md."
+        required: false
+        type: string
+        default: "{}"
 
 permissions:
   contents: read
@@ -130,15 +163,58 @@ jobs:
       - name: Install source intake utilities
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
+          python3 scripts/recovery_engine.py --context source-runner-apt-update --log "$RUNNER_TEMP/source-setup.log" --report "$RUNNER_TEMP/recovery-source-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context source-runner-apt-install --log "$RUNNER_TEMP/source-setup.log" --report "$RUNNER_TEMP/recovery-source-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
+
+      - name: Resolve Autopilot and Guided options
+        env:
+          ADVANCED_OPTIONS_JSON: ${{ inputs.advanced_options_json }}
+          BUILDER_MODE_INPUT: ${{ inputs.builder_mode }}
+          KERNEL_BUILD_SYSTEM_INPUT: ${{ inputs.kernel_build_system }}
+          KERNEL_TOOLCHAIN_INPUT: ${{ inputs.kernel_toolchain }}
+          KERNEL_COMPILER_VERSION_INPUT: ${{ inputs.kernel_compiler_version }}
+          ROOT_MANAGER_INPUT: ${{ inputs.root_manager }}
+          ROOT_MANAGER_URL_INPUT: ${{ inputs.root_manager_url }}
+          ROOT_MANAGER_REF_INPUT: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_MODE_INPUT: ${{ inputs.root_manager_mode }}
+          ROOT_MANAGER_VARIANT_INPUT: ${{ inputs.root_manager_variant }}
+          SUSFS_REQUESTED_INPUT: ${{ inputs.susfs_requested }}
+          SUSFS_VERSION_INPUT: ${{ inputs.susfs_version }}
+          SUSFS_ANDROID_VERSION_INPUT: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION_INPUT: ${{ inputs.susfs_userspace_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prep-reports"
+          SET_ARGS=()
+          [[ "$BUILDER_MODE_INPUT" == "autopilot" ]] || SET_ARGS+=(--set "builder_mode=$BUILDER_MODE_INPUT")
+          [[ "$KERNEL_BUILD_SYSTEM_INPUT" == "auto" ]] || SET_ARGS+=(--set "kernel_build_system=$KERNEL_BUILD_SYSTEM_INPUT")
+          [[ "$KERNEL_TOOLCHAIN_INPUT" == "auto" ]] || SET_ARGS+=(--set "kernel_toolchain=$KERNEL_TOOLCHAIN_INPUT")
+          [[ -z "$KERNEL_COMPILER_VERSION_INPUT" ]] || SET_ARGS+=(--set "kernel_compiler_version=$KERNEL_COMPILER_VERSION_INPUT")
+          [[ "$ROOT_MANAGER_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager=$ROOT_MANAGER_INPUT")
+          [[ -z "$ROOT_MANAGER_URL_INPUT" ]] || SET_ARGS+=(--set "root_manager_source_url=$ROOT_MANAGER_URL_INPUT")
+          [[ -z "$ROOT_MANAGER_REF_INPUT" ]] || SET_ARGS+=(--set "root_manager_ref=$ROOT_MANAGER_REF_INPUT")
+          [[ "$ROOT_MANAGER_MODE_INPUT" == "latest" ]] || SET_ARGS+=(--set "root_manager_mode=$ROOT_MANAGER_MODE_INPUT")
+          [[ "$ROOT_MANAGER_VARIANT_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager_variant=$ROOT_MANAGER_VARIANT_INPUT")
+          [[ "$SUSFS_REQUESTED_INPUT" != "true" ]] || SET_ARGS+=(--set "susfs_enabled=true")
+          [[ "$SUSFS_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_kernel_version=$SUSFS_VERSION_INPUT")
+          [[ -z "$SUSFS_ANDROID_VERSION_INPUT" ]] || SET_ARGS+=(--set "susfs_android_version=$SUSFS_ANDROID_VERSION_INPUT")
+          [[ "$SUSFS_USERSPACE_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_userspace_version=$SUSFS_USERSPACE_VERSION_INPUT")
+          python3 scripts/advanced_options.py \
+            --json "$ADVANCED_OPTIONS_JSON" \
+            "${SET_ARGS[@]}" \
+            --output "$RUNNER_TEMP/prep-reports/advanced-options.json" \
+            --github-env "$GITHUB_ENV"
 
       - name: Fetch an existing source or create a clean starter
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
           TASK: ${{ inputs.task }}
+          MODE: ${{ inputs.mode }}
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
+          GUIDED_SOURCE_REF: ${{ env.JARVIS_SOURCE_REF }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
@@ -150,35 +226,58 @@ jobs:
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
           SUSFS_VERSION: ${{ inputs.susfs_version }}
           SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION: ${{ inputs.susfs_userspace_version }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          SOURCE_URL="${GUIDED_SOURCE_URL:-$SOURCE_URL}"
+          SOURCE_REF="${GUIDED_SOURCE_REF:-$SOURCE_REF}"
           DEST="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/source-metadata.json"
-          if [[ "$SOURCE_MODE" == "source" ]]; then
+          MAX_GB="${SOURCE_MAX_GB:-6}"
+          MAX_BYTES="$((MAX_GB * 1024 * 1024 * 1024))"
+          EFFECTIVE_SOURCE_MODE="$SOURCE_MODE"
+          SOURCE_STRATEGY="${JARVIS_SOURCE_STRATEGY:-auto}"
+          case "$SOURCE_STRATEGY" in
+            from-zero) EFFECTIVE_SOURCE_MODE=from-zero ;;
+            preserve)
+              if [[ -z "$SOURCE_URL" ]]; then echo "Guided source_strategy=preserve requires an existing source URL/upload. No blank project was substituted." >&2; exit 2; fi
+              EFFECTIVE_SOURCE_MODE=source ;;
+            search|upload-first|link-first)
+              if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source; else EFFECTIVE_SOURCE_MODE=from-zero; fi ;;
+          esac
+          if [[ "$EFFECTIVE_SOURCE_MODE" == "auto" ]]; then
+            if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source
+            elif [[ -n "$GENERATED_FILES_JSON" ]]; then EFFECTIVE_SOURCE_MODE=generated
+            else EFFECTIVE_SOURCE_MODE=from-zero
+            fi
+          fi
+          echo "Resolved source strategy: $EFFECTIVE_SOURCE_MODE"
+          echo "JARVIS_SOURCE_MODE=$EFFECTIVE_SOURCE_MODE" >> "$GITHUB_ENV"
+          if [[ "$EFFECTIVE_SOURCE_MODE" == "source" ]]; then
             if [[ -z "$SOURCE_URL" ]]; then
               echo "Paste a repository or download link, or choose From zero." >&2
               exit 2
             fi
-            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
-          elif [[ "$SOURCE_MODE" == "generated" ]]; then
+            python3 scripts/recovery_engine.py --context source-intake --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-source-intake.json" --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK" --max-bytes "$MAX_BYTES"
+          elif [[ "$EFFECTIVE_SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
               exit 2
             fi
             case "$TASK" in
               android-app|module-zip)
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context zygisk-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zygisk-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context kpm-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kpm-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kernel)
                 echo "A device-specific kernel cannot be generated from zero source. Supply the device kernel source, or choose From zero for a generic upstream ARM64 Linux build." >&2
@@ -189,14 +288,14 @@ jobs:
                 exit 2
                 ;;
             esac
-          elif [[ "$SOURCE_MODE" == "from-zero" ]]; then
+          elif [[ "$EFFECTIVE_SOURCE_MODE" == "from-zero" ]]; then
             if [[ "$TASK" == "auto" ]]; then
               echo "Choose the project type when starting from zero: Android app, Kernel, Zygisk, KPM or Module ZIP." >&2
               exit 2
             fi
             case "$TASK" in
               android-app|module-zip)
-                python3 scripts/scaffold_from_zero.py --task "$TASK" --brief "$PROJECT_BRIEF" --output "$DEST"
+                python3 scripts/recovery_engine.py --context zero-source-scaffold --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-scaffold.json" --retries 1 -- python3 scripts/scaffold_from_zero.py --task "$TASK" --brief "$PROJECT_BRIEF" --output "$DEST"
                 ;;
               kernel)
                 if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
@@ -205,15 +304,15 @@ jobs:
                 fi
                 MAJOR="${KERNEL_VERSION%%.*}"
                 URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
-                python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
+                python3 scripts/recovery_engine.py --context generic-kernel-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
+                python3 scripts/recovery_engine.py --context zero-zygisk-base --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zero-zygisk.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
+                python3 scripts/recovery_engine.py --context zero-kpm-base --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zero-kpm.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               *)
@@ -226,6 +325,42 @@ jobs:
             exit 2
           fi
 
+          ROOT_MANAGER="${JARVIS_ROOT_MANAGER:-$ROOT_MANAGER}"
+          ROOT_MANAGER_URL="${JARVIS_ROOT_MANAGER_URL:-$ROOT_MANAGER_URL}"
+          ROOT_MANAGER_REF="${JARVIS_ROOT_MANAGER_REF:-$ROOT_MANAGER_REF}"
+          ROOT_MANAGER_MODE="${JARVIS_ROOT_MANAGER_MODE:-$ROOT_MANAGER_MODE}"
+          ROOT_MANAGER_VARIANT="${JARVIS_ROOT_MANAGER_VARIANT:-$ROOT_MANAGER_VARIANT}"
+          ROOT_MANAGER_CI_CHANNEL="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_ci_channel",""))
+          PY
+          )"
+          PACKAGE_MANAGER_APK="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_manager_apk",True)).lower())
+          PY
+          )"
+          PACKAGE_SUSFS_USERSPACE="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_susfs_userspace_module",True)).lower())
+          PY
+          )"
+          SWITCH_POLICY="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_switch_policy","preserve"))
+          PY
+          )"
+          ALLOW_MANAGER_SWITCH="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("allow_manager_switch",False)).lower())
+          PY
+          )"
+          SUSFS_ENABLED="${JARVIS_SUSFS_ENABLED:-$SUSFS_REQUESTED}"
+          if grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then SUSFS_ENABLED=true; fi
+          SUSFS_VERSION="${JARVIS_SUSFS_VERSION:-$SUSFS_VERSION}"
+          SUSFS_ANDROID_VERSION="${JARVIS_SUSFS_ANDROID_VERSION:-$SUSFS_ANDROID_VERSION}"
+          SUSFS_USERSPACE_VERSION="${JARVIS_SUSFS_USERSPACE_VERSION:-$SUSFS_USERSPACE_VERSION}"
+          [[ "$PACKAGE_SUSFS_USERSPACE" != "false" ]] || SUSFS_USERSPACE_VERSION="none"
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
             SOURCE_KIND="$(python3 - "$META" <<'PY'
@@ -234,30 +369,65 @@ jobs:
           except Exception: print("")
           PY
           )"
-            if [[ "$SOURCE_KIND" != "rom-package" ]]; then
+            if [[ "$MODE" == "inspect" ]]; then
+              echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
+              if [[ "$SOURCE_KIND" == "rom-package" ]]; then
+                python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" <<'PY'
+          import json,pathlib,sys
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({
+            "tool":"Jarvis Root Manager Synchronizer","result":"needs-matching-kernel-source",
+            "manager":{"id":"unknown","status":"not-inspected-no-kernel-source"},
+            "integration":{"mutations_performed":False},
+            "notes":["ROM/boot package does not contain kernel source; manager integration cannot be inspected from a compiled image."]
+          },indent=2),encoding="utf-8")
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({
+            "status":"inspection-only","build_state":"needs-matching-kernel-source",
+            "inspection":{"requested_features":{"susfs":False}},
+            "changes":[],"mutations_performed":False
+          },indent=2),encoding="utf-8")
+          PY
+              else
+                INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
+                  --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
+                  --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL" --switch-policy "$SWITCH_POLICY"
+                  --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
+                [[ "$ROOT_MANAGER_VARIANT" == "auto" ]] || INSPECT_MANAGER_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT")
+                if [[ "$SUSFS_ENABLED" == "true" ]]; then INSPECT_MANAGER_ARGS+=(--susfs-enabled); fi
+                python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py "${INSPECT_MANAGER_ARGS[@]}"
+                python3 - "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" "$SUSFS_ENABLED" <<'PY'
+          import json,pathlib,sys
+          requested=str(sys.argv[2]).lower()=="true"
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({
+            "status":"inspection-only",
+            "inspection":{"requested_features":{"susfs":requested}},
+            "changes":[{"status":"planned-not-applied","feature":"SUSFS","reason":"Inspect mode never patches or downloads manager/SUSFS components."}] if requested else [],
+            "mutations_performed":False
+          },indent=2),encoding="utf-8")
+          PY
+              fi
+            elif [[ "$SOURCE_KIND" != "rom-package" ]]; then
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
-                         --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
+                         --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts" --switch-policy "$SWITCH_POLICY"
                          --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
               if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
-              if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
-              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
-                ROOT_ARGS+=(--susfs-enabled)
-              fi
-              python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
-              mkdir -p "$RUNNER_TEMP/prep-reports"
+              [[ -z "$ROOT_MANAGER_CI_CHANNEL" ]] || ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL")
+              [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ROOT_ARGS+=(--skip-manager-apk)
+              if [[ "$SWITCH_POLICY" == "replace" || "$SWITCH_POLICY" == "additive" || "$ALLOW_MANAGER_SWITCH" == "true" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
+              if [[ "$SUSFS_ENABLED" == "true" ]]; then ROOT_ARGS+=(--susfs-enabled); fi
+              python3 scripts/recovery_engine.py --context root-manager-sync --log "$RUNNER_TEMP/prep-reports/root-manager-sync.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager.json" --retries 2 -- python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
               printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
-              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+              if [[ "$SUSFS_ENABLED" == "true" ]]; then
                 ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("manager",{}).get("id","kernelsu-next"))
           except Exception: print("kernelsu-next")
           PY
           )"
-                python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
+                python3 scripts/recovery_engine.py --context kernel-feature-adaptation --log "$RUNNER_TEMP/prep-reports/kernel-adaptation.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-adaptation.json" --retries 1 -- python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
                   --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
-                  --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --susfs-version "$SUSFS_VERSION" --userspace-version "$SUSFS_USERSPACE_VERSION" --manager "$ACTUAL_MANAGER" \
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               fi
             else
@@ -294,6 +464,32 @@ jobs:
           test -d "$RUNNER_TEMP/source"
           tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
           test -s "$RUNNER_TEMP/source-tree.tar"
+          test -s "$RUNNER_TEMP/prep-reports/advanced-options.json"
+      - name: Mandatory source and preparation self-check
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/source" "$RUNNER_TEMP/prep-reports" <<'PY'
+          import json,sys,pathlib,hashlib
+          source=pathlib.Path(sys.argv[1]); reports=pathlib.Path(sys.argv[2])
+          result={"source_exists":source.is_dir(),"file_count":0,"broken_symlinks":[],"recovery_reports":[],"status":"passed"}
+          if source.is_dir():
+              items=list(source.rglob("*"))
+              result["file_count"]=sum(p.is_file() for p in items)
+              result["broken_symlinks"]=[str(p.relative_to(source)) for p in items if p.is_symlink() and not p.exists()]
+          for p in sorted(reports.glob("recovery-*.json")):
+              try:
+                  d=json.loads(p.read_text())
+                  result["recovery_reports"].append({"file":p.name,"status":d.get("status"),"attempts":d.get("attempts"),"events":len(d.get("events",[]))})
+              except Exception as exc:
+                  result["recovery_reports"].append({"file":p.name,"status":"unreadable","error":str(exc)[:200]})
+          if not result["source_exists"] or not result["file_count"] or result["broken_symlinks"]:
+              result["status"]="failed"
+          (reports/"source-self-check.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          if result["status"]!="passed": raise SystemExit("Mandatory source self-check failed.")
+          PY
+
       - name: Upload source inspection
         uses: actions/upload-artifact@v4
         with:
@@ -340,8 +536,8 @@ jobs:
       - name: Install common engineering tools
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+          python3 scripts/recovery_engine.py --context universal-compile-apt-update --log "$RUNNER_TEMP/compile-setup.log" --report "$RUNNER_TEMP/recovery-compile-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context universal-compile-apt-install --log "$RUNNER_TEMP/compile-setup.log" --report "$RUNNER_TEMP/recovery-compile-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
       - name: Install Java for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
@@ -365,7 +561,7 @@ jobs:
         if: needs.prepare.outputs.detected_task == 'zygisk'
         run: |
           set -euo pipefail
-          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          python3 scripts/recovery_engine.py --context ndk-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-ndk-download.json" --retries 2 -- curl -fL https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
           echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
           mkdir -p "$RUNNER_TEMP/ndk"
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/ndk"
@@ -377,10 +573,10 @@ jobs:
           VERSION=15.2.1-1.1
           ARCHIVE="xpack-aarch64-none-elf-gcc-${VERSION}-linux-x64.tar.gz"
           BASE="https://sourceforge.net/projects/aarch64-none-elf-gcc-xpack/files/v${VERSION}"
-          curl -fL --retry 3 "$BASE/$ARCHIVE.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
+          python3 scripts/recovery_engine.py --context kpm-toolchain-checksum-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-kpm-toolchain-sha.json" --retries 2 -- curl -fL "$BASE/$ARCHIVE.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
           echo "b3f2da34981f293ae3d683f3b616f05c77d5453fd4b4c195f4c9e8e640971dec  $RUNNER_TEMP/toolchain.sha" | sha256sum -c -
           EXPECTED="$(grep -Eo '[a-fA-F0-9]{64}' "$RUNNER_TEMP/toolchain.sha" | head -1)"
-          curl -fL --retry 3 "$BASE/$ARCHIVE/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
+          python3 scripts/recovery_engine.py --context kpm-toolchain-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-kpm-toolchain.json" --retries 2 -- curl -fL "$BASE/$ARCHIVE/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
           echo "$EXPECTED  $RUNNER_TEMP/toolchain.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/toolchain"
           tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C "$RUNNER_TEMP/toolchain"
@@ -390,7 +586,7 @@ jobs:
 
       - name: Select safe defaults for generated projects
         env:
-          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MODE: ${{ env.JARVIS_SOURCE_MODE }}
           TASK: ${{ needs.prepare.outputs.detected_task }}
           TARGET_INPUT: ${{ inputs.target }}
         run: |
@@ -410,21 +606,29 @@ jobs:
           RUNNER_TEMP: ${{ runner.temp }}
           SOURCE_REVISION: generated-or-pinned
           PROJECT_BRIEF: ${{ inputs.project_brief }}
+          KERNEL_TOOLCHAIN: ${{ inputs.kernel_toolchain }}
         run: |
           set -euo pipefail
-          python3 scripts/universal_build.py \
-            --source "$RUNNER_TEMP/source" \
-            --task "$TASK" \
-            --mode "$MODE" \
-            --device "$DEVICE" \
-            --target "$TARGET" \
-            --abis "$ABIS" \
-            --jobs 2 \
-            --run-tests false \
-            --brief "$PROJECT_BRIEF" \
-            --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
-            --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
-            --output "$RUNNER_TEMP/result"
+          ADVANCED="$RUNNER_TEMP/prepared/prep-reports/advanced-options.json"
+          test -s "$ADVANCED"
+          python3 scripts/recovery_engine.py --context universal-builder-controller \
+            --log "$RUNNER_TEMP/result/builder-controller.log" \
+            --report "$RUNNER_TEMP/result/recovery-controller.json" --retries 0 -- \
+            python3 scripts/universal_build.py \
+              --source "$RUNNER_TEMP/source" \
+              --task "$TASK" \
+              --mode "$MODE" \
+              --device "$DEVICE" \
+              --target "$TARGET" \
+              --abis "$ABIS" \
+              --jobs 2 \
+              --run-tests false \
+              --advanced-options "$ADVANCED" \
+              --brief "$PROJECT_BRIEF" \
+              --toolchain "$KERNEL_TOOLCHAIN" \
+              --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
+              --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
+              --output "$RUNNER_TEMP/result"
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
             cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
           fi
@@ -432,7 +636,7 @@ jobs:
       - name: Preserve run metadata
         if: always()
         env:
-          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MODE: ${{ env.JARVIS_SOURCE_MODE }}
           SOURCE_URL: ${{ inputs.source_url }}
           TASK: ${{ needs.prepare.outputs.detected_task }}
           BRIEF: ${{ inputs.project_brief }}
@@ -485,6 +689,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve guided AOSP source controls
+        env:
+          ADVANCED_OPTIONS_JSON: ${{ inputs.advanced_options_json }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aosp-result"
+          python3 scripts/advanced_options.py --json "$ADVANCED_OPTIONS_JSON" \
+            --output "$RUNNER_TEMP/aosp-result/advanced-options.json" \
+            --github-env "$GITHUB_ENV"
+
       - name: Verify the dedicated AOSP runner
         run: |
           set -euo pipefail
@@ -502,10 +716,24 @@ jobs:
           SOURCE_MODE: ${{ inputs.source_mode }}
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
+          GUIDED_SOURCE_REF: ${{ env.JARVIS_SOURCE_REF }}
+          SOURCE_STRATEGY: ${{ env.JARVIS_SOURCE_STRATEGY }}
         run: |
           set -euo pipefail
+          SOURCE_URL="${GUIDED_SOURCE_URL:-$SOURCE_URL}"
+          SOURCE_REF="${GUIDED_SOURCE_REF:-$SOURCE_REF}"
           MANIFEST_URL="$SOURCE_URL"
           BRANCH="$SOURCE_REF"
+          if [[ "$SOURCE_STRATEGY" == "from-zero" ]]; then MANIFEST_URL=""; BRANCH=""; fi
+          if [[ "$SOURCE_STRATEGY" == "preserve" && -z "$MANIFEST_URL" ]]; then
+            echo "Guided source_strategy=preserve requires an existing manifest URL." >&2
+            exit 2
+          fi
+          if [[ "$SOURCE_MODE" == "auto" && -z "$MANIFEST_URL" ]]; then
+            MANIFEST_URL="https://android.googlesource.com/platform/manifest"
+            BRANCH="android-latest-release"
+          fi
           if [[ "$SOURCE_MODE" == "from-zero" && -z "$MANIFEST_URL" ]]; then
             MANIFEST_URL="https://android.googlesource.com/platform/manifest"
             BRANCH="android-latest-release"
@@ -520,11 +748,11 @@ jobs:
           mkdir -p "$ROOT"
           cd "$ROOT"
           if [[ -n "$BRANCH" ]]; then
-            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-manifest-init --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-manifest-init.json" --retries 2 -- repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
           else
-            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-manifest-init --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-manifest-init.json" --retries 2 -- repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
           fi
-          repo sync -c --no-tags -j8
+          python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-repo-sync --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-repo-sync.json" --retries 2 -- repo sync -c --no-tags -j8
 
       - name: Discover the lunch target and build when unique
         env:
@@ -552,10 +780,21 @@ jobs:
             echo "Jarvis could not safely choose a unique lunch target. The discovery report contains candidate targets; no compile was started."
             exit 0
           fi
-          cd "$ROOT"
+          cat > "$RUNNER_TEMP/aosp-build.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$RUNNER_TEMP/jarvis-aosp"
           source build/envsetup.sh
-          lunch "$SELECTED"
-          m -j8 2>&1 | tee "$RUNNER_TEMP/aosp-result/build.log"
+          lunch "$AOSP_LUNCH_TARGET"
+          m -j"$AOSP_BUILD_JOBS"
+          SH
+          chmod +x "$RUNNER_TEMP/aosp-build.sh"
+          export AOSP_LUNCH_TARGET="$SELECTED"
+          export AOSP_BUILD_JOBS=8
+          python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" \
+            --context aosp-build --log "$RUNNER_TEMP/aosp-result/build.log" \
+            --report "$RUNNER_TEMP/aosp-result/recovery-build.json" --retries 2 -- \
+            bash "$RUNNER_TEMP/aosp-build.sh"
           echo "$SELECTED" > "$RUNNER_TEMP/aosp-result/selected-lunch-target.txt"
           echo "$ROOT" > "$RUNNER_TEMP/aosp-result/source-root.txt"
 
@@ -576,9 +815,35 @@ jobs:
           fi
           if find "$RUNNER_TEMP/aosp-result/output" -type f | grep -q .; then
             cd "$RUNNER_TEMP/aosp-result"
-            zip -qr jarvis-aosp-output.zip output
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-artifact-package --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-package.json" --retries 1 -- zip -qr jarvis-aosp-output.zip output
             sha256sum jarvis-aosp-output.zip > jarvis-aosp-output.zip.sha256
           fi
+
+      - name: Mandatory AOSP output and recovery validation
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/aosp-result" <<'PY'
+          import json,sys,pathlib,hashlib
+          root=pathlib.Path(sys.argv[1])
+          report={"status":"passed","outputs":[],"recovery":[],"issues":[]}
+          package=root/"jarvis-aosp-output.zip"
+          if package.is_file() and package.stat().st_size>0:
+              report["package_sha256"]=hashlib.sha256(package.read_bytes()).hexdigest()
+          elif (root/"selected-lunch-target.txt").is_file():
+              report["issues"].append("AOSP build completed but no package archive was produced.")
+              report["status"]="failed"
+          for p in sorted(root.glob("recovery-*.json")):
+              try:
+                  data=json.loads(p.read_text())
+                  report["recovery"].append({"file":p.name,"status":data.get("status"),"attempts":data.get("attempts")})
+              except Exception as exc:
+                  report["issues"].append(p.name+": "+str(exc)[:160])
+                  report["status"]="failed"
+          (root/"aosp-recovery-integrity.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if report["status"]!="passed": raise SystemExit(1)
+          PY
 
       - name: Upload AOSP discovery, logs and output artifacts
         if: always()

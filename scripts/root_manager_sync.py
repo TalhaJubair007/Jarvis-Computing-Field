@@ -82,6 +82,7 @@ ALIASES = {
     "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-nova","sukisu-u":"sukisu-nova","sukisu-ultra":"sukisu-nova","sukisu-nova":"sukisu-nova",
     "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
 }
+KSUNEXT_CI = "https://t.me/ksunext_ci"
 KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
 
 def die(message: str) -> None:
@@ -138,6 +139,59 @@ def request_download(url: str, limit: int=256*1024*1024, extra_headers: dict|Non
 def normalize_manager(name: str) -> str:
     key=re.sub(r"[^a-z0-9]+","-",name.lower()).strip("-")
     return ALIASES.get(key,key)
+
+def manager_compatibility(manager: str) -> dict:
+    """Describe the real integration family and helper coverage for a manager."""
+    selected=normalize_manager(manager)
+    definition=MANAGERS.get(selected)
+    if selected=="auto":
+        return {"id":"auto","kind":"auto-detect","kernel_driver":"preserve-or-detect",
+                "susfs":"resolve-after-source-detection","userspace_companion":"resolve-after-manager-detection"}
+    if selected=="none":
+        return {"id":"none","kind":"no-manager","kernel_driver":"none",
+                "susfs":"unsupported","userspace_companion":"unsupported"}
+    if selected=="custom":
+        return {"id":"custom","kind":"custom-kernel-integration","kernel_driver":"requires-KSU-Kconfig-and-Makefile",
+                "susfs":"source-preflight-required","userspace_companion":"not-assumed"}
+    if not definition:
+        raise ValueError("Unknown root manager: "+selected)
+    kind=definition.get("kind","ksu")
+    susfs=definition.get("susfs","versioned-kernel-compatibility" if kind=="ksu" else "unsupported")
+    if selected=="kowsu":
+        susfs="incompatible"
+    if selected=="finasu":
+        susfs="required"
+    userspace="supported" if selected in {"kernelsu","kernelsu-next"} else "not-verified-for-this-manager"
+    return {
+        "id":selected,
+        "kind":kind,
+        "kernel_driver":"CONFIG_KSU" if kind=="ksu" else "not-a-CONFIG_KSU-driver",
+        "susfs":susfs,
+        "userspace_companion":userspace,
+        "ci_sources":list(definition.get("ci_sources",[])),
+        "release_sources":list(definition.get("release_sources",[]))
+    }
+
+
+def validate_manager_feature_compatibility(manager: str, susfs_enabled: bool) -> dict:
+    """Fail before changing the provider tree when a requested combination is unsupported."""
+    capability=manager_compatibility(manager)
+    selected=capability["id"]
+    if selected=="finasu" and not susfs_enabled:
+        raise ValueError("FinaSU requires SUSFS. Enable the SUSFS helper or choose another root implementation.")
+    if susfs_enabled and capability["susfs"] in {"unsupported","incompatible"}:
+        if selected in {"apatch","magisk"}:
+            detail="APatch and Magisk are boot-image managers, not CONFIG_KSU kernel drivers."
+        elif selected=="kernelpatch":
+            detail="KernelPatch is the KPM engine, not a CONFIG_KSU root-manager driver."
+        elif selected=="kowsu":
+            detail="KOWSU is marked SUSFS-incompatible in the maintained manager helper matrix."
+        else:
+            detail="The selected manager has no supported SUSFS kernel integration."
+        raise ValueError("SUSFS cannot be added with "+selected+": "+detail+" Preserve/select a compatible KSU-family kernel manager.")
+    if susfs_enabled and selected=="none":
+        raise ValueError("SUSFS requires a compatible kernel-side root-manager integration; manager=none was selected.")
+    return capability
 
 def repo_from_url(value: str) -> tuple[str,str]:
     u=urllib.parse.urlsplit(validate_public_url(value))
@@ -334,7 +388,51 @@ def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
     if len(candidates)==1: return candidates[0]
     die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
 
+def manager_switch_decision(existing: dict, requested: str, policy: str, allow_switch: bool=False) -> dict:
+    """Decide whether the requested manager occupies the same kernel-driver slot."""
+    if policy not in {"preserve","additive","replace","never-switch"}:
+        raise ValueError("root_manager_switch_policy must be preserve, additive, replace or never-switch.")
+    requested_policy=policy
+    if policy=="preserve" and allow_switch:
+        policy="replace"
+    current=normalize_manager(str(existing.get("manager","none") or "none"))
+    target=normalize_manager(requested)
+    if current in {"","none"} or current==target:
+        return {"policy":policy,"existing":current or "none","requested":target,"switch_required":False,"allowed":True}
+    target_definition=MANAGERS.get(target,{})
+    target_kind=target_definition.get("kind","ksu")
+    if target_kind in {"boot-image","kpm-engine"}:
+        return {
+            "policy":policy,"existing":current,"requested":target,
+            "switch_required":False,"allowed":True,
+            "operation":"add-separate-companion",
+            "note":"The selected manager is boot-image tooling or a KPM engine; it does not replace the provider's CONFIG_KSU kernel driver."
+        }
+    if policy=="replace":
+        return {
+            "policy":policy,"existing":current,"requested":target,
+            "switch_required":True,"allowed":True,
+            "operation":"replace-with-provider-backup",
+            "note":"The existing provider KSU integration will be backed up before the requested driver is wired."
+        }
+    if policy=="additive":
+        raise ValueError(
+            "Additive mode cannot place "+target+" beside "+current+
+            " in drivers/kernelsu: both implementations own the same CONFIG_KSU integration slot. "
+            "Use replace to authorize a backed-up switch, or preserve the existing manager."
+        )
+    raise ValueError(
+        "The provider already contains "+current+" and the requested manager is "+target+
+        ". Switch policy "+policy+" forbids replacement; the existing integration was preserved."
+    )
+
+
 def wire_kernel_manager(root: Path, kernel_source: Path, manager: str, allow_manager_switch: bool=False) -> dict:
+    detected=find_existing(root)
+    if detected["manager"] not in {"none",manager} and not allow_manager_switch:
+        die("The provider already contains "+detected["manager"]+". The requested "+manager+
+            " integration was not substituted because manager switching is disabled. "
+            "Use the explicit replace/additive policy to authorize a switch; the provider manager was preserved.")
     drivers=find_drivers(root)
     link=drivers/"kernelsu"
     previous={"state":"absent"}
@@ -877,12 +975,15 @@ def main():
     p.add_argument("--manager-ref",default="")
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
     p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
-    p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
+    p.add_argument("--ksunext-ci-channel",default=KSUNEXT_CI)
+    p.add_argument("--skip-manager-apk",action="store_true")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
     p.add_argument("--output",required=True)
-    p.add_argument("--allow-manager-switch",action="store_true")
+    p.add_argument("--allow-manager-switch",action="store_true",help="Legacy explicit switch permission; prefer --switch-policy replace.")
+    p.add_argument("--switch-policy",default="preserve",choices=["preserve","additive","replace","never-switch"])
     p.add_argument("--susfs-enabled",action="store_true")
+    p.add_argument("--inspect-only",action="store_true",help="Read manager compatibility and existing integration without downloading or changing provider files.")
     a=p.parse_args()
     source=Path(a.source).resolve()
     if not source.is_dir(): die("Kernel source directory does not exist.")
@@ -891,12 +992,46 @@ def main():
     artifact_dir=Path(a.artifact_dir).resolve() if a.artifact_dir else report_path.parent/"root-managers"
     report={"tool":"Jarvis Root Manager Synchronizer","schema_version":2,"provider_source_preserved":True,
             "requested_manager":a.manager,"requested_ref":a.manager_ref or a.manager_mode,"manager":{},
-            "integration":{},"manager_apk":{},"notes":[]}
+            "integration":{},"manager_apk":{},"switch_policy":a.switch_policy,"notes":[]}
     root=find_kernel_root(source)
     report["kernel_root"]=str(root.relative_to(source))
     existing=find_existing(root)
     report["existing_provider_manager"]=existing
     selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
+    if a.inspect_only:
+        susfs_requested=a.susfs_enabled or bool(re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b",a.brief))
+        if selected=="auto":
+            selected=existing["manager"] if existing.get("manager")!="none" else ("kernelsu-next" if susfs_requested else "none")
+        capability=manager_compatibility(selected)
+        compatibility_error=""
+        try:
+            validate_manager_feature_compatibility(selected,susfs_requested)
+        except ValueError as exc:
+            compatibility_error=str(exc)
+        report["manager"]={
+            "id":selected,"kind":capability["kind"],"status":"inspection-only-not-synced",
+            "source_url_provided":bool(a.manager_url),"ref_requested":a.manager_ref or "",
+            "mode_requested":a.manager_mode,"variant_requested":a.manager_variant or "auto"
+        }
+        report["manager_compatibility"]=capability
+        report["integration"]={"status":"not-applied-inspect-only","mutations_performed":False}
+        report["susfs"]={
+            "requested":susfs_requested,
+            "status":"compatibility-check-only" if susfs_requested else "not-requested",
+            "kernel_patch_applied":False,
+            "userspace_module_downloaded":False,
+            "note":"Inspection mode never downloads, synchronizes, patches or rewires a manager/SUSFS source tree."
+        }
+        if compatibility_error:
+            report["compatibility_warning"]=compatibility_error
+        if selected=="custom" and not a.manager_url:
+            report["compatibility_warning"]="Custom manager source URL is required before synchronization."
+        if selected=="kernelsu-next" and a.manager_mode=="ci-latest" and not a.manager_variant:
+            report["compatibility_warning"]="KernelSU Next CI has Normal and Spoofed variants; inspection does not choose or download either artifact."
+        report["result"]="inspection-only"
+        report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print(json.dumps(report,indent=2))
+        return
     custom_repo=""
     custom_ref=""
     helper_path=a.manager_file
@@ -1049,7 +1184,20 @@ def main():
             report["result"]="unchanged"
             report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
             print(json.dumps(report,indent=2));return
+    if selected!="none":
+        try:
+            report["switch_decision"]=manager_switch_decision(existing,selected,a.switch_policy,a.allow_manager_switch)
+        except ValueError as exc:
+            die(str(exc))
+        allow_replace=report["switch_decision"].get("switch_required",False) and report["switch_decision"].get("allowed",False)
+        if a.switch_policy=="never-switch":
+            allow_replace=False
+        a.allow_manager_switch=bool(allow_replace or (a.allow_manager_switch and a.switch_policy not in {"never-switch","additive"}))
     if selected=="none":
+        try:
+            report["manager_compatibility"]=validate_manager_feature_compatibility(selected,susfs_requested)
+        except ValueError as exc:
+            die(str(exc))
         report["manager"]={"id":"none","status":"none-requested"}
         report["notes"].append("Existing provider root integration was retained; Jarvis never silently removes a provider manager.")
         report["result"]="preserved"
@@ -1066,6 +1214,10 @@ def main():
     branch=definition.get("branch","main") if definition else "main"
     kernel_subdir=definition.get("kernel","kernel") if definition else "kernel"
     kind=definition.get("kind","ksu") if definition else "ksu"
+    try:
+        report["manager_compatibility"]=validate_manager_feature_compatibility(selected,susfs_requested)
+    except ValueError as exc:
+        die(str(exc))
     if repo_url.startswith("archive:"):
         manager_path=Path(repo_url.split(":",1)[1])
         sync={"path":str(manager_path),"ref":"user-archive","commit":"","synced":True,"updated_existing_checkout":False}
@@ -1075,8 +1227,10 @@ def main():
         report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
-            if supplied_apk is None:
+            if supplied_apk is None and not a.skip_manager_apk:
                 report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+            elif a.skip_manager_apk:
+                report["manager_apk"]={"status":"skipped-by-guided-option"}
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
@@ -1182,14 +1336,21 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
-            report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
-        elif supplied_apk is None:
+            report["manager_apk"]=(
+                {"status":"skipped-by-guided-option"} if a.skip_manager_apk
+                else download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
+            )
+        elif supplied_apk is None and not a.skip_manager_apk:
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+        elif a.skip_manager_apk:
+            report["manager_apk"]={"status":"skipped-by-guided-option"}
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
         if selected=="finasu" and not a.susfs_enabled:
             die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
         if selected=="finasu":
+            if a.skip_manager_apk:
+                die("FinaSU requires its verifiable manager APK to derive and pin its manager certificate. The APK package step cannot be skipped for FinaSU.")
             apk_path=Path(report["manager_apk"].get("path",""))
             if report["manager_apk"].get("status")!="verified" or not apk_path.is_file():
                 die("FinaSU's latest manager APK did not include a verifiable SHA-256 release digest. The FinaSU manager certificate cannot be pinned safely.")
