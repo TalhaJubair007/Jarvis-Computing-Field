@@ -9,7 +9,58 @@ from scripts import recovery_engine as recovery
 from scripts import advanced_options
 from scripts import feature_discovery
 from scripts import security_lab
+from scripts import root_manager_sync
 from scripts.kernel_toolchain import resolve_kernel_toolchain
+
+
+class ManagerIntegrationHelperTests(unittest.TestCase):
+    def test_every_supported_manager_has_an_explicit_integration_type(self):
+        expected = {
+            "kernelsu-next": "ksu",
+            "kernelsu": "ksu",
+            "bakasu": "ksu",
+            "sukisu-nova": "ksu",
+            "kowsu": "ksu",
+            "finasu": "ksu",
+            "apatch": "boot-image",
+            "magisk": "boot-image",
+            "kernelpatch": "kpm-engine",
+            "custom": "custom-kernel-integration",
+            "none": "no-manager",
+        }
+        for manager, kind in expected.items():
+            with self.subTest(manager=manager):
+                self.assertEqual(root_manager_sync.manager_compatibility(manager)["kind"], kind)
+
+    def test_supported_susfs_kernel_managers_pass_preflight(self):
+        for manager in ("kernelsu-next", "kernelsu", "bakasu", "sukisu-nova", "custom"):
+            with self.subTest(manager=manager):
+                self.assertEqual(
+                    root_manager_sync.validate_manager_feature_compatibility(manager, True)["id"],
+                    manager,
+                )
+
+    def test_known_unsupported_susfs_combinations_fail_before_mutation(self):
+        for manager in ("kowsu", "apatch", "magisk", "kernelpatch", "none"):
+            with self.subTest(manager=manager):
+                with self.assertRaises(ValueError):
+                    root_manager_sync.validate_manager_feature_compatibility(manager, True)
+
+    def test_finasu_requires_susfs(self):
+        with self.assertRaisesRegex(ValueError, "requires SUSFS"):
+            root_manager_sync.validate_manager_feature_compatibility("finasu", False)
+
+    def test_apatch_and_magisk_are_not_misreported_as_kernel_drivers(self):
+        for manager in ("apatch", "magisk"):
+            with self.subTest(manager=manager):
+                capability = root_manager_sync.manager_compatibility(manager)
+                self.assertEqual(capability["kernel_driver"], "not-a-CONFIG_KSU-driver")
+                self.assertEqual(capability["kind"], "boot-image")
+
+    def test_kernelpatch_is_reported_as_kpm_engine(self):
+        capability = root_manager_sync.manager_compatibility("kernelpatch")
+        self.assertEqual(capability["kind"], "kpm-engine")
+        self.assertEqual(capability["susfs"], "unsupported")
 
 
 class RecoveryClassificationTests(unittest.TestCase):
