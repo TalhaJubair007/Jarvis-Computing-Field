@@ -733,10 +733,46 @@ def main():
     custom_repo=""
     custom_ref=""
     helper_path=a.manager_file
+    supplied_apk=None
+    custom_channel_override=""
     if a.manager_url:
         url=validate_public_url(a.manager_url)
-        path=urllib.parse.urlsplit(url).path.lower()
-        guessed,repo_url=repo_from_url(url)
+        parsed_manager_url=urllib.parse.urlsplit(url)
+        manager_host=(parsed_manager_url.hostname or "").lower()
+        channel_name=parsed_manager_url.path.strip("/").split("/")[0]
+        if manager_host in {"t.me","www.t.me"}:
+            custom_channel_override=url
+            if selected in {"auto","none"}:
+                selected = "kernelsu-next" if "ksunext" in channel_name.lower() else (
+                    "apatch" if "apatch" in channel_name.lower() else (
+                    "finasu" if "finasu" in channel_name.lower() else "custom"))
+            if selected=="kernelsu-next":
+                a.ksunext_ci_channel=url
+                if a.manager_mode=="latest": a.manager_mode="ci-latest"
+            a.manager_url=""
+        else:
+            path=parsed_manager_url.path.lower()
+            guessed,repo_url=repo_from_url(url)
+        if manager_host in {"t.me","www.t.me"}:
+            path=""
+            guessed,repo_url="",""
+        elif path.endswith(".apk"):
+            if selected in {"auto","none","custom"}:
+                die("An APK is a manager installation package, not its kernel source integration. Name the manager as well so Jarvis can sync its matching kernel implementation.")
+            data,final=request_download(url,120*1024*1024)
+            artifact_dir.mkdir(parents=True,exist_ok=True)
+            apk_name=Path(parsed_manager_url.path).name or (selected+"-manager.apk")
+            supplied_apk=artifact_dir/apk_name
+            supplied_apk.write_bytes(data)
+            report["manager_apk"]={"status":"user-provided-companion","variant":"user-supplied","asset":apk_name,
+                "sha256":hashlib.sha256(data).hexdigest(),"path":str(supplied_apk),
+                "source_url":re.sub(r"\?.*$","?[redacted]",url)}
+            a.manager_url=""
+            path=""
+            guessed,repo_url="",""
+        else:
+            path=parsed_manager_url.path.lower()
+            guessed,repo_url=repo_from_url(url)
         is_archive=path.endswith((".zip",".tar",".tar.gz",".tgz",".tar.xz",".tar.bz2"))
         if path.endswith(".patch"):
             data,_=request_download(url,8*1024*1024)
@@ -850,6 +886,9 @@ def main():
         print(json.dumps(report,indent=2));return
 
     definition=MANAGERS.get(selected)
+    if definition and custom_channel_override:
+        definition=dict(definition)
+        definition["ci_sources"]=list(definition.get("ci_sources",[]))+[custom_channel_override]
     if selected=="custom" and not custom_repo: die("Custom manager mode requires a Git repository URL, archive, setup helper or patch.")
     repo_url=custom_repo or (definition["repo"] if definition else "")
     repo_api=definition["api"] if definition and not custom_repo else ""
