@@ -666,7 +666,7 @@ input:focus,textarea:focus,select:focus{border-color:rgba(157,193,255,.62);box-s
 <option value="latest-dev">Latest development branch</option>
 <option value="ci-latest">Latest verified CI build</option>
 </select></div>
-<div class="field hidden" id="cloudManagerVariantField"><label for="cloudManagerVariant">KernelSU Next CI variant</label><select id="cloudManagerVariant"><option value="auto">Autopilot (Spoofed recommended)</option><option value="spoofed">Spoofed</option><option value="normal">Normal</option></select><div class="muted">Only used for KernelSU Next CI Manager builds. Autopilot selects Spoofed when no variant is specified.</div></div>
+<div class="field hidden" id="cloudManagerVariantField"><label for="cloudManagerVariant">KernelSU Next CI variant</label><select id="cloudManagerVariant"><option value="auto">Choose after CI variant check</option><option value="spoofed">Spoofed · recommended for this workflow</option><option value="normal">Normal</option></select><div class="muted">Jarvis checks https://t.me/ksunext_ci. When both variants exist, select Normal or Spoofed explicitly; it will never silently substitute one.</div></div>
 <div class="field"><label for="cloudManagerSwitchPolicy">Existing manager policy</label><select id="cloudManagerSwitchPolicy"><option value="auto">Preserve existing by default</option><option value="preserve">Preserve existing integration</option><option value="additive">Add separate boot-image / KPM tooling; keep the KSU driver</option><option value="replace">Replace the active KSU driver (keep a backup)</option><option value="never-switch">Never switch an existing manager</option></select></div>
 <div class="field"><label for="cloudManagerRef">Manager branch / tag / exact commit</label><input id="cloudManagerRef" maxlength="120" placeholder="Leave blank for the selected release channel"></div>
 <div class="field"><label for="cloudManagerSourceUrl">Custom manager source / release helper URL</label><input id="cloudManagerSourceUrl" maxlength="700" placeholder="Optional public HTTPS Git, archive, release or maintainer helper"></div>
@@ -681,8 +681,11 @@ input:focus,textarea:focus,select:focus{border-color:rgba(157,193,255,.62);box-s
 <div class="field"><label for="cloudSusfsAndroidVersion">Android GKI branch hint</label><input id="cloudSusfsAndroidVersion" maxlength="40" placeholder="Auto-detect, or android15"></div>
 <div class="field"><label for="cloudSusfsUserspaceVersion">Separate SUSFS userspace module version</label><input id="cloudSusfsUserspaceVersion" maxlength="40" placeholder="latest compatible (automatic)"></div>
 <div class="field"><label for="cloudSusfsPackageUserspace">Userspace companion package</label><select id="cloudSusfsPackageUserspace"><option value="auto">Package when upstream manager support is verified</option><option value="true">Package companion ZIP</option><option value="false">Skip companion ZIP</option></select></div>
+<div class="field"><label for="cloudSusfsProfile">SUSFS feature profile</label><select id="cloudSusfsProfile"><option value="auto">Auto · hiding-focused recommendation</option><option value="hide-core">Hide core · recommended</option><option value="balanced">Balanced hiding</option><option value="minimal">Minimal compatibility</option><option value="all-compatible">All compatible, non-caution options</option><option value="custom">Custom feature selection</option></select></div>
+<div class="field"><label for="cloudSusfsFeatures">Hand-picked SUSFS Kconfig features (JSON)</label><textarea id="cloudSusfsFeatures" rows="3" maxlength="6000" placeholder='{"KSU_SUSFS_SUS_PATH":true,"KSU_SUSFS_SUS_MOUNT":true,"KSU_SUSFS_OPEN_REDIRECT":false}'></textarea><div class="muted">Symbols are checked against the selected manager's actual Kconfig. Unsupported options are rejected, not guessed.</div></div>
+<div class="field"><label><input type="checkbox" id="cloudSusfsAllowExperimental"> Allow upstream-marked experimental / caution features</label></div>
 </div>
-<div class="muted" id="cloudSusfsCapabilityHint">Kernel patches and the userspace companion are resolved independently. The userspace ZIP is not installed or flashed. Its packaging is enabled only where the selected manager is verified to support it.</div>
+<div class="muted" id="cloudSusfsCapabilityHint">The worker recommends a hiding-focused feature set, explains upstream warnings, and reports the exact options that survive olddefconfig. Kernel patch and userspace companion versions are resolved independently; no userspace ZIP is flashed.</div>
 </details>
 <div class="notice">Autopilot inspects before changing files, preserves existing manager integrations, runs appropriate tests, checks outputs and hashes, and attempts bounded safe repairs automatically. Device-specific kernel requests without verified matching source stay inspection-only. Cloud builds never flash or activate anything on your phone.</div>
 <div class="notice runtime-notice-warn">A successful workflow dispatch is not a successful build. Jarvis reports completion only after the final artifact checks pass. Full AOSP/ROM compilation may require an appropriately sized self-hosted runner.</div>
@@ -970,6 +973,16 @@ function cloudIntegrationAdvancedOptions(){
  advanced.manager=manager;
  const susfs={...(advanced.susfs&&typeof advanced.susfs==='object'&&!Array.isArray(advanced.susfs)?advanced.susfs:{})};
  if($('cloudSusfsEnabled').checked)susfs.enabled=true;
+ const profile=$('cloudSusfsProfile').value;
+ if(profile!=='auto')susfs.profile=profile;
+ const featureText=$('cloudSusfsFeatures').value.trim();
+ if(featureText){
+  let selectedFeatures;
+  try{selectedFeatures=JSON.parse(featureText)}catch(e){throw new Error('SUSFS feature JSON: '+e.message)}
+  if(!selectedFeatures||typeof selectedFeatures!=='object'||Array.isArray(selectedFeatures))throw new Error('SUSFS feature selection must be a JSON object of Kconfig symbols and true/false values.');
+  susfs.features=selectedFeatures;
+ }
+ if($('cloudSusfsAllowExperimental').checked)susfs.allow_experimental=true;
  const kernelVersion=$('cloudSusfsKernelVersion').value.trim();
  const androidVersion=$('cloudSusfsAndroidVersion').value.trim();
  const userspaceVersion=$('cloudSusfsUserspaceVersion').value.trim();
@@ -1011,7 +1024,8 @@ function updateCloudIntegrationHelpers(){
 $('cloudBuildRefresh').onclick=loadCloudBuilder;
 $('cloudBuildTask').addEventListener('change',updateCloudIntegrationHelpers);
 $('cloudBuildGoal').addEventListener('input',updateCloudIntegrationHelpers);
-for(const id of ['cloudRootManager','cloudManagerMode','cloudManagerVariant','cloudSusfsEnabled'])$(id).addEventListener('change',updateCloudIntegrationHelpers);
+for(const id of ['cloudRootManager','cloudManagerMode','cloudManagerVariant','cloudSusfsEnabled','cloudSusfsProfile','cloudSusfsAllowExperimental'])$(id).addEventListener('change',updateCloudIntegrationHelpers);
+$('cloudSusfsFeatures').addEventListener('input',updateCloudIntegrationHelpers);
 updateCloudIntegrationHelpers();
 $('cloudBuildStart').onclick=async()=>{
  const button=$('cloudBuildStart'), goal=$('cloudBuildGoal').value.trim();
@@ -3905,7 +3919,7 @@ function resolveCloudIntegrationOptions(goal, advancedOptions = {}) {
   if(manager==="custom"&&!managerSourceUrl)throw new Error("Custom manager integration needs a public HTTPS source or maintainer helper URL. No guessed repository will be used.");
   if(managerMode==="ci-latest"&&manager!=="kernelsu-next")throw new Error("Verified Normal/Spoofed CI artifact resolution is currently implemented for KernelSU Next. Use Latest development branch for other managers.");
   if(managerVariant!=="auto"&&manager!=="kernelsu-next")throw new Error("Normal/Spoofed variants are specific to KernelSU Next CI Manager builds.");
-  if(manager==="kernelsu-next"&&managerMode==="ci-latest"&&managerVariant==="auto")managerVariant="spoofed";
+  if(manager==="kernelsu-next"&&managerMode==="ci-latest"&&managerVariant==="auto")throw new Error("The latest KernelSU Next CI exposes Normal and Spoofed manager variants. Choose the exact variant in the manager controls; Jarvis will not silently choose or substitute one.");
   const explicitSusfs=susfsOptions.enabled===true||advanced.susfs_enabled===true;
   let susfsEnabled=explicitSusfs||/\bsus[\s_-]*fs\b/i.test(String(goal||""));
   if(manager==="finasu"&&!susfsEnabled)susfsEnabled=true;
