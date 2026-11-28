@@ -11,7 +11,10 @@ Rules:
 from __future__ import annotations
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
-from recovery_engine import run_recoverable
+try:
+    from recovery_engine import run_recoverable
+except ImportError:
+    from scripts.recovery_engine import run_recoverable
 
 SKIP_DIRS = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 KSU_REPO = "https://github.com/pershoot/KernelSU-Next.git"
