@@ -213,6 +213,8 @@ def normalize(raw: str) -> dict:
                     fail("kernel_bazel_target must be a safe Bazel label beginning with //.")
             if key == "kernel_compiler_version" and selected and not re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", selected):
                 fail("kernel_compiler_version contains unsupported characters.")
+            if key in {"kernel_cross_compile","kernel_cross_compile_arm32"} and selected and not re.fullmatch(r"[A-Za-z0-9_./+-]{1,180}",selected):
+                fail(key+" must be a safe compiler prefix without spaces or shell metacharacters.")
             if key == "susfs_kernel_version" and selected and selected.lower() not in {"auto","latest","latest-compatible"} and not re.fullmatch(r"v?\d+\.\d+\.\d+", selected):
                 fail("susfs_kernel_version must be latest-compatible or a semantic version.")
             if key == "susfs_userspace_version" and selected and selected.lower() not in {"auto","latest","none","skip","disabled"} and not re.fullmatch(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:revision|r)\s*\d+)?", selected, re.I):
