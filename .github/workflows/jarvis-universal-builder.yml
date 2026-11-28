@@ -109,9 +109,10 @@ on:
         options: [latest, latest-dev, ci-latest]
         default: latest
       root_manager_variant:
-        description: "Manager-specific release/CI variant. Use auto unless you need an exact variant name."
+        description: "KernelSU Next CI variant. CI-latest requires an explicit Normal or Spoofed selection when both exist."
         required: false
-        type: string
+        type: choice
+        options: [auto, normal, spoofed]
         default: auto
       susfs_requested:
         description: "Discover and add SUSFS when the kernel build brief requests it."
