@@ -178,6 +178,13 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
 
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    requested_system = advanced.get("kernel_build_system", "auto")
+    requested_toolchain = advanced.get("kernel_toolchain", getattr(args, "toolchain", "auto"))
+    requested_compiler = advanced.get("kernel_compiler_version", "")
+    requested_llvm_ias = advanced.get("kernel_llvm_ias", "auto")
+    jobs = int(advanced.get("kernel_jobs", args.jobs))
+    make_args = advanced.get("kernel_make_args", [])
     config_dirs = [
         src / "arch/arm64/configs",
         src / "common/arch/arm64/configs",
@@ -185,7 +192,44 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         src / "kernel/arch/arm64/configs",
     ]
     config_dir = next((p for p in config_dirs if p.is_dir()), None)
-    kleaf = config_dir is None and kleaf_signature(src)
+    detected_kleaf = config_dir is None and kleaf_signature(src)
+    if requested_system in {"kleaf","bazel"}:
+        if not kleaf_signature(src):
+            raise RuntimeError("Guided build-system override requested "+requested_system+", but this source does not contain a recognized Kleaf/Bazel kernel workspace.")
+        kleaf = True
+    elif requested_system == "kbuild":
+        if config_dir is None:
+            raise RuntimeError("Guided build-system override requested Kbuild, but no ARM64 Kbuild config directory was found.")
+        kleaf = False
+    elif requested_system == "custom":
+        script = advanced.get("kernel_build_script", "")
+        allow = advanced.get("allow_maintainer_build_script", False)
+        if not script or not allow:
+            raise RuntimeError("Custom kernel build scripts require both kernel_build_script and allow_maintainer_build_script=true. No maintainer script was executed.")
+        script_path = (src / script).resolve()
+        if src.resolve() not in script_path.parents or not script_path.is_file():
+            raise RuntimeError("The selected custom build script is missing or outside the source tree.")
+        if args.mode == "inspect":
+            return {"build_state":"inspection-only","build_system":"custom","script":script}
+        env = os.environ.copy()
+        env["ARCH"] = "arm64"
+        env["SUBARCH"] = "arm64"
+        run(["bash",str(script_path)],cwd=src,env=env,log=log)
+        files = [p for p in src.rglob("*") if p.is_file() and (p.name in {"Image","Image.gz","Image.lz4","boot.img","dtbo.img"} or p.suffix==".zip")]
+        if not files:
+            raise RuntimeError("The custom maintainer build script completed but no recognized kernel artifacts were found.")
+        dest=out/"kernel-output"
+        dest.mkdir(parents=True,exist_ok=True)
+        copied=[]
+        for item in files:
+            if any(part in SKIP for part in item.parts): continue
+            target=item.relative_to(src)
+            (dest/target).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(item,dest/target)
+            copied.append(str(target))
+        return {"build_state":"compiled","build_system":"custom","script":script,"output_files":copied}
+    else:
+        kleaf = detected_kleaf
     if config_dir is None and not kleaf:
         nested = [p for p in src.glob("*/arch/arm64/configs") if p.is_dir()]
         if len(nested) == 1:
@@ -204,6 +248,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
 
     if kleaf:
+        if advanced.get("kernel_bazel_target"):
+            args.target = advanced["kernel_bazel_target"]
         result = kleaf_build(src, out, args, log, metadata)
         if susfs_requested:
             result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
@@ -216,7 +262,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not (kbuild_root / "Makefile").is_file():
         kbuild_root = src if (src / "Makefile").is_file() else config_dir.parents[2]
     toolchain_selection = resolve_kernel_toolchain(
-        src, kbuild_root, getattr(args, "toolchain", "auto")
+        src, kbuild_root, requested_toolchain, requested_compiler, requested_llvm_ias
     )
     toolchain_report = toolchain_selection["report"]
     (out / "kernel-toolchain-report.json").write_text(
@@ -231,7 +277,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "ARM64 defconfig candidates\n\n" + ("\n".join(configs) if configs else "(none)") + "\n",
         encoding="utf-8")
 
-    target = args.target.strip().replace("\\", "/")
+    target_input = advanced.get("kernel_defconfig", args.target)
+    target = str(target_input or "").strip().replace("\\", "/")
     target = target.removeprefix("arch/arm64/configs/").strip("/")
     selected = ""
     built_in_defconfig = target == "defconfig"
@@ -280,12 +327,23 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     if args.mode == "inspect":
         return {"build_state": "inspection-only", "architecture": "arm64",
+                "build_system":"kbuild",
                 "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
                 "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root),
-                "kernel_toolchain": toolchain_report}
+                "kernel_toolchain": toolchain_report,"advanced_options":advanced}
 
     build_env = os.environ.copy()
     build_env.update(toolchain_selection["environment"])
+    if advanced.get("kernel_ccache"):
+        ccache = shutil.which("ccache")
+        compiler_name = "clang" if toolchain_selection["report"]["selected_mode"]=="llvm" else build_env.get("CC","")
+        if ccache and compiler_name:
+            build_env["CC"] = ccache + " " + (compiler_name if os.path.isabs(compiler_name) else str(Path(toolchain_selection["report"]["compiler_path"])))
+            report = (out/"kernel-toolchain-report.json")
+            toolchain_report.setdefault("warnings",[]).append("ccache enabled for the selected C compiler.")
+            report.write_text(json.dumps(toolchain_report,indent=2),encoding="utf-8")
+        else:
+            toolchain_report.setdefault("warnings",[]).append("ccache was requested but is unavailable or the selected compiler cannot be wrapped; proceeding without it.")
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -310,6 +368,45 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     config_script = kbuild_root / "scripts/config"
     if not config_script.is_file():
         raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
+
+    # Guided Kconfig choices are applied through scripts/config, never by text replacement.
+    config_overrides = dict(advanced.get("config_overrides", {}))
+    for symbol, value in config_overrides.items():
+        action = "--enable" if value=="y" else "--module" if value=="m" else "--disable" if value=="n" else "--set-val"
+        command = [str(config_script), "--file", str(config_file), action, symbol.removeprefix("CONFIG_")]
+        if action=="--set-val": command.append(value)
+        run(command,env=build_env,log=log)
+
+    lto = advanced.get("kernel_lto","auto")
+    if lto != "auto":
+        choices = {
+            "none":{"LTO_NONE":"y","LTO_CLANG":"n","LTO_CLANG_THIN":"n","LTO_CLANG_FULL":"n"},
+            "thin":{"LTO_NONE":"n","LTO_CLANG":"y","LTO_CLANG_THIN":"y","LTO_CLANG_FULL":"n"},
+            "full":{"LTO_NONE":"n","LTO_CLANG":"y","LTO_CLANG_THIN":"n","LTO_CLANG_FULL":"y"},
+        }[lto]
+        for symbol,value in choices.items():
+            action = "--enable" if value=="y" else "--disable"
+            run([str(config_script),"--file",str(config_file),action,symbol],env=build_env,log=log)
+
+    fragment_files = advanced.get("kernel_config_fragments",[])
+    for rel in fragment_files:
+        fragment = (src/rel).resolve()
+        if src.resolve() not in fragment.parents or not fragment.is_file():
+            raise RuntimeError("Kernel config fragment is missing or outside the source tree: "+rel)
+        for line in fragment.read_text(encoding="utf-8",errors="replace").splitlines():
+            stripped=line.strip()
+            match=re.fullmatch(r"(?:CONFIG_)?([A-Z0-9_]+)=(y|m|n|-?[0-9]+)",stripped)
+            unset=re.fullmatch(r"# (?:CONFIG_)?([A-Z0-9_]+) is not set",stripped)
+            if match:
+                symbol,value=match.group(1),match.group(2)
+            elif unset:
+                symbol,value=unset.group(1),"n"
+            else:
+                continue
+            action="--enable" if value=="y" else "--module" if value=="m" else "--disable" if value=="n" else "--set-val"
+            command=[str(config_script),"--file",str(config_file),action,symbol]
+            if action=="--set-val": command.append(value)
+            run(command,env=build_env,log=log)
 
     if susfs_requested:
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
@@ -345,7 +442,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     try:
-        run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+        run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(jobs), *make_args], env=build_env, log=log)
     except RuntimeError as exc:
         raise RuntimeError(str(exc) + "\nKernel toolchain diagnosis: " + diagnose_failure(Path(log))) from exc
     copied = []
@@ -386,6 +483,12 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
         "kernel_toolchain": toolchain_report,
+        "kernel_build_system":"kbuild",
+        "kernel_jobs":jobs,
+        "kernel_lto":lto,
+        "kernel_ccache":bool(advanced.get("kernel_ccache")),
+        "kernel_config_fragments":fragment_files,
+        "config_overrides":config_overrides,
     }
     metadata.update(result)
 
@@ -432,7 +535,11 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
             if f.exists(): info.append(p+": "+f.read_text(encoding="utf-8",errors="ignore")[:1200])
         (out/"android-project-inspection.txt").write_text("\n\n".join(info),encoding="utf-8")
         return {"build_state":"inspection-only","gradle_entry":gradle}
-    if str(args.run_tests).lower() in {"true", "1", "yes"}:
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    should_test = bool(advanced.get("run_tests",str(args.run_tests).lower() in {"true","1","yes"}))
+    if advanced.get("test_profile") == "skip": should_test=False
+    if advanced.get("test_profile") in {"unit","integration","full"}: should_test=True
+    if should_test:
         run([gradle,"testDebugUnitTest","--no-daemon","--stacktrace"],cwd=src,log=log)
     run([gradle,"assembleDebug","--no-daemon","--stacktrace"],cwd=src,log=log)
     apks=list(src.rglob("*.apk"))
@@ -454,7 +561,9 @@ def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
         raise RuntimeError("Zygisk project needs module.prop at its module root.")
     libs=out/"module/zygisk"
     libs.mkdir(parents=True,exist_ok=True)
-    abis=[x.strip() for x in args.abis.split(",") if x.strip()]
+    advanced = getattr(args, "advanced_options_data", {}) or {}
+    selected_abis = advanced.get("zygisk_abis", args.abis.split(","))
+    abis=[x.strip() for x in selected_abis if x.strip()]
     allowed={"arm64-v8a","armeabi-v7a","x86","x86_64"}
     if not abis or set(abis)-allowed:
         raise RuntimeError("Unsupported ABI list. Use arm64-v8a, armeabi-v7a, x86 or x86_64.")
@@ -605,6 +714,7 @@ def main():
     ap.add_argument("--abis",default="arm64-v8a")
     ap.add_argument("--jobs",default="2")
     ap.add_argument("--toolchain", choices=["auto", "llvm", "gcc"], default="auto")
+    ap.add_argument("--advanced-options",default="")
     ap.add_argument("--run-tests",default="false")
     ap.add_argument("--output",required=True)
     ap.add_argument("--brief",default="")
@@ -613,6 +723,21 @@ def main():
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
+    advanced_path = Path(args.advanced_options) if args.advanced_options else (
+        Path(os.environ["JARVIS_ADVANCED_OPTIONS_FILE"]) if os.environ.get("JARVIS_ADVANCED_OPTIONS_FILE") else None
+    )
+    args.advanced_options_data = {}
+    if advanced_path and advanced_path.is_file():
+        try:
+            args.advanced_options_data = json.loads(advanced_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError("Advanced options file could not be parsed: "+str(exc))
+    source_subdirectory = args.advanced_options_data.get("source_subdirectory","")
+    if source_subdirectory:
+        nested = (src/source_subdirectory).resolve()
+        if src not in nested.parents or not nested.is_dir():
+            raise RuntimeError("Requested source_subdirectory is outside the source tree or missing.")
+        src = nested
     if not src.is_dir(): raise SystemExit("Source directory does not exist.")
     if args.jobs not in {"1","2","3","4"}: raise SystemExit("Build jobs must be between 1 and 4.")
     out.mkdir(parents=True,exist_ok=True)
@@ -649,16 +774,20 @@ def main():
     task, project=detect_task(src,args.task)
     print("Detected build type:",task)
     print("Project root:",project)
-    metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown")}
+    metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown"),"advanced_options":args.advanced_options_data}
     log=out/"build.log"
     if task=="kernel": metadata=kernel_build(project,out,args,log,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
-    findings=static_security_review(project,out)
-    metadata["static_review_findings"]=findings
-    metadata["review_note"]="Heuristic source scan only; not a full security audit or device test."
+    if args.advanced_options_data.get("security_review",True):
+        findings=static_security_review(project,out)
+        metadata["static_review_findings"]=findings
+        metadata["review_note"]="Heuristic source scan only; not a full security audit or device test."
+    else:
+        metadata["static_review_findings"]=None
+        metadata["review_note"]="Static review was explicitly disabled by the advanced options."
     (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     # Package module or kernel outputs without nesting the archive inside itself.
     archive=out.parent/"jarvis-build-output.zip"
