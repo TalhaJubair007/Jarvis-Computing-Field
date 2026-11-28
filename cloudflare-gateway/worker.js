@@ -433,6 +433,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     const aospInputs = {
       task: "aosp", source_mode: source_url ? "source" : "from-zero",
       source_url, source_ref,
+      advanced_options_json: advancedOptionsJson,
       project_brief: redactBuildText(request).slice(0, 6500),
       mode: "auto", device, target, abis: "arm64-v8a", kernel_version
     };
