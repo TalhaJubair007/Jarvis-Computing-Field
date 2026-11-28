@@ -134,7 +134,7 @@ def _safe_repair(command: list[str], cwd: Path | None, env: dict[str, str],
             updated["JARVIS_RECOVERY_TOOLCHAIN"] = "gcc-fallback"
             return retry, updated, "Retried with the installed ARM64 cross-GCC because the auto-selected LLVM compiler rejected source flags."
 
-    if failure == "memory-pressure" and attempt == 1 and executable in {"make", "gmake"}:
+    if failure == "memory-pressure" and attempt == 1 and executable in {"make", "gmake", "ndk-build", "ninja", "gradle", "gradlew"}:
         jobs = 0
         for index, item in enumerate(retry):
             if item.startswith("-j") and item[2:].isdigit():
@@ -142,8 +142,25 @@ def _safe_repair(command: list[str], cwd: Path | None, env: dict[str, str],
                 if jobs > 1:
                     retry[index] = "-j1"
                     break
+            if item == "--parallel" and index+1 < len(retry) and retry[index+1].isdigit():
+                jobs = int(retry[index+1])
+                if jobs > 1:
+                    retry[index+1] = "1"
+                    break
+            if item.startswith("--max-workers="):
+                try: jobs = int(item.split("=",1)[1])
+                except ValueError: jobs = 0
+                if jobs > 1:
+                    retry[index] = "--max-workers=1"
+                    break
+        if executable in {"gradle","gradlew"} and jobs == 0:
+            retry.append("--max-workers=1")
+            jobs = 2
+        if executable in {"ninja","ndk-build"} and jobs == 0:
+            retry.extend(["-j1"])
+            jobs = 2
         if jobs > 1:
-            return retry, updated, "Reduced parallel compilation from " + str(jobs) + " jobs to one after an out-of-memory diagnostic."
+            return retry, updated, "Reduced parallel build concurrency to one after an out-of-memory diagnostic."
 
     if failure == "stale-cmake-cache" and attempt == 1 and executable == "cmake":
         try:
