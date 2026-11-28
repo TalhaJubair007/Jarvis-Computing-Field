@@ -189,7 +189,11 @@ test("dispatch targets the universal workflow and ignores a stale legacy workflo
     assert.equal(payload.inputs.mode, "auto");
     assert.equal(payload.inputs.kernel_toolchain, "auto");
     assert.equal(payload.inputs.root_manager, "auto");
-    assert.equal(payload.inputs.advanced_options_json, "{}");
+    const guided = JSON.parse(payload.inputs.advanced_options_json);
+    assert.equal(guided.manager.implementation, "auto");
+    assert.equal(guided.manager.switch_policy, "preserve");
+    assert.equal(guided.susfs.enabled, false);
+    assert.equal(guided.susfs.kernel_version, "latest");
     assert.equal(result.dispatched, true);
   } finally {
     globalThis.fetch = originalFetch;
