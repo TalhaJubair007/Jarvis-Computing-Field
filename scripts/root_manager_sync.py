@@ -451,7 +451,7 @@ class TelegramChannelParser(html.parser.HTMLParser):
             self.current={
                 "post":attrs.get("data-post",""),
                 "text":[],"documents":[],"links":[],"date":"",
-                "filename_candidates":[]
+                "filename_candidates":[],"raw_text":[]
             }
             self.div_stack=["message"]
             self.text_depth=0
@@ -482,6 +482,7 @@ class TelegramChannelParser(html.parser.HTMLParser):
     def handle_data(self,data):
         if self.current is None:
             return
+        self.current["raw_text"].append(data)
         if self.text_depth:
             self.current["text"].append(data)
         if self.doc_depth:
@@ -627,41 +628,70 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_]{3,64}",channel_name):
         die("Invalid KernelSU Next CI channel URL.")
     preview="https://t.me/s/"+channel_name
-    request=urllib.request.Request(preview,headers={"User-Agent":"Mozilla/5.0 (compatible; JarvisBuilder/1.0)","Accept":"text/html"})
-    try:
-        with urllib.request.urlopen(request,timeout=45) as response:
-            body=response.read(12*1024*1024+1)
-    except (urllib.error.URLError,TimeoutError,OSError) as exc:
-        die("Could not inspect KernelSU Next CI channel "+preview+": "+str(exc))
-    if len(body)>12*1024*1024:
-        die("Telegram CI channel preview exceeded the 12 MiB inspection limit.")
-    parser=TelegramChannelParser()
-    parser.feed(body.decode("utf-8","replace"))
-    parser.close()
+    all_posts=[]
+    before=""
+    pages=0
+    # Telegram's public preview is paginated. Search up to eight batches so a
+    # Normal release isn't missed merely because recent Spoofed posts filled
+    # the first page (or vice versa).
+    while pages<8:
+        page_url=preview+("?before="+before if before else "")
+        request=urllib.request.Request(page_url,headers={"User-Agent":"Mozilla/5.0 (compatible; JarvisBuilder/1.0)","Accept":"text/html"})
+        try:
+            with urllib.request.urlopen(request,timeout=45) as response:
+                body=response.read(12*1024*1024+1)
+        except (urllib.error.URLError,TimeoutError,OSError) as exc:
+            if pages==0:die("Could not inspect KernelSU Next CI channel "+preview+": "+str(exc))
+            break
+        if len(body)>12*1024*1024:
+            die("Telegram CI channel preview exceeded the 12 MiB inspection limit.")
+        parser=TelegramChannelParser()
+        parser.feed(body.decode("utf-8","replace"))
+        parser.close()
+        if not parser.posts:break
+        all_posts.extend(parser.posts)
+        ids=[]
+        for post in parser.posts:
+            match=re.search(r"/(\\d+)$",str(post.get("post","")))
+            if match:ids.append(int(match.group(1)))
+        if not ids:break
+        next_before=str(min(ids))
+        if next_before==before:break
+        before=next_before
+        pages+=1
+        # Stop once this variant has a complete post with an immutable commit
+        # or workflow link. Older pages are only needed for a missing variant.
+        found=False
+        for post in parser.posts:
+            combined=" ".join(post.get("raw_text",[])+post.get("text",[])+post.get("documents",[])+post.get("filename_candidates",[]))
+            low=combined.lower()
+            is_variant=("spoofed" in low) if variant=="spoofed" else ("spoofed" not in low and bool(re.search(r"(?i)normal|manager",low)))
+            has_manager=bool(re.search(r"(?i)kernel.?su.?next|manager",low))
+            has_link=any(re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/(?:commit|actions/runs)/",x,re.I) for x in post.get("links",[]))
+            if is_variant and has_manager and has_link:
+                found=True;break
+        if found:break
+    # Reuse the full parser result but preserve Telegram's newest-first order.
+    parser_posts=all_posts
     matches=[]
-    for post in parser.posts:
-        text_value=" ".join(" ".join(post["text"]+post["documents"]+post.get("filename_candidates",[])).split())
-        apk_match=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\.apk)",text_value)
-        if not apk_match and not re.search(r"(?i)CI Manager|Release Manager Build|Manager Build",text_value):
+    for post in parser_posts:
+        text_value=" ".join(" ".join(post.get("raw_text",[])+post["text"]+post["documents"]+post.get("filename_candidates",[])).split())
+        apk_candidates=re.findall(r"(?i)([A-Za-z0-9_.+-]*KernelSU[_-]Next[A-Za-z0-9_.+-]*\\.apk|[A-Za-z0-9_.+-]*manager[A-Za-z0-9_.+-]*\\.apk)",text_value)
+        apk_match=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\\.apk)",text_value)
+        if not apk_match and not apk_candidates and not re.search(r"(?i)\\bmanager\\b|#ci[_\\s-]?\\d+",text_value):
             continue
-        low=text_value.lower()
-        if apk_match and "spoofed" in apk_match.group(1).lower():
+        if re.search(r"(?i)spoofed",text_value) or any("spoofed" in x.lower() for x in apk_candidates):
             post_variant="spoofed"
-        elif apk_match:
-            post_variant="normal"
-        elif re.search(r"(?i)CI Manager\s*\(\s*SPOOFED BUILD\s*\)|Release Manager Build\s*\(\s*Spoofed\s*\)",text_value):
-            post_variant="spoofed"
-        elif re.search(r"(?i)CI Manager\s*\(\s*NORMAL BUILD\s*\)|Release Manager Build\s*\(\s*Normal\s*\)",text_value):
+        elif re.search(r"(?i)normal|release manager build|ci manager",text_value) or apk_candidates:
             post_variant="normal"
         else:
             continue
-        if post_variant!=variant:
-            continue
+        if post_variant!=variant:continue
         links=post["links"]
-        commit_url=next((x for x in links if re.search(r"github\.com/KernelSU-Next/KernelSU-Next/commit/[0-9a-f]{7,40}",x,re.I)),"")
-        run_url=next((x for x in links if re.search(r"github\.com/KernelSU-Next/KernelSU-Next/actions/runs/\d+",x,re.I)),"")
+        commit_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/commit/[0-9a-f]{7,40}",x,re.I)),"")
+        run_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/actions/runs/\\d+",x,re.I)),"")
         commit_match=re.search(r"/commit/([0-9a-f]{7,40})",commit_url,re.I)
-        run_match=re.search(r"/actions/runs/(\d+)",run_url)
+        run_match=re.search(r"/actions/runs/(\\d+)",run_url)
         run_id=run_match.group(1) if run_match else ""
         commit=commit_match.group(1) if commit_match else ""
         if run_id and len(commit)<40:
@@ -670,9 +700,9 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
                 commit=str(run_info.get("head_sha") or commit)
             except Exception:
                 pass
-        filename=apk_match.group(1) if apk_match else ""
-        build_match=re.search(r"_(\d+)-release\.apk",filename,re.I)
-        ci_match=re.search(r"#ci[_\s-]?(\d+)",text_value,re.I)
+        filename=apk_match.group(1) if apk_match else (apk_candidates[0] if apk_candidates else (post.get("filename_candidates") or [""])[0])
+        build_match=re.search(r"_(\\d+)-release\\.apk",filename,re.I)
+        ci_match=re.search(r"#ci[_\\s-]?(\\d+)",text_value,re.I)
         matches.append({
             "post":post["post"],"date":post["date"],"variant":variant,"filename":filename,
             "manager_build_number":build_match.group(1) if build_match else "",
@@ -680,17 +710,16 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             "commit":commit,"commit_url":commit_url,"workflow_run_id":run_id,
             "workflow_url":run_url,"text":text_value[:2400]
         })
-    if not matches:
-        die("No recent "+variant+" manager build was found in "+preview+". No different variant was substituted.")
-    # Telegram's public preview is ordered newest first.
-    selected=matches[0]
-    if len(selected["commit"])<7:
-        die("The latest selected CI post did not expose a source commit. Jarvis will not guess the manager revision.")
+    selected=next((item for item in matches if len(item.get("commit",""))>=7),None)
+    if selected is None:
+        raise SystemExit("ROOT MANAGER ERROR: The public CI channel was inspected across "+str(pages+1)+
+            " pages, but no "+variant+" Manager post with a verifiable source commit was found. "
+            "No other variant or stale release was substituted.")
     selected["source"]="telegram-ci"
     selected["channel_url"]=preview
+    selected["pages_searched"]=pages+1
     selected["upgrade_warning"]="Spoofed builds use a different package identity; switching or updating spoofed releases may require uninstalling the previous spoofed manager first."
     return selected
-
 
 def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) -> dict:
     if not run_id:
