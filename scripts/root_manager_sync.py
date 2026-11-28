@@ -221,7 +221,7 @@ def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
     if len(candidates)==1: return candidates[0]
     die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
 
-def wire_kernel_manager(root: Path, kernel_source: Path, manager: str) -> dict:
+def wire_kernel_manager(root: Path, kernel_source: Path, manager: str, allow_manager_switch: bool=False) -> dict:
     drivers=find_drivers(root)
     link=drivers/"kernelsu"
     previous={"state":"absent"}
@@ -230,8 +230,8 @@ def wire_kernel_manager(root: Path, kernel_source: Path, manager: str) -> dict:
         if link.resolve()!=kernel_source.resolve():
             existing=link.resolve()
             # Only retarget Jarvis-managed links; provider-owned integration is preserved.
-            if ".jarvis-root-managers" not in str(existing):
-                die("Provider already has a non-Jarvis KernelSU integration at "+str(link)+". It was not replaced.")
+            if ".jarvis-root-managers" not in str(existing) and not allow_manager_switch:
+                die("Provider already has a non-Jarvis KernelSU integration at "+str(link)+". It was preserved. An explicit manager selection is required to switch.")
             link.unlink()
             link.symlink_to(os.path.relpath(kernel_source,drivers),target_is_directory=True)
     elif link.exists():
@@ -551,7 +551,7 @@ def main():
                         index=next(i for i,line in enumerate(lines) if anchor in line)
                         compat.write_text("\n".join(lines[:index]).rstrip()+"\n",encoding="utf-8")
                         report["manager"]["bakasu_susfs_compatibility"]="Removed obsolete post-compatibility hard stop while preserving the earlier feature-detection logic."
-        driver=wire_kernel_manager(root,manager_kernel,selected)
+        driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch)
         version=compute_manager_version(repo_path,selected,branch)
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
