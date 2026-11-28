@@ -280,28 +280,33 @@ async function generateBuilderProject(env, userId, task, request) {
   catch { throw new Error("Jarvis's " + brain + " did not return a valid source-file package. No build was started."); }
   return { files: validateGeneratedProject(generated, task), summary: String(generated.summary || "").slice(0, 400) };
 }
-async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = null) {
+async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = null, attachedFile = null) {
   let plan;
+  let availableUploads = [];
+  let planningAnswer = "";
   if (resumed?.plan) {
     plan = resumed.plan;
   } else {
+    availableUploads = await listJarvisUploads(env,userId);
+    const attachmentContext = attachedFile ? [attachedFile] : uploadInventoryForPrompt(availableUploads);
     const planningPrompt = [
-      "You are the Jarvis build-lab router and dependency-discovery planner.",
-      "Return ONLY one JSON object, no markdown and no explanation.",
-      "Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version.",
-      "Do not invent URLs, releases, commits, repositories, features or versions. Only return links/versions the user actually supplied; leave unknown fields empty.",
-      "root_manager must be one of auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, apatch, magisk, kernelpatch, custom.",
-      "root_manager_mode is latest, latest-dev or ci-latest. Use ci-latest when the user asks for the newest KernelSU Next manager from its CI channel. Use latest for stable release tags. Use latest-dev only when the user asks for the development branch.",
-      "root_manager_variant is normal or spoofed only when the user explicitly chose one; otherwise leave it empty so Jarvis can ask when that manager has variants.",
-      "susfs_requested must be true when the user requests SUSFS. susfs_version is an exact version only when the user names one; otherwise latest.",
-      "A manager repository, setup helper or patch URL belongs in root_manager_url, not source_url. The kernel/ROM source link belongs in source_url if present. The gateway independently validates that all returned links occur in the user's message.",
-      "Do not invent a kernel defconfig or KPM subdirectory. Leave target empty unless explicitly supplied.",
-      "For Android app creation classify android-app. For Linux kernel source compilation classify kernel. For Zygisk native modules classify zygisk. For APatch/KernelPatch modules classify kpm. For script-only Magisk/KernelSU/APatch packages classify module-zip. Full AOSP/ROM requests classify aosp.",
-      "User request: " + redactBuildText(request).slice(0, 6500)
+      "You are Jarvis's autonomous build-lab lead. The user gives outcomes, not file paths. Discover, inspect, compare and choose the required inputs yourself.",
+      "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version.",
+      "You may choose source_url only from a URL in the user request or verified search references in this turn. Never invent a repository, release, branch, commit, package or version.",
+      "Search the ecosystems relevant to the target before declaring a source missing: official Git repositories, GitLab, android.googlesource, SourceForge, XDA, maintainer websites, release pages, Telegram channels/groups that are actual release sources and CI artifacts. Do not blindly privilege one host.",
+      "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. Prefer the explicitly attached file. Otherwise use a file only when the filename/type/context clearly matches this build goal or the user says uploaded/latest/this file. Never pick an unrelated upload.",
+      "If no input source exists, use the correct zero-source foundation. Android apps and module projects can be generated. Generic ARM64 Linux kernels can start from official upstream. Device-specific kernels and ROMs must never be represented as boot-ready without matching device kernel/device/vendor sources.",
+      "Root managers include KernelSU Next, KernelSU, BakaSU, SukiSU Nova, KOWSU, FinaSU, APatch, Magisk and KernelPatch. Distinguish kernel-side drivers from boot-image managers, KPM engines and manager APKs. Preserve detected integrations unless the user explicitly requests a switch.",
+      "root_manager_mode is latest, latest-dev or ci-latest. For KernelSU Next, use its current CI feed when the user asks for latest/newest. Choose root_manager_variant only when explicitly requested or when evidence confirms there is exactly one default; ask only when current evidence shows multiple non-equivalent variants.",
+      "For SUSFS, select the newest kernel patch version compatible with the exact kernel and manager integration. Keep the kernel patch version separate from the SUSFS userspace module version. Do not silently downgrade if the latest compatible version cannot be verified.",
+      "Do not invent a defconfig, Bazel target, lunch target or KPM subdirectory. Leave target blank for automatic source inspection.",
+      "Classify the requested outcome, not source availability. User request: " + redactBuildText(request).slice(0,6500),
+      "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(uploadInventoryForPrompt(attachmentContext)).slice(0,4500)
     ].join("\n");
-    const answer = await askJarvis(env, userId, planningPrompt, "reasoning", false);
-    try { plan = extractJsonObject(answer); }
-    catch { throw new Error("Jarvis couldn't parse the build plan. Try /build followed by a plain description of the project and any source links."); }
+    try { planningAnswer = await askJarvis(env,userId,planningPrompt,"reasoning",true); }
+    catch { planningAnswer = await askJarvis(env,userId,planningPrompt,"reasoning",false); }
+    try { plan = extractJsonObject(planningAnswer); }
+    catch { throw new Error("Jarvis's build planner could not produce a valid plan. Send the desired outcome in one sentence; no path or defconfig is required."); }
   }
 
   const allowedTasks = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
@@ -310,14 +315,21 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
 
   const urls = extractUrls(request);
   const selectedLinks = sourceAndManagerUrls(request, plan.source_url, plan.root_manager_url);
+  const marker = String(planningAnswer||"").lastIndexOf("Sources (Tavily Free)");
+  const verifiedSearchUrls = marker>=0 ? extractUrls(String(planningAnswer).slice(marker)) : [];
+  const chosenUpload = attachedFile || relevantUpload(availableUploads,request,plan.source_file_id);
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
   let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
   const validStoredUrl = value => {
     try { const u=new URL(value); return u.protocol==="https:" && !!u.hostname && !u.username && !u.password && (!u.port || u.port==="443"); }
     catch { return false; }
   };
-  if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url)))) source_url = "";
-  if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url)))) root_manager_url = "";
+  if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url) && !verifiedSearchUrls.includes(source_url)))) source_url = "";
+  if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url) && !verifiedSearchUrls.includes(root_manager_url)))) root_manager_url = "";
+  if (!source_url && chosenUpload && !urls.length) {
+    const signed = await signedJarvisUpload(env,userId,chosenUpload.id);
+    source_url = signed.url;
+  }
   if (root_manager_url && root_manager_url === source_url) {
     const at = String(request).indexOf(root_manager_url);
     const before = String(request).slice(Math.max(0, at-100), at).toLowerCase();
@@ -370,7 +382,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const android_version = String(plan.susfs_android_version || "").trim();
 
   if (task === "kernel" && !source_url && device && source_mode === "from-zero") {
-    return send(env, chatId, "I recognized the device-specific kernel request, but the supplied link is a root-manager source rather than the device kernel tree. A manager repository is not a replacement for the device kernel source, defconfig and vendor integration. Send the kernel/ROM package or say you want a generic upstream ARM64 kernel.");
+    return send(env, chatId, "I searched for a matching device kernel/device-tree/vendor source but could not verify one. I will not label a generic kernel as device-ready. The only remaining detail needed for a second source search is the exact device codename or model; a source path or defconfig is not required.");
   }
 
   if (task === "kernel" && root_manager === "kernelsu-next" && managerMode === "ci-latest" && !managerVariant) {
@@ -437,46 +449,65 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     (susfs_requested ? "\nSUSFS requested: " + susfs_version + " (the builder will verify the matching kernel branch and manager integration)." : "") +
     "\nUse /status to follow the build and /job <run-id> for details.");
 }
-async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
+async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, attachedFile = null) {
+  const availableUploads = await listJarvisUploads(env,userId);
+  const inventory = attachedFile ? [attachedFile] : uploadInventoryForPrompt(availableUploads);
   const prompt = [
-    "You are Jarvis's Security Lab agent. Classify the requested security assessment and select a safe test profile.",
-    "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), focus (short string), authorized_scope (boolean).",
-    "Use apk only for an Android APK file. Use source for a Git repository or source archive. Use web for an HTTPS website/origin. Use local-lab when no artifact/target is supplied or the user asks for a local practice lab.",
-    "Never invent a URL, branch, authorization or target. The exact URL is extracted separately from the user's text.",
-    "The current runner implements source static analysis, APK structural/signing metadata review, a low-impact single-origin web header/TLS configuration baseline, and harmless local scanner-validation fixtures. Do not claim it performs exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
-    "For web mode, set authorized_scope=true only when the user explicitly says it is their site/system or explicitly states permission/authorized scope. Otherwise false.",
-    "Choose the closest supported profile; do not ask the user to select scanners or tools.",
-    "User request: " + redactBuildText(request).slice(0, 4000)
+    "You are Jarvis's autonomous Security Lab lead. One command is the whole brief: inspect available files, select the supported analysis and execute it.",
+    "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), source_file_id (string or empty), target_url (string or empty), focus (short string), authorized_scope (boolean).",
+    "Use apk for a validated Android APK; source for a repository or source archive; web for one HTTPS website/origin; local-lab when no accessible target exists or the user requests a local training lab.",
+    "You may choose target_url only from the user request or verified search references in this turn. Never invent targets, URLs or authorization.",
+    "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. An explicitly attached file is the primary target. Otherwise select a file only when its name/type/context clearly matches the user's goal or the user says uploaded/latest/this file.",
+    "If the user names an open-source app/library but supplies no file, search maintainer repositories and release/source channels across GitHub, GitLab, SourceForge, XDA, official sites and relevant Telegram feeds. If no reliable source is found, choose local-lab and explain the real target was unavailable.",
+    "Supported tests: source static review, APK structure/manifest/permission/signing plus JADX/Apktool decompilation, low-impact single-origin website header/TLS baseline, and harmless generated local training fixtures. Never claim exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
+    "For web mode, authorized_scope=true only when the user explicitly establishes ownership or permission. If unclear, ask one scope confirmation; never scan by assumption.",
+    "Do not ask for tool selection or paths. Choose the closest safe profile.",
+    "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(inventory).slice(0,4500),
+    "User request: " + redactBuildText(request).slice(0,4000)
   ].join("\n");
-  const raw = await askJarvis(env, userId, prompt, "securityagent", false);
+  let raw;
+  try { raw=await askJarvis(env,userId,prompt,"securityagent",true); }
+  catch { raw=await askJarvis(env,userId,prompt,"securityagent",false); }
   let plan;
-  try { plan = extractJsonObject(raw); }
-  catch { throw new Error("Jarvis's Security Lab agent could not create a valid test plan. Describe the artifact or goal in one sentence and retry."); }
-  const allowed = new Set(["source", "apk", "web", "local-lab"]);
-  const targetType = String(plan.target_type || "local-lab").toLowerCase();
-  if (!allowed.has(targetType)) throw new Error("The Security Lab agent selected an unsupported test profile. No test was started.");
-  const targetUrl = sourceLinkFromText(request);
-  let sourceRef = String(plan.source_ref || "").trim();
-  if (sourceRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(sourceRef) || sourceRef.includes(".."))) sourceRef = "";
-  const explicitScope = /\b(?:my|our)\s+(?:website|site|domain|server|api|application|app|system|infrastructure)\b|\b(?:I|we)\s+own\s+(?:this\s+)?(?:website|site|domain|server|api|application|system)\b|\b(?:I|we)\s+have\s+(?:explicit\s+)?permission\s+to\s+(?:test|assess|scan)\b|\b(?:authorized|authorised|approved)\s+to\s+(?:test|assess|scan)\b/i.test(request);
-  if (targetType === "web" && (!targetUrl || !explicitScope)) {
-    return send(env, chatId, targetUrl
-      ? "Jarvis identified a website security baseline test, but I need one detail before contacting it: do you own this website or have permission to test it?"
-      : "Jarvis identified a website security baseline test, but no HTTPS origin URL was supplied. Send the URL and state that it is yours or you have permission to test it.");
+  try { plan=extractJsonObject(raw); }
+  catch { throw new Error("Jarvis's Security Lab brain could not create a valid plan. State the security goal in one sentence; paths and scanner choices are not needed."); }
+
+  const allowed=new Set(["source","apk","web","local-lab"]);
+  let targetType=String(plan.target_type||"local-lab").toLowerCase();
+  if(!allowed.has(targetType)) throw new Error("The Security Lab selected an unsupported profile. No test was started.");
+  const explicitUrl=sourceLinkFromText(request);
+  const verifiedMarker=String(raw||"").lastIndexOf("Sources (Tavily Free)");
+  const verifiedUrls=verifiedMarker>=0?extractUrls(String(raw).slice(verifiedMarker)):[];
+  let targetUrl=explicitUrl||String(plan.target_url||"").trim();
+  const selectedFile=attachedFile||relevantUpload(availableUploads,request,plan.source_file_id);
+  if(targetUrl && !extractUrls(request).includes(targetUrl) && !verifiedUrls.includes(targetUrl)) targetUrl="";
+  if(!targetUrl && selectedFile){
+    const signed=await signedJarvisUpload(env,userId,selectedFile.id);
+    targetUrl=signed.url;
+    targetType=inferSecurityFileType(signed.file);
   }
-  if ((targetType === "source" || targetType === "apk") && !targetUrl) {
-    return send(env, chatId, "Jarvis selected " + targetType + " analysis, but I don't see a source/archive/APK link. Paste the public download or repository link; a Git branch or commit is optional.");
+  if((targetType==="source"||targetType==="apk")&&!targetUrl) targetType="local-lab";
+
+  let sourceRef=String(plan.source_ref||"").trim();
+  if(sourceRef&&(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(sourceRef)||sourceRef.includes("..")))sourceRef="";
+  const explicitScope=/\\b(?:my|our)\\s+(?:website|site|domain|server|api|application|app|system|infrastructure)\\b|\\b(?:I|we)\\s+own\\s+(?:this\\s+)?(?:website|site|domain|server|api|application|system)\\b|\\b(?:I|we)\\s+have\\s+(?:explicit\\s+)?permission\\s+to\\s+(?:test|assess|scan)\\b|\\b(?:authorized|authorised|approved)\\s+to\\s+(?:test|assess|scan)\\b/i.test(request);
+  if(targetType==="web"&&(!targetUrl||!explicitScope)){
+    return send(env,chatId,targetUrl
+      ?"Jarvis identified a website baseline test, but needs one safety confirmation: do you own this site or have permission to test it?"
+      :"Jarvis identified a website baseline test, but no HTTPS origin was verified. Add the origin and confirm ownership/permission in the same command.");
   }
-  const inputs = {
-    target_type: targetType,
-    target_url: targetUrl,
-    source_ref: sourceRef,
-    authorized_scope: targetType === "web" ? "true" : "false",
-    request: redactBuildText(request).slice(0, 1800)
+  const inputs={
+    target_type:targetType,
+    target_url:targetUrl||"",
+    source_ref:sourceRef,
+    authorized_scope:targetType==="web"?"true":"false",
+    request:redactBuildText(request).slice(0,1800)
   };
-  await dispatch(env, "jarvis-security-lab.yml", inputs, false);
-  const desc = targetType === "local-lab" ? "a generated local training fixture" : (targetType + " target " + targetUrl);
-  return send(env, chatId, "Jarvis Security Lab selected its " + targetType + " test profile and queued the assessment.\\nTarget: " + desc + "\\nFocus: " + String(plan.focus || "automatic security review").slice(0, 300) + "\\nThe workflow will produce evidence, severity counts, remediation notes and a SHA-256 report checksum. Use /status for the run and /job <run-id> for details.");
+  await dispatch(env,"jarvis-security-lab.yml",inputs,false);
+  const desc=targetType==="local-lab"
+    ? (selectedFile||explicitUrl?"local training fixture (no accessible target was verified)":"local training fixture generated from zero")
+    : (selectedFile?"private Jarvis upload "+String(selectedFile.filename||"source file"):targetType+" target "+targetUrl);
+  return send(env,chatId,"Jarvis Security Lab selected its "+targetType+" profile and queued the assessment.\\nTarget: "+desc+"\\nFocus: "+String(plan.focus||"automatic security review").slice(0,300)+"\\nThe workflow will produce evidence, severity counts, remediation notes and a SHA-256 report checksum. Use /status for the run and /job <run-id> for details.");
 }
 async function askJarvis(env, userId, prompt, task, research) {
   if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
@@ -516,8 +547,8 @@ function help() {
     "/build create a Zygisk module from zero",
     "Jarvis selects the engineering brain, discovers relevant maintainer releases/CI sources across Git, GitLab and Telegram, compares versions and applies compatible changes additively.",
     "",
-    "Security Lab: /securitylab <describe what to audit or test; include a source, APK or website link when relevant>",
-    "It selects source review, APK review, authorized website baseline or a generated local practice lab automatically.",
+    "Security Lab: /securitylab <one command describing the goal>. Attach a file or mention a public target when available; Jarvis searches saved uploads and relevant sources automatically.",
+    "With no target it creates and audits a harmless local training fixture. Website checks still require explicit ownership/permission.",
     "Shortcuts: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
     "Build status: /status. Details: /job <run-id>.",
     "",
@@ -590,7 +621,8 @@ async function handleText(env, message) {
   const fromId = String(message.from?.id || "");
   const chatId = message.chat?.id;
   if (!fromId || fromId !== String(env.TELEGRAM_OWNER_ID) || String(chatId) !== String(env.TELEGRAM_OWNER_ID) || message.chat?.type !== "private") return;
-  const raw = String(message.text || "").trim();
+  const raw = String(message.text || message.caption || "").trim();
+  const attachment = message._jarvisUpload || null;
   if (!raw) return;
   const firstSpace = raw.indexOf(" ");
   let command = (firstSpace < 0 ? raw : raw.slice(0, firstSpace)).split("@")[0].toLowerCase();
@@ -605,11 +637,11 @@ async function handleText(env, message) {
   }
   if (command === "/build") {
     if (!argument) return send(env, chatId, "Tell Jarvis what to build. You can include a public Git, SourceForge, Dropbox, Google Drive or direct archive link. Example: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip. For a clean project: /build create an Android app from zero.");
-    return buildFromNaturalLanguage(env, fromId, chatId, argument);
+    return buildFromNaturalLanguage(env, fromId, chatId, argument, null, attachment);
   }
   if (command === "/securitylab") {
-    if (!argument) return send(env, chatId, "Describe what you want tested. Examples: /securitylab audit this APK https://example.org/app.apk ; /securitylab audit my source https://example.org/project.zip ; /securitylab check my website security headers https://example.org ; /securitylab create a local security testing lab.");
-    return runSecurityLabFromNaturalLanguage(env, fromId, chatId, argument);
+    const goal = argument || (attachment ? "Audit this attached Android/source artifact automatically." : "Create and run a harmless local Security Lab training fixture from zero.");
+    return runSecurityLabFromNaturalLanguage(env, fromId, chatId, goal, attachment);
   }
   const args = parseArgs(argument);
   if (command === "/aosp") {
@@ -629,19 +661,19 @@ Goal: ${goal}
 Use /status to monitor it.`);
   }
   if (command === "/kernelrepo") {
-    if (!argument) throw new Error("Usage: /kernelrepo <source link> [optional device/branch details]. You no longer need to know the defconfig.");
-    return buildFromNaturalLanguage(env, fromId, chatId, "Build an ARM64 Linux kernel from this source. Discover the right device config automatically; do not guess one. " + argument);
+    const goal = "Build or inspect an ARM64 kernel. Discover the device profile, compatible maintainer source, defconfig and compiler automatically from available uploads and relevant upstream/maintainer sources. If no device source is verifiable, clearly distinguish a generic upstream baseline from a device-ready build. " + argument;
+    return buildFromNaturalLanguage(env, fromId, chatId, goal, null, attachment);
   }
   if (command === "/zygiskrepo") {
-    if (!argument) throw new Error("Usage: /zygiskrepo <source link>. A branch is optional.");
-    return buildFromNaturalLanguage(env, fromId, chatId, "Build a Zygisk native module from this source. Use arm64-v8a by default. " + argument);
+    const goal = "Build or inspect a Zygisk native module. Use matching uploaded/project sources if available; otherwise create a minimal functional starter from zero. Use arm64-v8a by default. " + argument;
+    return buildFromNaturalLanguage(env, fromId, chatId, goal, null, attachment);
   }
   if (command === "/kpmrepo") {
-    if (!argument) throw new Error("Usage: /kpmrepo <source link> [optional KPM project folder].");
-    return buildFromNaturalLanguage(env, fromId, chatId, "Build an APatch KernelPatch KPM from this source. Discover the KPM project automatically. " + argument);
+    const goal = "Build or inspect an APatch/KernelPatch KPM. Discover the module project and compatible build entry point from uploaded files/source; if no source exists, generate a minimal KPM starter from zero. " + argument;
+    return buildFromNaturalLanguage(env, fromId, chatId, goal, null, attachment);
   }
   if (command === "/modulezip") {
-    return buildFromNaturalLanguage(env, fromId, chatId, "Build a Magisk or KernelSU module ZIP. If no source link is present, create a clean starter module from zero. " + argument);
+    return buildFromNaturalLanguage(env, fromId, chatId, "Build a Magisk, KernelSU, APatch or compatible module ZIP. Discover existing source files automatically; if no source exists, create a clean starter module from zero. " + argument, null, attachment);
   }
   if (command === "/task") {
     const m = argument.match(/^(\S+)\s+([\s\S]+)$/);
@@ -668,10 +700,19 @@ async function processUpdate(env, update) {
     return;
   }
   const message = update?.message;
-  if (!message || !message.text) return;
+  if (!message) return;
   if (String(message.from?.id || "") !== String(env.TELEGRAM_OWNER_ID) || String(message.chat?.id || "") !== String(env.TELEGRAM_OWNER_ID) || message.chat?.type !== "private") return;
+  const descriptor=telegramAttachmentDescriptor(message);
+  const textContent=String(message.text || message.caption || "").trim();
+  if(!textContent && !descriptor) return;
   try { await tg(env, "sendChatAction", { chat_id: message.chat?.id, action: "typing" }); } catch {}
-  try { await handleText(env, message); }
+  try {
+    if(descriptor) {
+      message._jarvisUpload=await uploadTelegramAttachment(env,message.from.id,descriptor);
+      if(!message.text && !message.caption) message.text="/securitylab audit this attached artifact";
+    }
+    await handleText(env, message);
+  }
   catch (e) {
     try { await send(env, message.chat?.id, "Request failed: " + String(e?.message || e).slice(0, 900)); }
     catch (sendError) { console.error("Telegram reply failed", String(sendError).slice(0, 200)); }
