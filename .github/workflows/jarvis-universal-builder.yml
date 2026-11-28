@@ -242,7 +242,7 @@ jobs:
               echo "Paste a repository or download link, or choose From zero." >&2
               exit 2
             fi
-            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
+            python3 scripts/recovery_engine.py --context source-intake --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-source-intake.json" --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
           elif [[ "$EFFECTIVE_SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
@@ -253,11 +253,11 @@ jobs:
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
+                python3 scripts/recovery_engine.py --context zygisk-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zygisk-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
+                python3 scripts/recovery_engine.py --context kpm-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kpm-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kernel)
@@ -285,7 +285,7 @@ jobs:
                 fi
                 MAJOR="${KERNEL_VERSION%%.*}"
                 URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
-                python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
+                python3 scripts/recovery_engine.py --context generic-kernel-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
@@ -334,7 +334,7 @@ jobs:
               if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ROOT_ARGS+=(--susfs-enabled)
               fi
-              python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
+              python3 scripts/recovery_engine.py --context root-manager-sync --log "$RUNNER_TEMP/prep-reports/root-manager-sync.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager.json" --retries 2 -- python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
               mkdir -p "$RUNNER_TEMP/prep-reports"
               printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
@@ -344,9 +344,9 @@ jobs:
           except Exception: print("kernelsu-next")
           PY
           )"
-                python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
+                python3 scripts/recovery_engine.py --context kernel-feature-adaptation --log "$RUNNER_TEMP/prep-reports/kernel-adaptation.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-adaptation.json" --retries 1 -- python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
                   --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
-                  --susfs-version "$SUSFS_VERSION" --userspace-version "$SUSFS_USERSPACE_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               fi
             else
@@ -384,6 +384,31 @@ jobs:
           tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
           test -s "$RUNNER_TEMP/source-tree.tar"
           test -s "$RUNNER_TEMP/prep-reports/advanced-options.json"
+      - name: Mandatory source and preparation self-check
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/source" "$RUNNER_TEMP/prep-reports" <<'PY'
+          import json,sys,pathlib,hashlib
+          source=pathlib.Path(sys.argv[1]); reports=pathlib.Path(sys.argv[2])
+          result={"source_exists":source.is_dir(),"file_count":0,"broken_symlinks":[],"recovery_reports":[],"status":"passed"}
+          if source.is_dir():
+              items=list(source.rglob("*"))
+              result["file_count"]=sum(p.is_file() for p in items)
+              result["broken_symlinks"]=[str(p.relative_to(source)) for p in items if p.is_symlink() and not p.exists()]
+          for p in sorted(reports.glob("recovery-*.json")):
+              try:
+                  d=json.loads(p.read_text())
+                  result["recovery_reports"].append({"file":p.name,"status":d.get("status"),"attempts":d.get("attempts"),"events":len(d.get("events",[]))})
+              except Exception as exc:
+                  result["recovery_reports"].append({"file":p.name,"status":"unreadable","error":str(exc)[:200]})
+          if not result["source_exists"] or not result["file_count"] or result["broken_symlinks"]:
+              result["status"]="failed"
+          (reports/"source-self-check.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          if result["status"]!="passed": raise SystemExit("Mandatory source self-check failed.")
+          PY
+
       - name: Upload source inspection
         uses: actions/upload-artifact@v4
         with:
