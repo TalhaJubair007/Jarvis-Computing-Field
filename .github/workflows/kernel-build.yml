@@ -199,6 +199,7 @@ jobs:
       - name: Detect, preserve or synchronize root manager integrations
         env:
           GOAL: ${{ inputs.goal }}
+          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           ADV="$RUNNER_TEMP/prep/advanced-options.json"
@@ -265,11 +266,23 @@ jobs:
           [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ARGS+=(--skip-manager-apk)
           [[ "$SWITCH_POLICY" != "replace" && "$SWITCH_POLICY" != "additive" && "$ALLOW_MANAGER_SWITCH" != "true" ]] || ARGS+=(--allow-manager-switch)
           [[ "$SUSFS" != "true" && ! "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]] || ARGS+=(--susfs-enabled)
+          if [[ "$MODE" == "inspect" ]]; then ARGS+=(--inspect-only); fi
           python3 scripts/recovery_engine.py --context root-manager-sync \
             --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-manager.json" \
             --retries 2 -- python3 scripts/root_manager_sync.py "${ARGS[@]}"
           printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep/kernel-adaptation.json"
-          if [[ "$SUSFS" == "true" || "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]]; then
+          if [[ "$MODE" == "inspect" ]]; then
+            python3 - "$RUNNER_TEMP/prep/kernel-adaptation.json" "$SUSFS" "$GOAL" <<'PY'
+          import json,re,sys,pathlib
+          requested=sys.argv[2].lower()=="true" or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",sys.argv[3]))
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({
+              "status":"inspection-only",
+              "inspection":{"requested_features":{"susfs":requested}},
+              "changes":[{"status":"planned-not-applied","feature":"SUSFS"}] if requested else [],
+              "mutations_performed":False
+          },indent=2),encoding="utf-8")
+          PY
+          elif [[ "$SUSFS" == "true" || "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]]; then
             ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep/root-manager-report.json" <<'PY'
           import json,sys
           print(json.load(open(sys.argv[1])).get("manager",{}).get("id","kernelsu-next"))
