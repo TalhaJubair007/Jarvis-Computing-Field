@@ -360,7 +360,7 @@ class ArtifactSelfCheckTests(unittest.TestCase):
                 target=root/abi/"libsample.so"
                 target.parent.mkdir(parents=True,exist_ok=True)
                 data=bytearray(20)
-                data[:4]=b"\\x7fELF"
+                data[:4]=b"\x7fELF"
                 data[4]=elf_class
                 data[5]=1
                 data[18:20]=machine.to_bytes(2,"little")
@@ -375,7 +375,7 @@ class ArtifactSelfCheckTests(unittest.TestCase):
             root=Path(tmp)
             target=root/"armeabi-v7a"/"libsample.so"
             target.parent.mkdir(parents=True)
-            data=bytearray(20);data[:4]=b"\\x7fELF";data[4]=2;data[5]=1
+            data=bytearray(20);data[:4]=b"\x7fELF";data[4]=2;data[5]=1
             data[18:20]=(40).to_bytes(2,"little")
             target.write_bytes(data)
             result=recovery.validate_artifacts("zygisk",root)
