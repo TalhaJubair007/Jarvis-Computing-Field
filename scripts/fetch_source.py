@@ -71,7 +71,8 @@ def normalize_download_url(raw: str) -> str:
     if host == "sourceforge.net":
         folder_match = re.match(r"^/projects/[^/]+/files(?:/.*)?/$", path)
         file_match = re.match(r"^/projects/[^/]+/files/.+", path)
-        if file_match and not folder_match and not path.endswith("/download"):
+        is_file_path = bool(Path(path.rstrip("/")).suffix) or path.endswith("/download")
+        if file_match and not folder_match and is_file_path and not path.endswith("/download"):
             path = path.rstrip("/") + "/download"
     if host.endswith("dropbox.com"):
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
@@ -275,6 +276,11 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
     if (initial.hostname or "").lower() != "sourceforge.net":
         return url
     base_path, is_folder = sourceforge_entry_path(url)
+    # SourceForge folder URLs sometimes omit the final slash. Extensionless
+    # paths below /files/ are treated as folders; filenames retain their suffix.
+    if not is_folder and not Path(base_path.rstrip("/")).suffix:
+        base_path = base_path.rstrip("/") + "/"
+        is_folder = True
     if not is_folder or not re.match(r"^/projects/[^/]+/files/", base_path):
         return url
 
@@ -282,7 +288,8 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
     if not project_match:
         return url
     project = project_match.group(1)
-    queue = [(url, 0)]
+    normalized_folder_url = urllib.parse.urlunsplit(("https", "sourceforge.net", base_path, "", ""))
+    queue = [(normalized_folder_url, 0)]
     visited, collected_files = set(), []
     folder_errors = []
     while queue:
