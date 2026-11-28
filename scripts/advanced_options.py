@@ -308,6 +308,7 @@ def main() -> None:
             "security_include_evidence":"JARVIS_SECURITY_INCLUDE_EVIDENCE",
             "security_network_policy":"JARVIS_SECURITY_NETWORK_POLICY",
             "web_timeout_seconds":"JARVIS_SECURITY_WEB_TIMEOUT",
+            "source_max_gb":"JARVIS_SOURCE_MAX_GB",
         }
         with Path(args.github_env).open("a",encoding="utf-8") as env:
             env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\n")
