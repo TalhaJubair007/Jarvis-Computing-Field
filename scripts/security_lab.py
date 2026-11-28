@@ -36,15 +36,27 @@ def safe_read(path: Path, max_file_bytes: int = MAX_FILE):
     except (OSError, UnicodeError):
         return None
 
-def dependency_manifest_review(root: Path, findings) -> dict:
-    """Check dependency manifest pinning. This is not a CVE or malware audit."""
+def dependency_manifest_review(root: Path, findings, max_file_bytes: int = MAX_FILE):
+    """Check dependency pinning without reading manifests beyond the scan byte limit."""
     manifests = [
         root/"package.json", root/"requirements.txt", root/"pyproject.toml",
-        root/"Cargo.toml", root/"go.mod"
+        root/"Cargo.toml", root/"go.mod", root/"build.gradle", root/"build.gradle.kts",
+        root/"settings.gradle", root/"settings.gradle.kts"
     ]
     manifests = [p for p in manifests if p.is_file()]
     reviewed = 0
     unpinned = 0
+    oversized = []
+
+    def read_manifest(path: Path):
+        try:
+            size=path.stat().st_size
+            if size>max_file_bytes:
+                oversized.append({"path":path.relative_to(root).as_posix(),"size_bytes":size,"limit_bytes":max_file_bytes})
+                return None
+            return path.read_text(encoding="utf-8",errors="replace")
+        except OSError:
+            return None
 
     def note(path, line, name, version):
         nonlocal unpinned
@@ -56,45 +68,49 @@ def dependency_manifest_review(root: Path, findings) -> dict:
 
     package = root/"package.json"
     if package.is_file():
-        try:
-            data=json.loads(package.read_text(encoding="utf-8",errors="replace"))
-            for section in ("dependencies","devDependencies","optionalDependencies","peerDependencies"):
-                for name,version in (data.get(section,{}) or {}).items():
-                    value=str(version).strip()
-                    if value and not re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?",value):
-                        note(package,1,name,value)
-            reviewed += 1
-        except (OSError,ValueError,AttributeError):
-            pass
+        raw=read_manifest(package)
+        if raw is not None:
+            try:
+                data=json.loads(raw)
+                for section in ("dependencies","devDependencies","optionalDependencies","peerDependencies"):
+                    for name,version in (data.get(section,{}) or {}).items():
+                        value=str(version).strip()
+                        if value and not re.fullmatch(r"v?\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9.-]+)?",value):
+                            note(package,1,name,value)
+                reviewed += 1
+            except (ValueError,AttributeError,TypeError):
+                pass
 
     requirements = root/"requirements.txt"
     if requirements.is_file():
-        try:
-            for number,line in enumerate(requirements.read_text(encoding="utf-8",errors="replace").splitlines(),1):
+        raw=read_manifest(requirements)
+        if raw is not None:
+            for number,line in enumerate(raw.splitlines(),1):
                 item=line.strip()
                 if not item or item.startswith(("#","-")) or item.startswith(("http://","https://")):
                     continue
                 if "==" not in item and "===" not in item and "@ sha256:" not in item:
                     note(requirements,number,item.split(";",1)[0],item)
             reviewed += 1
-        except OSError:
-            pass
 
     for name in ("build.gradle","build.gradle.kts","settings.gradle","settings.gradle.kts"):
         path=root/name
         if path.is_file():
-            try:
-                text=path.read_text(encoding="utf-8",errors="replace")
-                for number,line in enumerate(text.splitlines(),1):
-                    match=re.search(r"(?i)(?:implementation|api|compileOnly|runtimeOnly|classpath)\s*\(?\s*['\"]([^'\"]+:([^'\"]+))['\"]",line)
-                    if match and re.search(r"(?:\+|SNAPSHOT|latest|\*)",match.group(2),re.I):
-                        note(path,number,match.group(1),match.group(2))
-                reviewed += 1
-            except OSError:
-                pass
-    return {"manifests_reviewed":reviewed,"unpinned_dependencies":unpinned,
-            "note":"Version pinning heuristics only; this scan does not check known CVEs or query an external vulnerability database."}
-
+            raw=read_manifest(path)
+            if raw is None:
+                continue
+            for number,line in enumerate(raw.splitlines(),1):
+                match=re.search(r"(?i)(?:implementation|api|compileOnly|runtimeOnly|classpath)\\s*\\(?\\s*['\\\"]([^'\\\"]+:([^'\\\"]+))['\\\"]",line)
+                if match and re.search(r"(?:\\+|SNAPSHOT|latest|\\*)",match.group(2),re.I):
+                    note(path,number,match.group(1),match.group(2))
+            reviewed += 1
+    return {
+        "manifests_reviewed":reviewed,
+        "unpinned_dependencies":unpinned,
+        "oversized_manifests_skipped":oversized,
+        "max_manifest_bytes":max_file_bytes,
+        "note":"Version pinning heuristics only; this scan does not check known CVEs or query an external vulnerability database."
+    }
 
 def source_scan(root: Path, max_files: int = MAX_FILES, max_file_bytes: int = MAX_FILE,
                 secret_scan: bool = True, android_manifest: bool = True,
@@ -123,7 +139,7 @@ def source_scan(root: Path, max_files: int = MAX_FILES, max_file_bytes: int = MA
         if len(files)>max_files: break
     manifest_files=[root/"package.json",root/"requirements.txt",root/"pyproject.toml",root/"Cargo.toml",root/"go.mod"]
     manifests=[p.relative_to(root).as_posix() for p in manifest_files if p.is_file()]
-    dependency_findings = dependency_manifest_review(root,findings) if dependency_scan else {"manifests_reviewed":0,"unpinned_dependencies":0}
+    dependency_findings = dependency_manifest_review(root,findings,max_file_bytes=max_file_bytes) if dependency_scan else {"manifests_reviewed":0,"unpinned_dependencies":0,"oversized_manifests_skipped":[],"max_manifest_bytes":max_file_bytes}
     if android_manifest:
       for p in root.rglob("AndroidManifest.xml"):
         if any(part in SKIP for part in p.parts): continue
