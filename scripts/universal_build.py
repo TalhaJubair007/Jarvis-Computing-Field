@@ -115,6 +115,7 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
         raise RuntimeError("Invalid Kleaf target. Use an exact //package:target label discovered from the source.")
     launcher=src/"tools/bazel"
     if launcher.is_file():
+        launcher.chmod(launcher.stat().st_mode | 0o111)
         command=[str(launcher)]
     elif shutil.which("bazel"):
         command=[shutil.which("bazel")]
