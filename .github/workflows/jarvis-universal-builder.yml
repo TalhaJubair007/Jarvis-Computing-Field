@@ -366,8 +366,9 @@ jobs:
               echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
               INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                 --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
-                --manager-variant "$ROOT_MANAGER_VARIANT" --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
+                --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
                 --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
+              [[ "$ROOT_MANAGER_VARIANT" == "auto" ]] || INSPECT_MANAGER_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT")
               if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 INSPECT_MANAGER_ARGS+=(--susfs-enabled)
               fi
