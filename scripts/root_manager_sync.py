@@ -335,6 +335,11 @@ def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
     die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
 
 def wire_kernel_manager(root: Path, kernel_source: Path, manager: str, allow_manager_switch: bool=False) -> dict:
+    detected=find_existing(root)
+    if detected["manager"] not in {"none",manager} and not allow_manager_switch:
+        die("The provider already contains "+detected["manager"]+". The requested "+manager+
+            " integration was not substituted because manager switching is disabled. "
+            "Use the explicit replace/additive policy to authorize a switch; the provider manager was preserved.")
     drivers=find_drivers(root)
     link=drivers/"kernelsu"
     previous={"state":"absent"}
