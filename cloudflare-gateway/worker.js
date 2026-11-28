@@ -256,7 +256,7 @@ function validateGeneratedProject(payload, task) {
   if (task === "kpm" && (!has(/^kpms\/jarvis-generated\/Makefile$/) || !has(/^kpms\/jarvis-generated\/jarvis_generated\.c$/) || !has(/^kpms\/jarvis-generated\/jarvis_generated\.lds$/))) throw new Error("Generated KPM overlay is missing its dedicated Jarvis project files.");
   return clean;
 }
-async function generateBuilderProject(env, userId, task, request) {
+async function generateBuilderProject(env, userId, task, request, advancedOptions = {}) {
   const brain = task === "android-app" ? "appbuilder" : "modulebuilder";
   const rules = {
     "android-app": "Generate a real, compact Android application implementing the user's requested MVP, not a hello-world placeholder. Use Java, Gradle Kotlin DSL, Android Gradle Plugin 8.9.1, Gradle 8.13, JDK 17, compileSdk 36 and minSdk 23. No third-party libraries unless required. Include settings.gradle.kts, root build.gradle.kts, app/build.gradle.kts, AndroidManifest.xml, Activity source and any resources. The app must compile.",
@@ -270,6 +270,8 @@ async function generateBuilderProject(env, userId, task, request) {
     '{"files":[{"path":"relative/path","content":"complete file contents"}],"summary":"short summary"}',
     "Maximum 12 files and 14 KB total UTF-8 source. No secrets, credentials, tokens, private keys, .env files, workflow files or binaries.",
     "Do not create flash/install commands, raw partition writes, exploit code, persistence or destructive behavior. Source will be independently reviewed and compiled.",
+    "Before returning, perform a complete source self-review: check imports, symbols, filenames, Gradle/NDK compatibility, manifest declarations, ABI names, linker settings, KPM conventions, script syntax, idempotency and packaging layout. Correct any issues you find before returning the JSON. Do not claim the source has compiled; the execution pipeline will compile, test and independently validate artifacts.",
+    "Respect explicit guided selections in this JSON. Missing fields mean Autopilot should choose the best compatible default. GUIDED OPTIONS: " + JSON.stringify(advancedOptions).slice(0,3500),
     rules[task],
     "User's requested project:",
     redactBuildText(request).slice(0, 2200)
@@ -291,7 +293,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     const attachmentContext = attachedFile ? [attachedFile] : uploadInventoryForPrompt(availableUploads);
     const planningPrompt = [
       "You are Jarvis's autonomous build-lab lead. The user gives outcomes, not file paths. Discover, inspect, compare and choose the required inputs yourself.",
-      "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version.",
+      "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version, advanced_options (optional object).",
       "You may choose source_url only from a URL in the user request or verified search references in this turn. Never invent a repository, release, branch, commit, package or version.",
       "Search the ecosystems relevant to the target before declaring a source missing: official Git repositories, GitLab, android.googlesource, SourceForge, XDA, maintainer websites, release pages, Telegram channels/groups that are actual release sources and CI artifacts. Do not blindly privilege one host.",
       "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. Prefer the explicitly attached file. Otherwise use a file only when the filename/type/context clearly matches this build goal or the user says uploaded/latest/this file. Never pick an unrelated upload.",
@@ -300,6 +302,8 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       "root_manager_mode is latest, latest-dev or ci-latest. For KernelSU Next, use its current CI feed when the user asks for latest/newest. Choose root_manager_variant only when explicitly requested or when evidence confirms there is exactly one default; ask only when current evidence shows multiple non-equivalent variants.",
       "For SUSFS, select the newest kernel patch version compatible with the exact kernel and manager integration. Keep the kernel patch version separate from the SUSFS userspace module version. Do not silently downgrade if the latest compatible version cannot be verified.",
       "Do not invent a defconfig, Bazel target, lunch target or KPM subdirectory. Leave target blank for automatic source inspection.",
+      "Populate advanced_options only for explicit user preferences or compatibility constraints. Supported grouped areas are kernel (build_system, defconfig, bazel_target, build_script, config_policy, config_fragments, config_overrides, toolchain, compiler_version, compiler_url, compiler_sha256, llvm_ias, lto, jobs, ccache, make_args, cross_compile, cross_compile_arm32, extra_env), manager (implementation, ref, mode, variant, variant_id, source_url, apk_url, ci_channel, switch_policy, allow_switch), susfs (enabled, kernel_version, userspace_version, android_version, branch, method, source_url, source_ref, compatibility_repo, userspace_repo), android (framework, language, min_sdk, target_sdk, gradle_version, ndk_version), and security (profile, depth, network_policy, review, decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence). Include only schema-supported values; omit guesses and keep missing fields automatic.",
+      "The execution contract is mandatory: inspect source/configuration before mutation; validate after every preparation/build stage; inspect compiler and test output; attempt bounded safe repairs; rerun the failed stage; validate the resulting artifacts and hashes. Never report success until the final artifact self-check passes. Preserve provider code/config unless a guided replace policy explicitly authorizes a change.",
       "Classify the requested outcome, not source availability. User request: " + redactBuildText(request).slice(0,6500),
       "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(uploadInventoryForPrompt(attachmentContext)).slice(0,4500)
     ].join("\n");
@@ -309,6 +313,10 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     catch { throw new Error("Jarvis's build planner could not produce a valid plan. Send the desired outcome in one sentence; no path or defconfig is required."); }
   }
 
+  const advancedOptions = plan.advanced_options && typeof plan.advanced_options === "object" && !Array.isArray(plan.advanced_options)
+    ? plan.advanced_options : {};
+  const advancedOptionsJson = JSON.stringify(advancedOptions);
+  if (advancedOptionsJson.length > 22000) throw new Error("Jarvis's guided compatibility settings exceeded the safe size limit. The build was not dispatched.");
   const allowedTasks = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
   const task = String(plan.task || "").toLowerCase();
   if (!allowedTasks.has(task)) throw new Error("Jarvis couldn't identify the build type. Say Android app, kernel, Zygisk, KPM, module ZIP or AOSP in your request.");
@@ -342,7 +350,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   let generated_files_json = "";
   let generationSummary = "";
   if (!source_url && ["android-app", "module-zip", "zygisk", "kpm"].includes(task)) {
-    const generated = await generateBuilderProject(env, userId, task, request);
+    const generated = await generateBuilderProject(env, userId, task, request, plan.advanced_options || {});
     generated_files_json = JSON.stringify({ files: generated.files, summary: generated.summary });
     source_mode = "generated";
     generationSummary = generated.summary;
@@ -432,7 +440,8 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     root_manager_variant: task === "kernel" ? (managerVariant || "auto") : "auto",
     susfs_requested: task === "kernel" ? String(susfs_requested) : "false",
     susfs_version,
-    susfs_android_version: android_version
+    susfs_android_version: android_version,
+    advanced_options_json: advancedOptionsJson
   };
   await dispatch(env, "jarvis-universal-builder.yml", inputs, false);
   const sourceDescription = source_url ? "the supplied public repository/archive/download link" :
@@ -462,6 +471,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
     "Supported tests: source static review, APK structure/manifest/permission/signing plus JADX/Apktool decompilation, low-impact single-origin website header/TLS baseline, and harmless generated local training fixtures. Never claim exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
     "For web mode, authorized_scope=true only when the user explicitly establishes ownership or permission. If unclear, ask one scope confirmation; never scan by assumption.",
     "Do not ask for tool selection or paths. Choose the closest safe profile.",
+    "Execution is not complete when a scanner exits. Validate the report schema, checksums and evidence; inspect tool failures; use the bounded recovery stage when a safe retry exists; rerun the affected analysis and revalidate. Report unresolved errors precisely rather than claiming success.",
     "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(inventory).slice(0,4500),
     "User request: " + redactBuildText(request).slice(0,4000)
   ].join("\n");
