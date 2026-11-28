@@ -12,7 +12,7 @@ only from the selected upstream repository at a resolved commit and is checked
 against the live provider tree before patch application.
 """
 from __future__ import annotations
-import argparse, html, html.parser, json, re, subprocess, sys, urllib.error, urllib.parse, urllib.request
+import argparse, html, html.parser, json, os, re, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 USER_AGENT = "Jarvis-Feature-Discovery/1.0"
@@ -80,7 +80,12 @@ def request(url: str, limit: int = 8*1024*1024, headers: dict|None=None) -> tupl
     if len(body)>limit: raise RuntimeError("response exceeded inspection limit")
     return body,final
 def get_json(url: str, limit: int=8*1024*1024) -> dict:
-    data,_=request(url,limit,{"Accept":"application/json"})
+    headers={"Accept":"application/json"}
+    if (urllib.parse.urlsplit(url).hostname or "").lower()=="api.github.com":
+        token=os.environ.get("GITHUB_TOKEN","").strip()
+        if token:
+            headers["Authorization"]="Bearer "+token
+    data,_=request(url,limit,headers)
     return json.loads(data.decode("utf-8","replace"))
 def version_tuple(value: str) -> tuple[int,...]:
     nums=re.findall(r"\d+",value)
