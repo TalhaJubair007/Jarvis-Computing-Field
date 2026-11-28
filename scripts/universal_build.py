@@ -6,9 +6,11 @@ from pathlib import Path
 try:
     from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
     from recovery_engine import run_recoverable, validate_artifacts
+    from susfs_options import build_feature_plan as build_susfs_feature_plan
 except ModuleNotFoundError:
     from scripts.kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
     from scripts.recovery_engine import run_recoverable, validate_artifacts
+    from scripts.susfs_options import build_feature_plan as build_susfs_feature_plan
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
@@ -223,15 +225,39 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     susfs_requested = bool(adaptation.get("inspection", {}).get("requested_features", {}).get("susfs")) or bool(
         re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
 
+    susfs_feature_plan = None
+    if susfs_requested:
+        ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
+        preferred_kconfig = str(ksu_report.get("kconfig", "") or "")
+        susfs_feature_plan = build_susfs_feature_plan(
+            src,
+            preferred_kconfig=preferred_kconfig,
+            profile=str(advanced.get("susfs_profile", "auto-hide") or "auto-hide"),
+            feature_overrides=advanced.get("susfs_features", {}) or {},
+            allow_experimental=bool(advanced.get("susfs_allow_experimental", False)),
+        )
+        (out / "susfs-feature-selection.json").write_text(
+            json.dumps(susfs_feature_plan, indent=2), encoding="utf-8"
+        )
+        (out / "susfs-config.fragment").write_text(
+            "".join("CONFIG_" + symbol + "=" + value + "\n"
+                    for symbol, value in susfs_feature_plan["config"].items()),
+            encoding="utf-8",
+        )
+
     if kleaf:
         if advanced.get("kernel_bazel_target"):
             args.target = advanced["kernel_bazel_target"]
+        if susfs_requested and args.mode != "inspect":
+            raise RuntimeError(
+                "SUSFS feature selection was discovered and saved, but this Kleaf/Bazel source does not expose a verified config-fragment merge path. "
+                "Compilation was stopped rather than silently building with different SUSFS features. "
+                "Use the repository's documented Kleaf config-fragment input and rerun, or select a verified Kbuild source path."
+            )
         result = kleaf_build(src, out, args, log, metadata)
         if susfs_requested:
-            result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
-            (out / "KLEAF-FEATURE-REVIEW-REQUIRED.txt").write_text(
-                "SUSFS was requested. The source adaptation ran before this build, but this generic Kleaf path cannot assume how this repository merges config fragments. Review the final .config and build log before treating SUSFS as enabled.\n",
-                encoding="utf-8")
+            result["requested_feature_state"] = "planned-not-applied-kleaf-inspection"
+            result["susfs_feature_selection"] = str(out / "susfs-feature-selection.json")
         return result
 
     kbuild_root = config_dir.parents[2]
@@ -316,7 +342,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "build_system":"kbuild",
                 "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
                 "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root),
-                "kernel_toolchain": toolchain_report,"advanced_options":advanced}
+                "kernel_toolchain": toolchain_report,"advanced_options":advanced,
+                "susfs_feature_selection": susfs_feature_plan}
 
     build_env = os.environ.copy()
     build_env.update(toolchain_selection["environment"])
@@ -406,19 +433,22 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
         changes = adaptation.get("changes", [])
         integrated = ksu_report.get("has_susfs") or any(
-            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel", "integrated-into-provider-kernel"}
+            item.get("status") in {
+                "already-integrated", "integrated-into-existing-provider-kernelsu",
+                "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel"
+            }
             for item in changes
         )
         if not integrated:
-            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable KernelSU tree. No clean-kernel fallback was substituted.")
-        symbols = set(ksu_report.get("config_symbols", []))
-        for change in changes:
-            symbols.update(change.get("config_symbols", []))
-        command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for symbol in sorted(symbols):
-            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
-                command += ["--enable", symbol]
-        run(command, env=build_env, log=log)
+            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable manager tree. No clean-kernel fallback was substituted.")
+        if not susfs_feature_plan:
+            raise RuntimeError("SUSFS feature selection report is missing. Compilation was blocked.")
+        # Apply exactly the feature plan discovered from the active manager Kconfig.
+        # Unselected feature symbols are explicitly disabled instead of inheriting
+        # arbitrary upstream defaults from a different build config.
+        for symbol, value in susfs_feature_plan["config"].items():
+            action = "--enable" if value == "y" else "--disable"
+            run([str(config_script), "--file", str(config_file), action, symbol], env=build_env, log=log)
 
     for name, value in explicit_configs:
         action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
