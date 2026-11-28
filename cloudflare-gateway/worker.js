@@ -516,7 +516,8 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
     target_url:targetUrl||"",
     source_ref:sourceRef,
     authorized_scope:targetType==="web"?"true":"false",
-    request:redactBuildText(request).slice(0,1800)
+    request:redactBuildText(request).slice(0,1800),
+    advanced_options_json:advancedOptionsJson
   };
   await dispatch(env,"jarvis-security-lab.yml",inputs,false);
   const desc=targetType==="local-lab"
