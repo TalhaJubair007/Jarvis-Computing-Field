@@ -55,7 +55,14 @@ Use grouped JSON to keep it readable:
     "enabled": true,
     "kernel_version": "latest",
     "userspace_version": "latest",
-    "android_version": "android15"
+    "android_version": "android15",
+    "profile": "hide-core",
+    "features": {
+      "KSU_SUSFS_SUS_PATH": true,
+      "KSU_SUSFS_SUS_MOUNT": true,
+      "KSU_SUSFS_OPEN_REDIRECT": false
+    },
+    "allow_experimental": false
   },
   "security": {
     "depth": "deep",
@@ -142,9 +149,11 @@ The default manager policy preserves a different provider manager. Replacing it 
 
 The helper rejects known unsupported combinations before source mutation: KOWSU with SUSFS, SUSFS with APatch/Magisk/KernelPatch/none, and FinaSU without SUSFS. The selected source is still checked against the live kernel and versioned compatibility matrix; a UI selection is not treated as proof of compatibility.
 
-For KernelSU Next CI, the default evidence source is `https://t.me/ksunext_ci`. The Cloud Workspace defaults to the recommended Spoofed variant when CI-latest is selected and the variant remains automatic; Normal is available as an explicit helper selection. The synchronizer verifies the CI post, run and source commit before downloading a matching APK.
+For KernelSU Next CI, the default evidence source is `https://t.me/ksunext_ci`. The helper checks the newest channel posts and verifies the selected variant, workflow run and source commit before downloading a matching APK. When both Normal and Spoofed variants are present, the builder requires an explicit choice. Spoofed may be recommended for the selected workflow, but it is never silently chosen or substituted.
 
 SUSFS kernel patch and userspace module versions are tracked separately. The kernel patch is selected through the maintained GKI release matrix, exact SUSFS implementation commit and manager-specific compatibility patch set. The userspace companion is resolved from its own release source and is packaged only for verified KernelSU/KernelSU Next support, never installed or flashed by the builder. A userspace ZIP does not make a kernel SUSFS-enabled.
+
+The SUSFS feature selector reads the active manager's actual Kconfig. It displays the options that exist in that exact integration, upstream help text, dependency lines, defaults, hiding relevance and warning flags. `hide-core` is the recommended hiding-focused profile; `balanced`, `minimal`, `all-compatible` and `custom` are alternatives. A JSON `susfs.features` object can explicitly enable/disable individual `KSU_SUSFS_*` symbols; unsupported symbols are rejected. Options marked experimental/caution require `susfs.allow_experimental=true`. The builder writes a report and Kconfig fragment, applies only the selected feature set, runs `olddefconfig`, then verifies every selected and disabled symbol in the actual `.config`. If a requested feature is removed by dependencies or a disabled feature remains on, the compile is blocked and the mismatch report is retained.
 
 ## Android, Zygisk, KPM and module options
 
@@ -184,7 +193,7 @@ Web testing remains one low-impact HTTPS origin and requires explicit ownership/
 
 ## Recovery and mandatory verification
 
-Every supported execution path uses the recovery engine for source downloads, selected package/tool installations, compiler/build commands, scanner execution and packaging stages where command-level recovery is safe.
+Every supported execution path uses the recovery engine for source downloads, selected package/tool installations, compiler/build commands, scanner execution, the top-level Kernel Builder/Universal Builder controller and packaging stages where command-level recovery is safe.
 
 It records stage, attempt count, failure classification, action, exit code and output tail. Known low-risk repairs include transient-network retries, Gradle dependency refresh, Gradle wrapper permission correction, memory-aware parallelism reduction, source-unpinned assembler fallback, source-auto LLVM-to-GCC fallback and disposable-cache cleanup after disk pressure.
 
