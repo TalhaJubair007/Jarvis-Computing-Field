@@ -199,15 +199,15 @@ def normalize(raw: str) -> dict:
             result = []
             for entry in item:
                 text = str(entry).strip()
-                if not text or len(text) > 300 or "\\n" in text or "\\r" in text:
+                if not text or len(text) > 300 or "\n" in text or "\r" in text:
                     fail(key + " contains an empty, oversized or multiline entry.")
                 if key == "kernel_config_fragments":
                     text = safe_relpath(text, key)
                 if key == "zygisk_abis" and text not in {"arm64-v8a","armeabi-v7a","x86","x86_64"}:
                     fail("zygisk_abis contains an unsupported Android ABI.")
-                if key == "kernel_make_args" and (text.startswith(("-C","O=","-j")) or "\\x00" in text):
+                if key == "kernel_make_args" and (text.startswith(("-C","O=","-j")) or "\x00" in text):
                     fail("kernel_make_args must not override the builder's output directory, working directory or parallel job count.")
-                if key == "kernel_extra_env" and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}=[^\\r\\n]{0,300}", text):
+                if key == "kernel_extra_env" and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}=[^\r\n]{0,300}", text):
                     fail("kernel_extra_env entries must use KEY=value with uppercase keys.")
                 result.append(text)
             normalized[key] = result
@@ -298,15 +298,15 @@ def main() -> None:
             "susfs_source_ref":"JARVIS_SUSFS_SOURCE_REF",
         }
         with Path(args.github_env).open("a",encoding="utf-8") as env:
-            env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\\n")
+            env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\n")
             for key, name in exports.items():
                 if key not in result:
                     continue
                 value = result[key]
                 text_value = json.dumps(value,separators=(",",":")) if isinstance(value,(list,dict)) else str(value)
-                if "\\n" in text_value or "\\r" in text_value:
+                if "\n" in text_value or "\r" in text_value:
                     fail("Refusing a multiline GitHub environment value for " + key + ".")
-                env.write(name + "=" + text_value + "\\n")
+                env.write(name + "=" + text_value + "\n")
     print(json.dumps({
         "schema_version":result["_schema_version"],
         "recognized_options":sorted(k for k in result if not k.startswith("_")),
