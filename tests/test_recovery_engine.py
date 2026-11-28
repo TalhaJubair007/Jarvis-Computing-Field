@@ -64,6 +64,41 @@ class ManagerIntegrationHelperTests(unittest.TestCase):
         self.assertEqual(capability["susfs"], "unsupported")
 
 
+    def test_root_manager_inspect_only_never_downloads_or_changes_provider_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"kernel"
+            (root/"arch/arm64/configs").mkdir(parents=True)
+            drivers=root/"drivers"
+            drivers.mkdir()
+            (drivers/"Kconfig").write_text('menu "Drivers"\nendmenu\n',encoding="utf-8")
+            (drivers/"Makefile").write_text("# provider drivers\n",encoding="utf-8")
+            (root/"Makefile").write_text("VERSION = 6\nPATCHLEVEL = 6\n",encoding="utf-8")
+            before_make=(drivers/"Makefile").read_bytes()
+            before_kconfig=(drivers/"Kconfig").read_bytes()
+            report=Path(tmp)/"manager-inspection.json"
+            argv=[
+                "root_manager_sync.py","--source",str(root),"--manager","kernelsu-next",
+                "--manager-url","https://github.com/KernelSU-Next/KernelSU-Next.git",
+                "--manager-mode","ci-latest","--manager-variant","spoofed",
+                "--susfs-enabled","--inspect-only","--output",str(report)
+            ]
+            with patch.object(root_manager_sync.sys,"argv",argv):
+                with patch.object(root_manager_sync,"request_download",side_effect=AssertionError("inspect mode attempted a download")) as download:
+                    with patch.object(root_manager_sync,"sync_git_repo",side_effect=AssertionError("inspect mode attempted a sync")) as sync:
+                        root_manager_sync.main()
+            result=__import__("json").loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(result["result"],"inspection-only")
+            self.assertEqual(result["manager"]["status"],"inspection-only-not-synced")
+            self.assertTrue(result["susfs"]["requested"])
+            self.assertFalse(result["integration"]["mutations_performed"])
+            self.assertEqual((drivers/"Makefile").read_bytes(),before_make)
+            self.assertEqual((drivers/"Kconfig").read_bytes(),before_kconfig)
+            self.assertFalse((drivers/"kernelsu").exists())
+            self.assertFalse((root/".jarvis-root-managers").exists())
+            download.assert_not_called()
+            sync.assert_not_called()
+
+
 class RecoveryClassificationTests(unittest.TestCase):
     def test_network_failures_are_recognized_for_python_wrapped_downloads(self):
         self.assertEqual(
