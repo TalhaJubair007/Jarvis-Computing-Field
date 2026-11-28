@@ -28,10 +28,13 @@ jobs:
           import yaml
           paths=sorted(Path(".github/workflows").glob("*.yml"))
           for path in paths:
-              data=yaml.load(path.read_text(encoding="utf-8"),Loader=yaml.BaseLoader)
+              content=path.read_text(encoding="utf-8")
+              if r"\${{" in content:
+                  raise SystemExit(f"Found an escaped GitHub Actions expression in {path}; inputs may not expand.")
+              data=yaml.load(content,Loader=yaml.BaseLoader)
               if not isinstance(data,dict) or not data.get("name") or not data.get("on") or not isinstance(data.get("jobs"),dict):
                   raise SystemExit(f"Invalid workflow structure: {path}")
-          print("Validated",len(paths),"workflow YAML files.")
+          print("Validated",len(paths),"workflow YAML files and GitHub expression markers.")
           PY
       - name: Validate source-free project scaffolds
         run: |
