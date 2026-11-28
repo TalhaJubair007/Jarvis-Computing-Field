@@ -136,12 +136,16 @@ def _probe(command: list[str]) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "auto") -> dict:
+def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "auto",
+                             compiler_version: str = "", llvm_ias: str = "auto") -> dict:
     source_root = source_root.resolve()
     kbuild_root = kbuild_root.resolve()
     if mode not in {"auto", "llvm", "gcc"}:
         raise ValueError("Kernel toolchain must be auto, llvm or gcc.")
     config, config_files = read_build_config(source_root, kbuild_root)
+    requested_version = str(compiler_version or config.get("CLANG_VERSION","")).strip()
+    if llvm_ias not in {"auto","true","false"}:
+        raise ValueError("LLVM_IAS preference must be auto, true or false.")
     bundled, bundled_source = find_bundled_clang(source_root, kbuild_root, config, config_files)
     declared_gcc = config.get("LLVM", "").lower() in {"0", "false", "no"} or config.get("CC", "").endswith("gcc")
     system_clang = shutil.which("clang")
@@ -162,6 +166,8 @@ def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "
     }
     report = {
         "requested_mode": mode,
+        "requested_compiler_version": requested_version or "source-compatible-auto",
+        "requested_llvm_ias": llvm_ias,
         "selected_mode": selected_mode,
         "source_build_configs": config_files,
         "source_config_values": {key: value for key, value in config.items() if key in CONFIG_KEYS},
@@ -184,13 +190,22 @@ def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "
         ok, version = _probe([str(compiler), "--version"])
         if not ok:
             raise RuntimeError("The selected kernel Clang compiler could not run: " + version)
+        if requested_version:
+            version_numbers = re.findall(r"\\d+(?:\\.\\d+){0,2}", version)
+            path_version = " ".join(re.findall(r"\\d+(?:\\.\\d+){0,2}", str(compiler.parent)))
+            if requested_version not in version and requested_version not in path_version:
+                raise RuntimeError(
+                    "The selected source-compatible Clang is " + (version_numbers[0] if version_numbers else version[:120]) +
+                    ", but the requested compiler version is " + requested_version +
+                    ". Jarvis will not silently substitute another compiler. Select Auto or provide a matching bundled/compiler source."
+                )
         report.update({"compiler_path": str(compiler), "compiler_version": version, "toolchain_source": origin})
         if origin == "runner-clang":
             environment["LLVM"] = "1"
         else:
             environment["LLVM"] = str(bin_dir) + "/"
             environment["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-        environment["LLVM_IAS"] = config.get("LLVM_IAS", "1")
+        environment["LLVM_IAS"] = config.get("LLVM_IAS", "1") if llvm_ias == "auto" else ("1" if llvm_ias == "true" else "0")
         environment["CLANG_TRIPLE"] = config.get("CLANG_TRIPLE", "aarch64-linux-gnu-")
         if config.get("CC"):
             report["warnings"].append("build.config declares CC=" + config["CC"] + "; confirm it matches the selected LLVM toolchain.")
@@ -243,6 +258,8 @@ def main() -> None:
     parser.add_argument("--source-root", default="")
     parser.add_argument("--kbuild-root", default="")
     parser.add_argument("--mode", choices=["auto", "llvm", "gcc"], default="auto")
+    parser.add_argument("--compiler-version", default="")
+    parser.add_argument("--llvm-ias", choices=["auto","true","false"], default="auto")
     parser.add_argument("--github-env", default="")
     parser.add_argument("--report", default="")
     parser.add_argument("--diagnose-log", default="")
@@ -252,7 +269,10 @@ def main() -> None:
         return
     if not args.source_root or not args.kbuild_root:
         parser.error("--source-root and --kbuild-root are required unless --diagnose-log is used")
-    result = resolve_kernel_toolchain(Path(args.source_root), Path(args.kbuild_root), args.mode)
+    result = resolve_kernel_toolchain(
+        Path(args.source_root), Path(args.kbuild_root), args.mode,
+        args.compiler_version, args.llvm_ias
+    )
     if args.github_env:
         with Path(args.github_env).open("a", encoding="utf-8") as output:
             for key, value in result["environment"].items():
