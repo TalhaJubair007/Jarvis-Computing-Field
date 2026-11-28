@@ -73,6 +73,37 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.ok(calls.some(c => c.url.includes('/sendMessage')));
   } finally { globalThis.fetch = original; }
 });
+test('signed source download URLs are rejected before GitHub dispatch', async () => {
+  const original=globalThis.fetch;
+  const calls=[];
+  globalThis.fetch=async(url,options={})=>{
+    calls.push({url:String(url),options});
+    if(String(url).includes("/api/bot/chat")){
+      return new Response(JSON.stringify({answer:JSON.stringify({
+        task:"kernel",
+        source_url:"https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token",
+        source_ref:"",device:"onyx",target:"",kernel_version:"6.6.144",
+        root_manager:"kernelsu-next",root_manager_mode:"ci-latest",root_manager_variant:"spoofed",
+        susfs_requested:true,susfs_version:"2.4.0",susfs_android_version:"android15"
+      })}),{status:200,headers:{"content-type":"application/json"}});
+    }
+    if(String(url).includes("/dispatches"))return new Response(null,{status:204});
+    return new Response(JSON.stringify({ok:true,result:{}}),{status:200,headers:{"content-type":"application/json"}});
+  };
+  const env={
+    TELEGRAM_BOT_TOKEN:"123:abc",TELEGRAM_OWNER_ID:"123",
+    JARVIS_WORKER_URL:"https://jarvis.example",JARVIS_TELEGRAM_SECRET:"shared",
+    GITHUB_TOKEN:"ghp_test",GITHUB_OWNER:"owner",GITHUB_REPO:"builder",GITHUB_REF:"main"
+  };
+  try {
+    await assert.rejects(
+      handleText(env,{from:{id:123},chat:{id:123,type:"private"},text:"/build build a kernel from https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token with KernelSU Next and SUSFS"}),
+      /signed, private|access-token|access token|public source URL/i
+    );
+    assert.equal(calls.some(c=>c.url.includes("/dispatches")),false);
+  } finally { globalThis.fetch=original; }
+});
+
 test('KernelSU Next CI variant prompt saves and resumes the original kernel build', async () => {
   const original=globalThis.fetch;
   const calls=[];
