@@ -246,6 +246,14 @@ def build_feature_plan(
     skipped_dependencies = []
     for symbol in sorted(requested):
         key = _feature_key(symbol)
+        if key in CAPABILITY_SYMBOLS:
+            skipped_dependencies.append({
+                "symbol": symbol,
+                "reason": "Capability declaration only. It must reflect the detected manager/source configuration and is never force-enabled as a user-facing hiding feature.",
+            })
+            if profile == "custom":
+                raise ValueError(symbol + " is a manager capability flag, not a selectable hiding feature. Jarvis will only preserve it when the source config has it enabled.")
+            continue
         if key in MAGIC_MOUNT_DEPENDENTS and not magic_mount_enabled:
             skipped_dependencies.append({
                 "symbol": symbol,
