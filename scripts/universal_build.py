@@ -655,6 +655,39 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"packaged","module_files":sum(1 for p in module_root.rglob("*") if p.is_file()),"installable_zip":"module-install.zip"})
     return metadata
 
+def repair_generated_archives(task: str, out: Path, checks: dict) -> dict:
+    """Rebuild only Jarvis-generated package ZIPs after an integrity check failure."""
+    repaired=[]
+    rebuildable={
+        "module-install.zip": (out/"module" if task=="zygisk" else out/"module-files"),
+        "AnyKernel3-provider-preserved.zip": out/"AnyKernel3",
+    }
+    for finding in checks.get("findings",[]):
+        if finding.get("issue") not in {"invalid-zip","zip-crc-failure"}:
+            continue
+        name=Path(finding.get("file","")).name
+        source=rebuildable.get(name)
+        if not source or not source.is_dir():
+            continue
+        target=out/finding["file"]
+        temporary=target.with_suffix(target.suffix+".recovery")
+        try:
+            with zipfile.ZipFile(temporary,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
+                for item in source.rglob("*"):
+                    if item.is_file() and not any(part in SKIP for part in item.parts):
+                        archive.write(item,item.relative_to(source).as_posix())
+            with zipfile.ZipFile(temporary) as archive:
+                bad=archive.testzip()
+                if bad:
+                    raise RuntimeError("Rebuilt ZIP still has a CRC failure at "+bad)
+            os.replace(temporary,target)
+            repaired.append({"archive":str(target.relative_to(out)),"status":"rebuilt-from-generated-files"})
+        except Exception as exc:
+            temporary.unlink(missing_ok=True)
+            repaired.append({"archive":str(target.relative_to(out)),"status":"repair-failed","reason":str(exc)[:500]})
+    return {"attempted":bool(repaired),"repairs":repaired}
+
+
 def static_security_review(src: Path, out: Path):
     findings=[]
     patterns=[
@@ -771,9 +804,13 @@ def main():
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
     recovery_checks = validate_artifacts(task,out)
+    archive_recovery = repair_generated_archives(task,out,recovery_checks)
+    if archive_recovery["attempted"]:
+        recovery_checks = validate_artifacts(task,out)
+    recovery_checks["automatic_archive_recovery"] = archive_recovery
     (out/"artifact-self-check.json").write_text(json.dumps(recovery_checks,indent=2),encoding="utf-8")
     if recovery_checks["status"] != "passed":
-        raise RuntimeError("Mandatory artifact self-check failed: " + json.dumps(recovery_checks["findings"][:20]))
+        raise RuntimeError("Mandatory artifact self-check failed after safe archive recovery: " + json.dumps(recovery_checks["findings"][:20]))
     metadata["artifact_self_check"] = recovery_checks
     if args.advanced_options_data.get("security_review",True):
         findings=static_security_review(project,out)
