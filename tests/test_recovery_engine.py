@@ -8,6 +8,7 @@ from unittest.mock import patch
 from scripts import recovery_engine as recovery
 from scripts import advanced_options
 from scripts import feature_discovery
+from scripts import security_lab
 from scripts.kernel_toolchain import resolve_kernel_toolchain
 
 
@@ -147,6 +148,44 @@ class SusfsUserspaceDiscoveryTests(unittest.TestCase):
             self.assertTrue(result["downloaded"])
             self.assertTrue(result["published_digest_verified"])
             self.assertEqual(target.read_bytes(),data)
+
+
+class SecurityScanOptionTests(unittest.TestCase):
+    def test_source_scan_honors_file_size_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"small.py").write_text("print('ok')\\n",encoding="utf-8")
+            (root/"large.py").write_text("x"*500,encoding="utf-8")
+            findings,stats=security_lab.source_scan(
+                root,max_files=100,max_file_bytes=100,secret_scan=False,
+                android_manifest=False,dependency_scan=False
+            )
+            self.assertEqual(stats["text_files_scanned"],1)
+            self.assertFalse(any(item["rule"]=="generic-secret-assignment" for item in findings))
+
+    def test_source_scan_can_detect_secrets_and_unpinned_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"config.py").write_text("API_KEY = 'example-secret-value-123'\\n",encoding="utf-8")
+            (root/"package.json").write_text(
+                '{"dependencies":{"left-pad":"^1.2.3","exact-lib":"1.2.3"}}',
+                encoding="utf-8"
+            )
+            findings,stats=security_lab.source_scan(root)
+            rules={item["rule"] for item in findings}
+            self.assertIn("generic-secret-assignment",rules)
+            self.assertIn("dependency-version-not-exactly-pinned",rules)
+            self.assertTrue(stats["secret_scan_enabled"])
+            self.assertEqual(stats["dependency_review"]["manifests_reviewed"],1)
+
+    def test_dependency_review_reports_heuristics_not_cve_claims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"requirements.txt").write_text("requests>=2.20\\n",encoding="utf-8")
+            findings,stats=security_lab.source_scan(root)
+            note=stats["dependency_review"]["note"]
+            self.assertIn("does not check known CVEs",note)
+            self.assertEqual(stats["dependency_review"]["unpinned_dependencies"],1)
 
 
 class ArtifactSelfCheckTests(unittest.TestCase):
