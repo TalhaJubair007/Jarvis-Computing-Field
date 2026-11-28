@@ -362,31 +362,49 @@ jobs:
           [[ "$PACKAGE_SUSFS_USERSPACE" != "false" ]] || SUSFS_USERSPACE_VERSION="none"
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
-            if [[ "$MODE" == "inspect" ]]; then
-              echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
-              INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
-                --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
-                --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
-                --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
-              [[ "$ROOT_MANAGER_VARIANT" == "auto" ]] || INSPECT_MANAGER_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT")
-              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
-                INSPECT_MANAGER_ARGS+=(--susfs-enabled)
-              fi
-              python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py "${INSPECT_MANAGER_ARGS[@]}"
-              python3 - "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" "$SUSFS_ENABLED" "$PROJECT_BRIEF" <<'PY'
-          import json,re,sys,pathlib
-          requested=str(sys.argv[2]).lower()=="true"
-          payload={"status":"inspection-only","inspection":{"requested_features":{"susfs":requested}},"changes":[{"status":"planned-not-applied","feature":"SUSFS","reason":"Inspect mode never patches or downloads manager/SUSFS components."}] if requested else [],"mutations_performed":False}
-          pathlib.Path(sys.argv[1]).write_text(json.dumps(payload,indent=2),encoding="utf-8")
-          PY
-            else
-              SOURCE_KIND="$(python3 - "$META" <<'PY'
+            SOURCE_KIND="$(python3 - "$META" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
           except Exception: print("")
           PY
           )"
-            if [[ "$SOURCE_KIND" != "rom-package" ]]; then
+            if [[ "$MODE" == "inspect" ]]; then
+              echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
+              if [[ "$SOURCE_KIND" == "rom-package" ]]; then
+                python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" <<'PY'
+          import json,pathlib,sys
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({
+            "tool":"Jarvis Root Manager Synchronizer","result":"needs-matching-kernel-source",
+            "manager":{"id":"unknown","status":"not-inspected-no-kernel-source"},
+            "integration":{"mutations_performed":False},
+            "notes":["ROM/boot package does not contain kernel source; manager integration cannot be inspected from a compiled image."]
+          },indent=2),encoding="utf-8")
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({
+            "status":"inspection-only","build_state":"needs-matching-kernel-source",
+            "inspection":{"requested_features":{"susfs":False}},
+            "changes":[],"mutations_performed":False
+          },indent=2),encoding="utf-8")
+          PY
+              else
+                INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
+                  --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
+                  --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
+                  --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
+                [[ "$ROOT_MANAGER_VARIANT" == "auto" ]] || INSPECT_MANAGER_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT")
+                if [[ "$SUSFS_ENABLED" == "true" ]]; then INSPECT_MANAGER_ARGS+=(--susfs-enabled); fi
+                python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py "${INSPECT_MANAGER_ARGS[@]}"
+                python3 - "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" "$SUSFS_ENABLED" <<'PY'
+          import json,pathlib,sys
+          requested=str(sys.argv[2]).lower()=="true"
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({
+            "status":"inspection-only",
+            "inspection":{"requested_features":{"susfs":requested}},
+            "changes":[{"status":"planned-not-applied","feature":"SUSFS","reason":"Inspect mode never patches or downloads manager/SUSFS components."}] if requested else [],
+            "mutations_performed":False
+          },indent=2),encoding="utf-8")
+          PY
+              fi
+            elif [[ "$SOURCE_KIND" != "rom-package" ]]; then
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
@@ -396,13 +414,10 @@ jobs:
               [[ -z "$ROOT_MANAGER_CI_CHANNEL" ]] || ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL")
               [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ROOT_ARGS+=(--skip-manager-apk)
               if [[ "$SWITCH_POLICY" == "replace" || "$SWITCH_POLICY" == "additive" || "$ALLOW_MANAGER_SWITCH" == "true" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
-              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
-                ROOT_ARGS+=(--susfs-enabled)
-              fi
+              if [[ "$SUSFS_ENABLED" == "true" ]]; then ROOT_ARGS+=(--susfs-enabled); fi
               python3 scripts/recovery_engine.py --context root-manager-sync --log "$RUNNER_TEMP/prep-reports/root-manager-sync.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager.json" --retries 2 -- python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
-              mkdir -p "$RUNNER_TEMP/prep-reports"
               printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
-              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+              if [[ "$SUSFS_ENABLED" == "true" ]]; then
                 ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("manager",{}).get("id","kernelsu-next"))
@@ -417,7 +432,6 @@ jobs:
             else
               echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
               printf '%s\n' '{"build_state":"needs-matching-kernel-source","changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
-            fi
             fi
           fi
           if [[ ! -f "$META" ]]; then
