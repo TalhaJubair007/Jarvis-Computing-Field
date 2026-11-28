@@ -273,7 +273,7 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(json.dumps({"status":"inspection-only","build_state":"needs-matching-kernel-source","inspection":{"requested_features":{"susfs":False}},"changes":[],"mutations_performed":False},indent=2),encoding="utf-8")
           PY
             else
-              ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" --ksunext-ci-channel "$CI_CHANNEL" --inspect-only --output "$RUNNER_TEMP/prep/root-manager-report.json")
+              ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" --ksunext-ci-channel "$CI_CHANNEL" --switch-policy "$SWITCH_POLICY" --inspect-only --output "$RUNNER_TEMP/prep/root-manager-report.json")
               [[ "$VARIANT" == "auto" ]] || ARGS+=(--manager-variant "$VARIANT")
               [[ "$SUSFS" != "true" ]] || ARGS+=(--susfs-enabled)
               python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py "${ARGS[@]}"
@@ -284,7 +284,7 @@ jobs:
           PY
             fi
           elif [[ "$SOURCE_KIND" != "rom-package" ]]; then
-            ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" --artifact-dir "$RUNNER_TEMP/prep/manager-artifacts" --output "$RUNNER_TEMP/prep/root-manager-report.json")
+            ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" --artifact-dir "$RUNNER_TEMP/prep/manager-artifacts" --switch-policy "$SWITCH_POLICY" --output "$RUNNER_TEMP/prep/root-manager-report.json")
             [[ "$VARIANT" == "auto" ]] || ARGS+=(--manager-variant "$VARIANT")
             [[ -z "$CI_CHANNEL" ]] || ARGS+=(--ksunext-ci-channel "$CI_CHANNEL")
             [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ARGS+=(--skip-manager-apk)
