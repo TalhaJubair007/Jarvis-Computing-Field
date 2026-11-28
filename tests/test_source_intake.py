@@ -68,9 +68,15 @@ class SourceForgeFolderIntakeTests(unittest.TestCase):
             {"name": "onyx-kernel-source-b.tar.gz", "url": "https://sourceforge.net/b", "text": "B"},
         ]
         folder = "https://sourceforge.net/projects/example/files/kernel/"
+        import io
+        from contextlib import redirect_stderr
+        diagnostic = io.StringIO()
         with patch.object(fetch_source, "sourceforge_rss_files", return_value=(entries, "rss://fixture")):
-            with self.assertRaisesRegex(SystemExit, "multiple possible source archives"):
-                fetch_source.resolve_sourceforge_folder(folder, "kernel")
+            with redirect_stderr(diagnostic):
+                with self.assertRaises(SystemExit) as caught:
+                    fetch_source.resolve_sourceforge_folder(folder, "kernel")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("multiple possible source archives", diagnostic.getvalue().lower())
 
 
 if __name__ == "__main__":
