@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Jarvis Security Lab: conservative, evidence-producing source/APK/web checks."""
+from __future__ import annotations
+import argparse, hashlib, json, os, re, socket, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+MAX_FILES = 20000
+MAX_FILE = 5 * 1024 * 1024
+SKIP = {".git", ".gradle", "node_modules", "vendor", "build", "dist", "out", ".repo", ".cache"}
+TEXT_EXTS = {".py",".js",".jsx",".ts",".tsx",".java",".kt",".kts",".c",".cc",".cpp",".h",".hpp",".go",".rs",".php",".rb",".sh",".bash",".yml",".yaml",".json",".xml",".toml",".ini",".conf",".properties",".gradle",".mk",".bp",".sql",".html",".css"}
+SECRETS = [
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("generic-secret-assignment", re.compile(r"(?i)\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|password|passwd|secret)\b\s*[:=]\s*['\"][^'\"\s]{8,}['\"]")),
+]
+RULES = [
+    ("critical", "tls-verification-disabled", re.compile(r"(?i)(verify\s*=\s*False|rejectUnauthorized\s*:\s*false|ALLOW_INVALID_CERTIFICATES\s*=\s*true)")),
+    ("high", "dynamic-code-execution", re.compile(r"(?i)\b(eval|exec)\s*\(")),
+    ("high", "unsafe-deserialization", re.compile(r"(?i)\b(pickle\.loads|yaml\.load)\s*\(")),
+    ("high", "shell-execution", re.compile(r"(?i)(shell\s*=\s*True|os\.system\s*\(|Runtime\.getRuntime\(\)\.exec)")),
+    ("medium", "weak-hash", re.compile(r"(?i)\b(md5|sha1)\s*\(")),
+    ("medium", "wildcard-cors", re.compile(r"(?i)(Access-Control-Allow-Origin['\"]?\s*[:=]\s*['\"]\*|cors\(\s*\{\s*origin\s*:\s*['\"]\*)")),
+    ("medium", "sql-string-concatenation", re.compile(r"(?i)(execute|query)\s*\([^)]*(?:\+\s*[a-zA-Z_$]|f['\"])")),
+    ("medium", "debug-mode-enabled", re.compile(r"(?i)\b(debug|debuggable)\s*[:=]\s*(?:true|1)\b")),
+]
+
+def add(findings, severity, rule, file, line, evidence, remediation):
+    findings.append({"severity":severity,"rule":rule,"location":f"{file}:{line}" if file else file,"evidence":evidence[:220],"remediation":remediation})
+
+def safe_read(path: Path):
+    try:
+        if path.stat().st_size > MAX_FILE: return None
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except (OSError, UnicodeError):
+        return None
+
+def source_scan(root: Path):
+    findings=[]; files=[]; scanned=0
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for name in names:
+            path=Path(base)/name
+            try: rel=path.relative_to(root).as_posix()
+            except ValueError: continue
+            files.append(rel)
+            if len(files)>MAX_FILES: break
+            if path.suffix.lower() not in TEXT_EXTS and name not in {"Dockerfile","Makefile","Jenkinsfile","module.prop"}: continue
+            text=safe_read(path)
+            if text is None: continue
+            scanned += 1
+            for number,line in enumerate(text.splitlines(),1):
+                for rule,pattern in SECRETS:
+                    if pattern.search(line):
+                        add(findings,"critical" if rule=="private-key" else "high",rule,rel,number,"Potential credential detected; value redacted.","Remove it from source, rotate/revoke it, and load secrets from a protected secret store.")
+                for severity,rule,pattern in RULES:
+                    if pattern.search(line):
+                        add(findings,severity,rule,rel,number,line.strip(),"Review the call site and use a safe API or validated input.")
+        if len(files)>MAX_FILES: break
+    manifest_files=[root/"package.json",root/"requirements.txt",root/"pyproject.toml",root/"Cargo.toml",root/"go.mod"]
+    manifests=[p.relative_to(root).as_posix() for p in manifest_files if p.is_file()]
+    for p in root.rglob("AndroidManifest.xml"):
+        if any(part in SKIP for part in p.parts): continue
+        raw=safe_read(p)
+        if not raw: continue
+        try:
+            tree=ET.fromstring(raw)
+            android="{http://schemas.android.com/apk/res/android}"
+            app=tree.find("application")
+            if app is not None:
+                if app.attrib.get(android+"debuggable","").lower()=="true":
+                    add(findings,"high","android-debuggable","AndroidManifest.xml",1,"application android:debuggable=true","Disable debuggable in release builds.")
+                if app.attrib.get(android+"usesCleartextTraffic","").lower()=="true":
+                    add(findings,"medium","android-cleartext-traffic","AndroidManifest.xml",1,"usesCleartextTraffic=true","Disable cleartext traffic or scope it to a justified development-only domain.")
+                for comp in list(app):
+                    if comp.tag in {"activity","service","receiver","provider"} and comp.attrib.get(android+"exported","").lower()=="true":
+                        add(findings,"info","android-exported-component","AndroidManifest.xml",1,comp.tag+" is exported; verify its permission and intent filters.","Restrict exported components and protect sensitive entry points with permissions.")
+        except ET.ParseError:
+            pass
+    return findings, {"files_seen":len(files),"text_files_scanned":scanned,"manifests_found":manifests,"truncated":len(files)>MAX_FILES}
+
+def which(name):
+    import shutil
+    return shutil.which(name)
+
+def apk_scan(apk: Path, findings):
+    result={"apk":apk.name,"size_bytes":apk.stat().st_size,"sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"tools":{}}
+    with zipfile.ZipFile(apk) as z:
+        names=z.namelist()
+        result["entry_count"]=len(names)
+        result["native_abis"]=sorted({m.split("/")[1] for m in names if m.startswith("lib/") and len(m.split("/"))>2})
+        result["dex_files"]=[n for n in names if re.fullmatch(r"classes\d*\.dex",Path(n).name)]
+        result["has_android_manifest"]="AndroidManifest.xml" in names
+        if any(n.endswith("debug.keystore") for n in names):
+            add(findings,"medium","debug-keystore-in-apk",apk.name,1,"A keystore-like file is bundled in the APK.","Remove development signing material from application packages.")
+    for tool,args in [("apksigner",["verify","--verbose","--print-certs",str(apk)]),("aapt",["dump","permissions",str(apk)])]:
+        exe=which(tool)
+        if exe:
+            p=subprocess.run([exe,*args],capture_output=True,text=True,timeout=45)
+            result["tools"][tool]={"exit_code":p.returncode,"output":(p.stdout+p.stderr)[:5000]}
+        else:
+            result["tools"][tool]="not installed; structural checks only"
+    return result
+
+def public_host(host):
+    import ipaddress
+    infos=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    if not infos: raise ValueError("hostname did not resolve")
+    for item in infos:
+        ip=ipaddress.ip_address(item[4][0].split("%")[0])
+        if not ip.is_global: raise ValueError("target resolves to private/reserved address")
+
+class SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, host): self.host=host
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u=urllib.parse.urlsplit(newurl)
+        if u.scheme!="https" or (u.hostname or "").lower()!=self.host:
+            raise urllib.error.HTTPError(newurl,403,"Cross-host redirect outside approved scope",headers,fp)
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def web_baseline(url):
+    u=urllib.parse.urlsplit(url)
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.port not in (None,443):
+        raise ValueError("Web baseline requires a public HTTPS origin URL.")
+    host=u.hostname.lower()
+    public_host(host)
+    opener=urllib.request.build_opener(SameHostRedirect(host))
+    req=urllib.request.Request(urllib.parse.urlunsplit((u.scheme,u.netloc,u.path or "/",u.query,"")),headers={"User-Agent":"Jarvis-Security-Lab/1.0","Accept":"text/html,application/xhtml+xml,*/*"})
+    started=time.time()
+    with opener.open(req,timeout=20) as response:
+        headers={k.lower():v for k,v in response.headers.items()}
+        body=response.read(65536)
+        status=response.status
+        final=response.geturl()
+    findings=[]
+    required={
+        "strict-transport-security":("medium","Enable HSTS after confirming all subdomains are HTTPS."),
+        "content-security-policy":("medium","Deploy a restrictive Content-Security-Policy appropriate to the application."),
+        "x-content-type-options":("low","Set X-Content-Type-Options: nosniff."),
+        "referrer-policy":("low","Set a privacy-conscious Referrer-Policy."),
+        "permissions-policy":("info","Set Permissions-Policy to disable unused browser capabilities."),
+    }
+    for header,(severity,fix) in required.items():
+        if not headers.get(header): add(findings,severity,"missing-"+header,host,1,"Response header absent",fix)
+    if headers.get("access-control-allow-origin")=="*":
+        add(findings,"medium","wildcard-cors",host,1,"Access-Control-Allow-Origin: *","Restrict CORS to trusted origins, especially when credentials or private data are involved.")
+    if "set-cookie" in headers:
+        cookie=headers["set-cookie"].lower()
+        for flag in ("secure","httponly","samesite"):
+            if flag not in cookie: add(findings,"low","cookie-missing-"+flag,host,1,"Set-Cookie missing "+flag,"Set Secure, HttpOnly and an appropriate SameSite attribute.")
+    disclosure=headers.get("server","")
+    if disclosure and re.search(r"\d",disclosure):
+        add(findings,"info","server-version-disclosure",host,1,"Server header exposes version metadata","Reduce unnecessary server/version disclosure.")
+    return {"target":urllib.parse.urlunsplit((u.scheme,u.netloc,u.path or "/", "", "")),"status":status,"final_url":final,"elapsed_ms":round((time.time()-started)*1000),"headers_checked":list(required)+["access-control-allow-origin","set-cookie","server"],"findings":findings,"scope":"Single HTTPS origin; one GET request; no crawling, fuzzing, exploitation or brute force.","body_bytes_sampled":len(body)}
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--mode",required=True,choices=["source","apk","web"])
+    p.add_argument("--root",default="")
+    p.add_argument("--apk",default="")
+    p.add_argument("--url",default="")
+    p.add_argument("--authorized",default="false")
+    p.add_argument("--output",required=True)
+    a=p.parse_args()
+    findings=[]; meta={"mode":a.mode,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"scope":"Static review of supplied artifact/source."}
+    if a.mode=="source":
+        if not a.root: raise SystemExit("--root is required for source mode")
+        root=Path(a.root).resolve()
+        findings,stats=source_scan(root); meta.update(stats)
+    elif a.mode=="apk":
+        if not a.apk: raise SystemExit("--apk is required for APK mode")
+        apk=Path(a.apk).resolve()
+        meta["apk_analysis"]=apk_scan(apk,findings)
+    else:
+        if a.authorized.lower()!="true": raise SystemExit("Web testing requires explicit confirmation that you own or are authorized to test this origin.")
+        result=web_baseline(a.url)
+        meta.update({k:v for k,v in result.items() if k!="findings"})
+        findings=result["findings"]; meta["scope"]=result["scope"]
+    counts={s:sum(1 for f in findings if f["severity"]==s) for s in ["critical","high","medium","low","info"]}
+    report={"tool":"Jarvis Security Lab","version":"1.0","metadata":meta,"summary":{"total_findings":len(findings),"severity_counts":counts},"findings":findings,"limitations":["Heuristic static checks can produce false positives and false negatives.","No security certification or proof of exploitability is implied.","Web mode is a low-impact baseline check only; it does not attempt exploitation."]}
+    out=Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
+    out.write_text(json.dumps(report,indent=2),encoding="utf-8")
+    md=["# Jarvis Security Lab Report","",f"Mode: {a.mode}",f"Findings: {len(findings)}","","## Severity summary",""]
+    md += [f"- {k.title()}: {v}" for k,v in counts.items()]
+    md += ["","## Findings",""]
+    if not findings: md.append("No matches were found by the enabled checks. This is not proof that the target is vulnerability-free.")
+    for item in findings:
+        md += [f"### [{item['severity'].upper()}] {item['rule']}",f"- Location: {item['location']}",f"- Evidence: {item['evidence']}",f"- Recommendation: {item['remediation']}",""]
+    md += ["## Scope and limitations","",meta.get("scope","Static review only."),"",*["- "+x for x in report["limitations"]]]
+    out.with_suffix(".md").write_text("\n".join(md)+"\n",encoding="utf-8")
+    print(json.dumps(report,indent=2))
+
+if __name__=="__main__":
+    main()
