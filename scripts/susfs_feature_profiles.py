@@ -220,8 +220,6 @@ def build_feature_plan(
     magic_symbol = keys.get("HAS_MAGIC_MOUNT")
     magic_mount_available = bool(magic_symbol)
     magic_mount_enabled = _is_enabled_config(config_text, "KSU_SUSFS_HAS_MAGIC_MOUNT")
-    if not config_text and magic_mount_available:
-        magic_mount_enabled = True
 
     if profile == "all":
         requested = set(available)
@@ -256,17 +254,6 @@ def build_feature_plan(
             })
             if profile == "custom":
                 raise ValueError(symbol + " requires CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y, which is not verified in the selected source/config.")
-            continue
-        if key == "SUS_SU":
-            skipped_dependencies.append({
-                "symbol": symbol,
-                "dependency": "manager hook model and matching SUSFS userspace helper",
-                "reason": "SUS_SU is a special legacy/experimental path. It is intentionally excluded from automatic profiles; use only with explicit manager/kernel evidence.",
-            })
-            if profile == "custom":
-                # Custom is explicit, but require a second explicit opt-in to avoid an
-                # easy-to-miss change to KernelSU root-shell behavior.
-                raise ValueError("SUS_SU is not accepted through the standard custom profile because it changes the manager su/hook model. It needs a separate audited integration path.")
             continue
         if key in LEGACY_OR_REMOVED and profile != "all":
             skipped_dependencies.append({
