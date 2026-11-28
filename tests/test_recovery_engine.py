@@ -284,6 +284,41 @@ class ArtifactSelfCheckTests(unittest.TestCase):
             self.assertEqual(result["status"],"failed")
             self.assertIn("empty-artifact",{x["issue"] for x in result["findings"]})
 
+    def test_zygisk_elf_class_and_machine_match_32_bit_and_64_bit_abis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            headers={
+                "arm64-v8a":(2,183),
+                "armeabi-v7a":(1,40),
+                "x86":(1,3),
+                "x86_64":(2,62),
+            }
+            for abi,(elf_class,machine) in headers.items():
+                target=root/abi/"libsample.so"
+                target.parent.mkdir(parents=True,exist_ok=True)
+                data=bytearray(20)
+                data[:4]=b"\\x7fELF"
+                data[4]=elf_class
+                data[5]=1
+                data[18:20]=machine.to_bytes(2,"little")
+                target.write_bytes(data)
+            result=recovery.validate_artifacts("zygisk",root)
+            self.assertEqual(result["status"],"passed")
+            self.assertFalse(any(x["issue"].startswith("abi-") or x["issue"].startswith("shared-library-not-elf")
+                                 for x in result["findings"]))
+
+    def test_zygisk_abi_class_mismatch_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            target=root/"armeabi-v7a"/"libsample.so"
+            target.parent.mkdir(parents=True)
+            data=bytearray(20);data[:4]=b"\\x7fELF";data[4]=2;data[5]=1
+            data[18:20]=(40).to_bytes(2,"little")
+            target.write_bytes(data)
+            result=recovery.validate_artifacts("zygisk",root)
+            self.assertEqual(result["status"],"failed")
+            self.assertIn("abi-elf-class-mismatch",{x["issue"] for x in result["findings"]})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
