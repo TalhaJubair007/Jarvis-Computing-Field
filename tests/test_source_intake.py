@@ -23,6 +23,23 @@ class SourceForgeFolderIntakeTests(unittest.TestCase):
             normalized = fetch_source.normalize_download_url(file_url)
         self.assertEqual(normalized, file_url + "/download")
 
+    def test_sourceforge_project_root_resolves_to_its_files_directory(self):
+        project_url = "https://sourceforge.net/projects/example"
+        with patch.object(fetch_source, "check_public_url", side_effect=lambda value: urlsplit(value)):
+            normalized = fetch_source.normalize_download_url(project_url)
+        self.assertEqual(normalized, "https://sourceforge.net/projects/example/files/")
+
+    def test_dotted_sourceforge_folder_name_is_not_mistaken_for_a_file(self):
+        folder = "https://sourceforge.net/projects/example/files/android-6.6"
+        entries = [{
+            "name": "android-6.6-kernel-source.tar.gz",
+            "url": "https://sourceforge.net/projects/example/files/android-6.6/android-6.6-kernel-source.tar.gz/download",
+            "text": "Android 6.6 kernel source",
+        }]
+        with patch.object(fetch_source, "sourceforge_rss_files", return_value=(entries, "rss://fixture")):
+            resolved = fetch_source.resolve_sourceforge_folder(folder, "kernel")
+        self.assertEqual(resolved, entries[0]["url"])
+
     def test_kernel_request_from_rom_folder_resolves_one_rom_as_reference_candidate(self):
         entries = [{
             "name": "DerpFest-17-onyx-20261123.zip",
