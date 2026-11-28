@@ -139,6 +139,59 @@ def normalize_manager(name: str) -> str:
     key=re.sub(r"[^a-z0-9]+","-",name.lower()).strip("-")
     return ALIASES.get(key,key)
 
+def manager_compatibility(manager: str) -> dict:
+    """Describe the real integration family and helper coverage for a manager."""
+    selected=normalize_manager(manager)
+    definition=MANAGERS.get(selected)
+    if selected=="auto":
+        return {"id":"auto","kind":"auto-detect","kernel_driver":"preserve-or-detect",
+                "susfs":"resolve-after-source-detection","userspace_companion":"resolve-after-manager-detection"}
+    if selected=="none":
+        return {"id":"none","kind":"no-manager","kernel_driver":"none",
+                "susfs":"unsupported","userspace_companion":"unsupported"}
+    if selected=="custom":
+        return {"id":"custom","kind":"custom-kernel-integration","kernel_driver":"requires-KSU-Kconfig-and-Makefile",
+                "susfs":"source-preflight-required","userspace_companion":"not-assumed"}
+    if not definition:
+        raise ValueError("Unknown root manager: "+selected)
+    kind=definition.get("kind","ksu")
+    susfs=definition.get("susfs","versioned-kernel-compatibility" if kind=="ksu" else "unsupported")
+    if selected=="kowsu":
+        susfs="incompatible"
+    if selected=="finasu":
+        susfs="required"
+    userspace="supported" if selected in {"kernelsu","kernelsu-next"} else "not-verified-for-this-manager"
+    return {
+        "id":selected,
+        "kind":kind,
+        "kernel_driver":"CONFIG_KSU" if kind=="ksu" else "not-a-CONFIG_KSU-driver",
+        "susfs":susfs,
+        "userspace_companion":userspace,
+        "ci_sources":list(definition.get("ci_sources",[])),
+        "release_sources":list(definition.get("release_sources",[]))
+    }
+
+
+def validate_manager_feature_compatibility(manager: str, susfs_enabled: bool) -> dict:
+    """Fail before changing the provider tree when a requested combination is unsupported."""
+    capability=manager_compatibility(manager)
+    selected=capability["id"]
+    if selected=="finasu" and not susfs_enabled:
+        raise ValueError("FinaSU requires SUSFS. Enable the SUSFS helper or choose another root implementation.")
+    if susfs_enabled and capability["susfs"] in {"unsupported","incompatible"}:
+        if selected in {"apatch","magisk"}:
+            detail="APatch and Magisk are boot-image managers, not CONFIG_KSU kernel drivers."
+        elif selected=="kernelpatch":
+            detail="KernelPatch is the KPM engine, not a CONFIG_KSU root-manager driver."
+        elif selected=="kowsu":
+            detail="KOWSU is marked SUSFS-incompatible in the maintained manager helper matrix."
+        else:
+            detail="The selected manager has no supported SUSFS kernel integration."
+        raise ValueError("SUSFS cannot be added with "+selected+": "+detail+" Preserve/select a compatible KSU-family kernel manager.")
+    if susfs_enabled and selected=="none":
+        raise ValueError("SUSFS requires a compatible kernel-side root-manager integration; manager=none was selected.")
+    return capability
+
 def repo_from_url(value: str) -> tuple[str,str]:
     u=urllib.parse.urlsplit(validate_public_url(value))
     host=(u.hostname or "").lower()
@@ -937,6 +990,10 @@ def main():
             report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
             print(json.dumps(report,indent=2));return
     if selected=="none":
+        try:
+            report["manager_compatibility"]=validate_manager_feature_compatibility(selected,susfs_requested)
+        except ValueError as exc:
+            die(str(exc))
         report["manager"]={"id":"none","status":"none-requested"}
         report["notes"].append("Existing provider root integration was retained; Jarvis never silently removes a provider manager.")
         report["result"]="preserved"
@@ -953,6 +1010,10 @@ def main():
     branch=definition.get("branch","main") if definition else "main"
     kernel_subdir=definition.get("kernel","kernel") if definition else "kernel"
     kind=definition.get("kind","ksu") if definition else "ksu"
+    try:
+        report["manager_compatibility"]=validate_manager_feature_compatibility(selected,susfs_requested)
+    except ValueError as exc:
+        die(str(exc))
     if repo_url.startswith("archive:"):
         manager_path=Path(repo_url.split(":",1)[1])
         sync={"path":str(manager_path),"ref":"user-archive","commit":"","synced":True,"updated_existing_checkout":False}
