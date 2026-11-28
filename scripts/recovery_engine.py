@@ -134,6 +134,16 @@ def _safe_repair(command: list[str], cwd: Path | None, env: dict[str, str],
             updated["JARVIS_RECOVERY_TOOLCHAIN"] = "gcc-fallback"
             return retry, updated, "Retried with the installed ARM64 cross-GCC because the auto-selected LLVM compiler rejected source flags."
 
+    if failure == "memory-pressure" and attempt == 1 and executable == "bash" and "AOSP_BUILD_JOBS" in updated:
+        try:
+            jobs=int(updated.get("AOSP_BUILD_JOBS","8"))
+        except ValueError:
+            jobs=0
+        if jobs>1:
+            next_jobs=max(1,jobs//2)
+            updated["AOSP_BUILD_JOBS"]=str(next_jobs)
+            return retry,updated,"Reduced AOSP parallel jobs from "+str(jobs)+" to "+str(next_jobs)+" after memory pressure."
+
     if failure == "memory-pressure" and attempt == 1 and executable in {"make", "gmake", "ndk-build", "ninja", "gradle", "gradlew"}:
         jobs = 0
         for index, item in enumerate(retry):
