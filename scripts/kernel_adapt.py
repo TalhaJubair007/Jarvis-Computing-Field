@@ -11,6 +11,7 @@ Rules:
 from __future__ import annotations
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from recovery_engine import run_recoverable
 
 SKIP_DIRS = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 KSU_REPO = "https://github.com/pershoot/KernelSU-Next.git"
@@ -525,6 +526,7 @@ def main() -> None:
     parser.add_argument("--kernel-version", default="")
     parser.add_argument("--android-version", default="")
     parser.add_argument("--susfs-version", default="latest")
+    parser.add_argument("--userspace-version", default="latest")
     parser.add_argument("--manager", default="kernelsu-next")
     parser.add_argument("--output", required=True)
     parser.add_argument("--apply", action="store_true")
@@ -544,11 +546,56 @@ def main() -> None:
             manager = args.manager if args.manager != "auto" else (
                 "kernelsu-next" if "next" in str(plan["kernelsu"].get("variant","")).lower() else "kernelsu"
             )
-            report["changes"].append(apply_susfs(
+            applied = apply_susfs(
                 Path(plan["source_root"]), plan["kernel_version_detected"],
                 args.android_version, args.susfs_version, manager,
                 out.parent/"susfs-feature-discovery.json"
-            ))
+            )
+            if args.userspace_version.lower() not in {"none","skip","disabled"}:
+                if manager in {"kernelsu","kernelsu-next"}:
+                    userspace_dir=out.parent/"susfs-userspace"
+                    userspace_archive=userspace_dir/"ksu_module_susfs.zip"
+                    userspace_report=userspace_dir/"userspace-discovery.json"
+                    userspace_cmd=[
+                        sys.executable,str(Path(__file__).with_name("feature_discovery.py")),
+                        "--feature","susfs-userspace",
+                        "--userspace-version",args.userspace_version,
+                        "--userspace-output",str(userspace_archive),
+                        "--output",str(userspace_report)
+                    ]
+                    try:
+                        run_recoverable(
+                            userspace_cmd,log=out.parent/"susfs-userspace-recovery.log",
+                            report_path=out.parent/"recovery-susfs-userspace.json",
+                            context="susfs-userspace-release",retries=2
+                        )
+                        userspace=json.loads(userspace_report.read_text(encoding="utf-8"))
+                        applied["userspace_module"]={
+                            "status":"downloaded-and-checksummed",
+                            "version":userspace.get("version",""),
+                            "release_tag":userspace.get("release_tag",""),
+                            "asset":userspace.get("asset",""),
+                            "path":str(userspace_archive.relative_to(out.parent)),
+                            "sha256":userspace.get("sha256",""),
+                            "published_digest_verified":userspace.get("published_digest_verified",False),
+                            "note":"Companion ZIP is packaged only. It is not installed or flashed to a device."
+                        }
+                    except Exception as exc:
+                        applied["userspace_module"]={
+                            "status":"unavailable",
+                            "requested_version":args.userspace_version,
+                            "reason":str(exc)[-1600:],
+                            "note":"Kernel SUSFS integration remains separate; no older userspace release was silently substituted."
+                        }
+                else:
+                    applied["userspace_module"]={
+                        "status":"not-packaged-for-selected-manager",
+                        "manager":manager,
+                        "reason":"The upstream SUSFS userspace companion documents KernelSU support; Jarvis will not package it as an APatch/Magisk-compatible module without verified support."
+                    }
+            else:
+                applied["userspace_module"]={"status":"explicitly-skipped"}
+            report["changes"].append(applied)
         else:
             report["changes"].append({"status": "planned", "feature": "SUSFS"})
     elif plan["requested_features"]["kernelsu"] and not plan["kernelsu"]["path"]:
