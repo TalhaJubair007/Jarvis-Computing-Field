@@ -280,26 +280,48 @@ async function generateBuilderProject(env, userId, task, request) {
   catch { throw new Error("Jarvis's " + brain + " did not return a valid source-file package. No build was started."); }
   return { files: validateGeneratedProject(generated, task), summary: String(generated.summary || "").slice(0, 400) };
 }
-async function buildFromNaturalLanguage(env, userId, chatId, request) {
-  const planningPrompt = [
-    "You are the Jarvis build-lab router. Classify the user's build request.",
-    "Return ONLY one JSON object, no markdown and no explanation.",
-    "Fields: task (one of android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref (string or empty), device (string or empty), target (string or empty), kernel_version (string, default 6.12).",
-    "Do not invent URLs. The gateway will extract the exact HTTPS URL from the user's message.",
-    "Do not invent a kernel defconfig or KPM subdirectory. Leave target empty unless the user explicitly supplied one.",
-    "For a request to create a new Android app, classify android-app. For script-only Magisk/KernelSU/APatch packages, classify module-zip.",
-    "For Linux kernel source compilation, classify kernel. For Zygisk native modules, classify zygisk. For APatch/KernelPatch modules, classify kpm.",
-    "Full AOSP/ROM requests classify aosp. Be conservative.",
-    "User request: " + redactBuildText(request).slice(0, 6500)
-  ].join("\n");
-  const answer = await askJarvis(env, userId, planningPrompt, "reasoning", false);
+async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = null) {
   let plan;
-  try { plan = extractJsonObject(answer); }
-  catch { throw new Error("Jarvis couldn't parse the build plan. Try /build followed by a plain description such as 'build a kernel for POCO F7 from https://…'."); }
-  const allowed = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
+  if (resumed?.plan) {
+    plan = resumed.plan;
+  } else {
+    const planningPrompt = [
+      "You are the Jarvis build-lab router and dependency-discovery planner.",
+      "Return ONLY one JSON object, no markdown and no explanation.",
+      "Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version.",
+      "Do not invent URLs, releases, commits, repositories, features or versions. Only return links/versions the user actually supplied; leave unknown fields empty.",
+      "root_manager must be one of auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, apatch, magisk, kernelpatch, custom.",
+      "root_manager_mode is latest, latest-dev or ci-latest. Use ci-latest when the user asks for the newest KernelSU Next manager from its CI channel. Use latest for stable release tags. Use latest-dev only when the user asks for the development branch.",
+      "root_manager_variant is normal or spoofed only when the user explicitly chose one; otherwise leave it empty so Jarvis can ask when that manager has variants.",
+      "susfs_requested must be true when the user requests SUSFS. susfs_version is an exact version only when the user names one; otherwise latest.",
+      "A manager repository, setup helper or patch URL belongs in root_manager_url, not source_url. The kernel/ROM source link belongs in source_url if present. The gateway independently validates that all returned links occur in the user's message.",
+      "Do not invent a kernel defconfig or KPM subdirectory. Leave target empty unless explicitly supplied.",
+      "For Android app creation classify android-app. For Linux kernel source compilation classify kernel. For Zygisk native modules classify zygisk. For APatch/KernelPatch modules classify kpm. For script-only Magisk/KernelSU/APatch packages classify module-zip. Full AOSP/ROM requests classify aosp.",
+      "User request: " + redactBuildText(request).slice(0, 6500)
+    ].join("\n");
+    const answer = await askJarvis(env, userId, planningPrompt, "reasoning", false);
+    try { plan = extractJsonObject(answer); }
+    catch { throw new Error("Jarvis couldn't parse the build plan. Try /build followed by a plain description of the project and any source links."); }
+  }
+
+  const allowedTasks = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
   const task = String(plan.task || "").toLowerCase();
-  if (!allowed.has(task)) throw new Error("Jarvis couldn't identify the build type. Say Android app, kernel, Zygisk, KPM, module ZIP or AOSP in your request.");
-  const source_url = sourceLinkFromText(request);
+  if (!allowedTasks.has(task)) throw new Error("Jarvis couldn't identify the build type. Say Android app, kernel, Zygisk, KPM, module ZIP or AOSP in your request.");
+
+  const urls = extractUrls(request);
+  const selectedLinks = sourceAndManagerUrls(request, plan.source_url, plan.root_manager_url);
+  let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
+  let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
+  if (source_url && !urls.includes(source_url)) source_url = "";
+  if (root_manager_url && !urls.includes(root_manager_url)) root_manager_url = "";
+  if (root_manager_url && root_manager_url === source_url) {
+    const at = String(request).indexOf(root_manager_url);
+    const before = String(request).slice(Math.max(0, at-100), at).toLowerCase();
+    if (/manager|kernelsu|root implementation|setup helper/.test(before)) source_url = "";
+    else root_manager_url = "";
+  }
+  if (!source_url && urls.length && !root_manager_url) source_url = urls[0];
+
   let source_mode = source_url ? "source" : "from-zero";
   let generated_files_json = "";
   let generationSummary = "";
@@ -309,58 +331,107 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     source_mode = "generated";
     generationSummary = generated.summary;
   }
+
   const source_ref = String(plan.source_ref || "").trim();
   if (source_ref && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(source_ref) || source_ref.includes(".."))) {
-    throw new Error("The detected branch/tag is not valid. Leave it out to use the source default.");
+    throw new Error("The detected source branch/tag is not valid. Leave it out to use the source default.");
   }
   const device = String(plan.device || "").slice(0, 80);
   let target = String(plan.target || "").trim();
   if (target && (!/^[A-Za-z0-9_./:+-]{1,140}$/.test(target) || target.split("/").includes(".."))) target = "";
   let kernel_version = String(plan.kernel_version || "6.12").trim();
   if (!/^\d+\.\d+(?:\.\d+)?$/.test(kernel_version)) kernel_version = "6.12";
+
+  let root_manager = managerFromRequest(request, plan.root_manager);
+  const susfs_requested = task === "kernel" && susfsRequestedFromText(request, plan.susfs_requested);
+  if (susfs_requested && root_manager === "auto") root_manager = "kernelsu-next";
+  const managerRef = String(plan.root_manager_ref || "").trim();
+  if (managerRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(managerRef) || managerRef.includes(".."))) {
+    throw new Error("The requested manager branch, tag or commit is invalid.");
+  }
+  let managerMode = String(plan.root_manager_mode || "").toLowerCase();
+  if (!["latest", "latest-dev", "ci-latest"].includes(managerMode)) {
+    managerMode = root_manager === "kernelsu-next" && !managerRef ? "ci-latest" : "latest";
+  }
+  if (root_manager === "kernelsu-next" && managerMode === "latest" && !managerRef &&
+      /\b(latest|newest|current|up-to-date|sync|update)\b/i.test(request)) {
+    managerMode = "ci-latest";
+  }
+  let managerVariant = String(resumed?.variant || plan.root_manager_variant || "").toLowerCase();
+  if (!["normal", "spoofed"].includes(managerVariant)) {
+    managerVariant = /\bspoofed\b/i.test(request) ? "spoofed" :
+      /\bnormal(?:\s+build)?\b/i.test(request) ? "normal" : "";
+  }
+  const susfs_version = susfs_requested ? susfsVersionFromText(request, plan.susfs_version) : "latest";
+  const android_version = String(plan.susfs_android_version || "").trim();
+
+  if (task === "kernel" && !source_url && device && source_mode === "from-zero") {
+    return send(env, chatId, "I recognized the device-specific kernel request, but the supplied link is a root-manager source rather than the device kernel tree. A manager repository is not a replacement for the device kernel source, defconfig and vendor integration. Send the kernel/ROM package or say you want a generic upstream ARM64 kernel.");
+  }
+
+  if (task === "kernel" && root_manager === "kernelsu-next" && managerMode === "ci-latest" && !managerVariant) {
+    const pendingPlan = {
+      ...plan,
+      task, source_url, root_manager, root_manager_url, root_manager_ref: managerRef,
+      root_manager_mode: managerMode, root_manager_variant: "",
+      susfs_requested, susfs_version, susfs_android_version: android_version,
+      source_ref, device, target, kernel_version
+    };
+    await savePendingBuild(env, userId, request, pendingPlan);
+    return sendKeyboard(env, chatId,
+      "KernelSU Next has two current CI Manager variants. Which one should Jarvis sync and package with the kernel build?\n\n**Spoofed** is my recommended default, but switching between spoofed and normal package identities may require uninstalling the previous manager first.",
+      [[
+        { text: "Spoofed · Recommended", callback_data: "jarvis_rootmgr:spoofed" },
+        { text: "Normal", callback_data: "jarvis_rootmgr:normal" }
+      ]]);
+  }
+
   if (task === "aosp") {
     if (!env.AOSP_SELF_HOSTED_ENABLED || env.AOSP_SELF_HOSTED_ENABLED !== "true") {
-      return send(env, chatId, "Jarvis identified an AOSP/ROM build. Its dedicated 64 GB RAM / 400 GB free-disk Linux runner is not enabled yet, so no job was queued. Once that runner is configured, /build can sync the official AOSP manifest, discover matching lunch targets and build without you supplying a branch or target. A device-specific ROM still needs its device/ROM manifest or source tree.");
+      return send(env, chatId, "Jarvis identified an AOSP/ROM build. Its dedicated 64 GB RAM / 400 GB free-disk Linux runner is not enabled yet, so no job was queued. A device-specific ROM still needs its device/ROM manifest or source tree.");
     }
     if (!source_url && device) {
       return send(env, chatId, "For a device-specific ROM, the model name alone is not enough to reconstruct its device tree, vendor blobs and manifest. Send any public ROM manifest/source link; you do not need to know its branch or lunch target.");
     }
     const aospInputs = {
-      task: "aosp",
-      source_mode: source_url ? "source" : "from-zero",
-      source_url,
-      source_ref,
+      task: "aosp", source_mode: source_url ? "source" : "from-zero",
+      source_url, source_ref,
       project_brief: redactBuildText(request).slice(0, 6500),
-      mode: "auto",
-      device,
-      target,
-      abis: "arm64-v8a",
-      kernel_version
+      mode: "auto", device, target, abis: "arm64-v8a", kernel_version
     };
     await dispatch(env, "jarvis-universal-builder.yml", aospInputs, false);
-    return send(env, chatId, "Jarvis queued the unified AOSP builder.\nSource: " + (source_url || "Google's android-latest-release manifest") + "\n" + (device ? "Device: " + device : "Generic AOSP target discovery") + "\nBranch and lunch target are optional; Jarvis will discover them from the manifest when possible. Use /status to monitor the job.");
+    return send(env, chatId, "Jarvis queued the unified AOSP builder.\nSource: " + (source_url || "Google's android-latest-release manifest") +
+      "\n" + (device ? "Device: " + device : "Generic AOSP target discovery") +
+      "\nBranch and lunch target are optional; Jarvis will discover them from the manifest when possible. Use /status to monitor the job.");
   }
+
   const inputs = {
-    task,
-    source_mode,
-    source_url,
-    source_ref,
-    generated_files_json,
+    task, source_mode, source_url, source_ref, generated_files_json,
     project_brief: redactBuildText(request).slice(0, 6500),
-    mode: "auto",
-    device,
-    target,
-    abis: "arm64-v8a",
-    kernel_version
+    mode: "auto", device, target, abis: "arm64-v8a", kernel_version,
+    root_manager: task === "kernel" ? root_manager : "auto",
+    root_manager_url: task === "kernel" ? root_manager_url : "",
+    root_manager_ref: task === "kernel" ? managerRef : "",
+    root_manager_mode: task === "kernel" ? managerMode : "latest",
+    root_manager_variant: task === "kernel" ? (managerVariant || "auto") : "auto",
+    susfs_requested: task === "kernel" ? String(susfs_requested) : "false",
+    susfs_version,
+    susfs_android_version: android_version
   };
   await dispatch(env, "jarvis-universal-builder.yml", inputs, false);
-  const sourceDescription = source_url ? "the supplied public repository/archive/download link" : (source_mode === "generated" ? "source files generated by Jarvis's " + brainNameForTask(task) : "the official upstream starter foundation");
+  const sourceDescription = source_url ? "the supplied public repository/archive/download link" :
+    (source_mode === "generated" ? "source files generated by Jarvis's " + brainNameForTask(task) : "the selected upstream starter foundation");
   const targetDescription = target ? "Target: " + target : "Device/target discovery will be automatic where possible.";
-  const generationNote = generationSummary ? "\\nGenerated project: " + generationSummary : "";
+  const generationNote = generationSummary ? "\nGenerated project: " + generationSummary : "";
+  const managerNote = task === "kernel" && root_manager !== "none"
+    ? "\nRoot manager: " + root_manager + (root_manager === "kernelsu-next" ? " via " + (managerMode === "ci-latest" ? "the KernelSU Next CI channel" : "its selected upstream source") : "") : "";
   const note = task === "kernel" && !source_url
-    ? "\nThis is a generic upstream ARM64 starter build, not a POCO/F-series boot-ready kernel."
+    ? "\nThis is a generic upstream ARM64 starter build, not a device-specific boot-ready kernel."
     : "";
-  return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription + "\n" + targetDescription + generationNote + "\nNo branch or commit is required when the source default is suitable." + note + "\nUse /status to follow the build and /job <run-id> for details.");
+  return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription +
+    "\n" + targetDescription + managerNote + generationNote + note +
+    (susfs_requested ? "\nSUSFS requested: " + susfs_version + " (the builder will verify the matching kernel branch and manager integration)." : "") +
+    "\nUse /status to follow the build and /job <run-id> for details.");
 }
 async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
   const prompt = [
