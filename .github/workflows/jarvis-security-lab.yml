@@ -246,6 +246,5 @@ jobs:
           name: jarvis-security-report-${{ github.run_number }}
           path: |
             ${{ runner.temp }}/security-report/**
-            ${{ runner.temp }}/security-target/**
           if-no-files-found: warn
           retention-days: 30
