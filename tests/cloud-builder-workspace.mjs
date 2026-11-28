@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { inferCloudBuilderTask, validateUniversalBuilderDispatch } from "../cloudflare-workspace/worker.js";
+import { __test } from "../cloudflare-workspace/worker.js";
+const { inferCloudBuilderTask, validateUniversalBuilderDispatch } = __test;
 
 test("goal-first classification recognizes an Android phone kernel without a defconfig", () => {
   assert.equal(inferCloudBuilderTask("Build a stable POCO F7 kernel with SUSFS and KernelSU Next"), "kernel");
