@@ -125,8 +125,8 @@ jobs:
       - name: Install common kernel and source intake tools
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf git git-lfs lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+          python3 scripts/recovery_engine.py --context kernel-runner-apt-update --log "$RUNNER_TEMP/kernel-setup.log" --report "$RUNNER_TEMP/recovery-kernel-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context kernel-runner-apt-install --log "$RUNNER_TEMP/kernel-setup.log" --report "$RUNNER_TEMP/recovery-kernel-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf git git-lfs lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
       - name: Resolve guided options and keep recovery mandatory
         env:
@@ -165,15 +165,18 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
           GOAL: ${{ inputs.goal }}
+          SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
         run: |
           set -euo pipefail
           SOURCE="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/prep/source-metadata.json"
+          MAX_GB="${SOURCE_MAX_GB:-6}"
+          MAX_BYTES="$((MAX_GB * 1024 * 1024 * 1024))"
           if [[ -n "$SOURCE_URL" ]]; then
             python3 scripts/recovery_engine.py --context kernel-source-fetch \
               --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-source.json" \
               --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" \
-              --dest "$SOURCE" --metadata "$META" --purpose kernel
+              --dest "$SOURCE" --metadata "$META" --purpose kernel --max-bytes "$MAX_BYTES"
           else
             if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
               echo "The zero-source Linux version must be a valid numeric version such as 6.12." >&2
@@ -184,7 +187,7 @@ jobs:
             python3 scripts/recovery_engine.py --context generic-kernel-source \
               --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-zero-source.json" \
               --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$SOURCE" \
-              --metadata "$META" --purpose kernel
+              --metadata "$META" --purpose kernel --max-bytes "$MAX_BYTES"
             printf '%s\n' "$GOAL" > "$SOURCE/JARVIS-PROJECT-BRIEF.txt"
             echo "Generic upstream kernel foundation selected. This is not a phone-ready kernel until matching device sources/configuration are found."
           fi
@@ -220,6 +223,21 @@ jobs:
           print(json.load(open(sys.argv[1])).get("root_manager_variant","auto"))
           PY
           )"
+          CI_CHANNEL="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_ci_channel",""))
+          PY
+          )"
+          PACKAGE_MANAGER_APK="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_manager_apk",True)).lower())
+          PY
+          )"
+          PACKAGE_SUSFS_USERSPACE="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_susfs_userspace_module",True)).lower())
+          PY
+          )"
           SUSFS="$(python3 - "$ADV" <<'PY'
           import json,sys
           print(str(json.load(open(sys.argv[1])).get("susfs_enabled",False)).lower())
@@ -239,6 +257,8 @@ jobs:
             --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" \
             --artifact-dir "$RUNNER_TEMP/prep/manager-artifacts" --output "$RUNNER_TEMP/prep/root-manager-report.json")
           [[ "$VARIANT" == "auto" ]] || ARGS+=(--manager-variant "$VARIANT")
+          [[ -z "$CI_CHANNEL" ]] || ARGS+=(--ksunext-ci-channel "$CI_CHANNEL")
+          [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ARGS+=(--skip-manager-apk)
           [[ "$SWITCH_POLICY" != "replace" && "$SWITCH_POLICY" != "additive" && "$ALLOW_MANAGER_SWITCH" != "true" ]] || ARGS+=(--allow-manager-switch)
           [[ "$SUSFS" != "true" && ! "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]] || ARGS+=(--susfs-enabled)
           python3 scripts/recovery_engine.py --context root-manager-sync \
@@ -266,6 +286,7 @@ jobs:
           print(json.load(open(sys.argv[1])).get("susfs_userspace_version","latest"))
           PY
           )"
+            if [[ "$PACKAGE_SUSFS_USERSPACE" == "false" ]]; then USERSPACE_VERSION=none; fi
             python3 scripts/recovery_engine.py --context kernel-feature-adaptation \
               --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-susfs.json" \
               --retries 1 -- python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" \
