@@ -387,6 +387,42 @@ def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
     if len(candidates)==1: return candidates[0]
     die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
 
+def manager_switch_decision(existing: dict, requested: str, policy: str) -> dict:
+    """Decide whether the requested manager occupies the same kernel-driver slot."""
+    if policy not in {"preserve","additive","replace","never-switch"}:
+        raise ValueError("root_manager_switch_policy must be preserve, additive, replace or never-switch.")
+    current=normalize_manager(str(existing.get("manager","none") or "none"))
+    target=normalize_manager(requested)
+    if current in {"","none"} or current==target:
+        return {"policy":policy,"existing":current or "none","requested":target,"switch_required":False,"allowed":True}
+    target_definition=MANAGERS.get(target,{})
+    target_kind=target_definition.get("kind","ksu")
+    if target_kind in {"boot-image","kpm-engine"}:
+        return {
+            "policy":policy,"existing":current,"requested":target,
+            "switch_required":False,"allowed":True,
+            "operation":"add-separate-companion",
+            "note":"The selected manager is boot-image tooling or a KPM engine; it does not replace the provider's CONFIG_KSU kernel driver."
+        }
+    if policy=="replace":
+        return {
+            "policy":policy,"existing":current,"requested":target,
+            "switch_required":True,"allowed":True,
+            "operation":"replace-with-provider-backup",
+            "note":"The existing provider KSU integration will be backed up before the requested driver is wired."
+        }
+    if policy=="additive":
+        raise ValueError(
+            "Additive mode cannot place "+target+" beside "+current+
+            " in drivers/kernelsu: both implementations own the same CONFIG_KSU integration slot. "
+            "Use replace to authorize a backed-up switch, or preserve the existing manager."
+        )
+    raise ValueError(
+        "The provider already contains "+current+" and the requested manager is "+target+
+        ". Switch policy "+policy+" forbids replacement; the existing integration was preserved."
+    )
+
+
 def wire_kernel_manager(root: Path, kernel_source: Path, manager: str, allow_manager_switch: bool=False) -> dict:
     detected=find_existing(root)
     if detected["manager"] not in {"none",manager} and not allow_manager_switch:
@@ -821,7 +857,8 @@ def main():
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
     p.add_argument("--output",required=True)
-    p.add_argument("--allow-manager-switch",action="store_true")
+    p.add_argument("--allow-manager-switch",action="store_true",help="Legacy explicit switch permission; prefer --switch-policy replace.")
+    p.add_argument("--switch-policy",default="preserve",choices=["preserve","additive","replace","never-switch"])
     p.add_argument("--susfs-enabled",action="store_true")
     p.add_argument("--inspect-only",action="store_true",help="Read manager compatibility and existing integration without downloading or changing provider files.")
     a=p.parse_args()
@@ -832,7 +869,7 @@ def main():
     artifact_dir=Path(a.artifact_dir).resolve() if a.artifact_dir else report_path.parent/"root-managers"
     report={"tool":"Jarvis Root Manager Synchronizer","schema_version":2,"provider_source_preserved":True,
             "requested_manager":a.manager,"requested_ref":a.manager_ref or a.manager_mode,"manager":{},
-            "integration":{},"manager_apk":{},"notes":[]}
+            "integration":{},"manager_apk":{},"switch_policy":a.switch_policy,"notes":[]}
     root=find_kernel_root(source)
     report["kernel_root"]=str(root.relative_to(source))
     existing=find_existing(root)
@@ -1024,6 +1061,15 @@ def main():
             report["result"]="unchanged"
             report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
             print(json.dumps(report,indent=2));return
+    if selected!="none":
+        try:
+            report["switch_decision"]=manager_switch_decision(existing,selected,a.switch_policy)
+        except ValueError as exc:
+            die(str(exc))
+        allow_replace=report["switch_decision"].get("switch_required",False) and report["switch_decision"].get("allowed",False)
+        if a.switch_policy=="never-switch":
+            allow_replace=False
+        a.allow_manager_switch=bool(allow_replace or (a.allow_manager_switch and a.switch_policy not in {"never-switch","additive"}))
     if selected=="none":
         try:
             report["manager_compatibility"]=validate_manager_feature_compatibility(selected,susfs_requested)
