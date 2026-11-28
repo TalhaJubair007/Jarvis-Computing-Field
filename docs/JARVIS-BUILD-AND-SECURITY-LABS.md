@@ -83,7 +83,8 @@ A browser page that requires a login, consent click or JavaScript-only interacti
 | Zygisk | Official Zygisk sample framework plus Jarvis-generated native module overlay | ABI-specific shared libraries and a module ZIP. The sample API/framework is an upstream dependency. |
 | KPM | KernelPatch framework plus Jarvis-generated KPM overlay | `.kpm` output and artifact ZIP. Runtime kernel compatibility must be checked separately. |
 | Generic ARM64 kernel | Official upstream Linux kernel source from kernel.org | Generic kernel build output. This is **not** a phone-ready kernel for a specific device. |
-| Device kernel | Requires the correct vendor/device kernel tree, defconfig/fragments, toolchain and packaging data | Jarvis can discover configs and compile when the supplied source supports the detected path. A matching target is never guessed when multiple options exist. |
+| Device kernel (Kbuild) | Requires the correct vendor/device kernel tree, defconfig/fragments, toolchain and packaging data | Jarvis discovers configs and compiles only when a target is unique. |
+| Device kernel (Kleaf/Bazel) | Requires the actual Bazel/Kleaf workspace and its repository-provided `tools/bazel` launcher | Jarvis detects `kernel_aarch64_dist` in the BUILD files, chooses a unique target, and runs the Kleaf dist command. If more than one target exists, it reports candidates instead of guessing. |
 | Generic AOSP | Official `android-latest-release` manifest | Requires the dedicated `aosp64` runner. Generic AOSP targets are not a custom phone ROM. |
 | Device ROM | Requires the ROM manifest plus device tree, vendor/device dependencies and firmware compatibility | The AOSP job can discover a lunch target from the synced tree. A device name alone cannot generate proprietary vendor blobs or a complete device tree. |
 
@@ -91,12 +92,14 @@ The dedicated AOSP runner is currently disabled in the Telegram gateway. It must
 
 ## How kernel target discovery works
 
-You do not need to supply an ARM64 target string. The kernel builder fixes `ARCH=arm64`, scans the source tree's `arch/arm64/configs` directory and tries to find a unique defconfig matching the device codename.
+You do not need to supply an ARM64 target string. The kernel builder fixes the architecture to ARM64 and inspects the source tree.
+
+For Kbuild it scans `arch/arm64/configs` and tries to find a unique defconfig matching the device codename. For Kleaf it looks for the repository's `tools/bazel` launcher and a `kernel_aarch64_dist` declaration in the Bazel BUILD files.
 
 - One unique match: Jarvis can continue to compilation.
 - Several matches: Jarvis returns the candidate list instead of choosing randomly.
 - No match: Jarvis produces a discovery report and stops before compilation.
-- Kleaf/Bazel-only trees: these need the actual repository's documented Bazel target; a Kbuild defconfig is not interchangeable.
+- Kleaf/Bazel-only trees: Jarvis detects the `kernel_aarch64_dist` dist target when unique; a Kbuild defconfig is not interchangeable.
 
 The same rule applies to KPM project directories and AOSP lunch targets: discovery happens first, and ambiguous targets are not silently guessed.
 
