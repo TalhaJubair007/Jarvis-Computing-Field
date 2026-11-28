@@ -305,7 +305,16 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "kernel_toolchain": toolchain_report,"advanced_options":advanced}
 
     build_env = os.environ.copy()
-    build_env.update(toolchain_selection["environment"])
+    build_env.update(toolchain_selection["environment"])    build_env["JARVIS_TOOLCHAIN_MODE_AUTO"] = "true" if requested_toolchain == "auto" else "false"
+    build_env["JARVIS_LLVM_IAS_PINNED"] = "true" if toolchain_report.get("source_config_values",{}).get("LLVM_IAS") not in (None,"") else "false"
+    if advanced.get("kernel_cross_compile"):
+        build_env["CROSS_COMPILE"] = advanced["kernel_cross_compile"]
+    if advanced.get("kernel_cross_compile_arm32"):
+        build_env["CROSS_COMPILE_ARM32"] = advanced["kernel_cross_compile_arm32"]
+    for assignment in advanced.get("kernel_extra_env",[]):
+        key,value=assignment.split("=",1)
+        if key not in {"PATH","HOME","GITHUB_ENV","RUNNER_TEMP","LD_PRELOAD","PYTHONPATH"}:
+            build_env[key]=value
     if advanced.get("kernel_ccache"):
         ccache = shutil.which("ccache")
         compiler_name = "clang" if toolchain_selection["report"]["selected_mode"]=="llvm" else build_env.get("CC","")
@@ -441,6 +450,11 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not copied:
         raise RuntimeError("Compilation exited successfully, but no recognized kernel output was found.")
 
+    if build_env.get("JARVIS_RECOVERY_TOOLCHAIN") == "gcc-fallback":
+        toolchain_report.setdefault("recoveries",[]).append("Automatically fell back from LLVM to the available ARM64 cross-GCC after an unsupported compiler flag diagnostic.")
+        toolchain_report["selected_mode_after_recovery"] = "gcc"
+    if build_env.get("LLVM_IAS") == "0" and requested_llvm_ias == "auto":
+        toolchain_report.setdefault("recoveries",[]).append("Automatically switched to GNU assembler after LLVM integrated assembler diagnostics.")
     result = {
         "build_state": "compiled", "architecture": "arm64",
         "kernel_version": adaptation.get("inspection", {}).get("kernel_version_detected", ""),
@@ -733,7 +747,10 @@ def main():
         }
         manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
         if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
-        (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
+        recovery_reports = sorted(out.glob("recovery-*.json"))
+    metadata["recovery_reports"] = [p.name for p in recovery_reports]
+    metadata["recovery_mode"] = "mandatory"
+    (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
         archive=out.parent/"jarvis-build-output.zip"
         with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for p in out.rglob("*"):
@@ -753,6 +770,11 @@ def main():
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
+    recovery_checks = validate_artifacts(task,out)
+    (out/"artifact-self-check.json").write_text(json.dumps(recovery_checks,indent=2),encoding="utf-8")
+    if recovery_checks["status"] != "passed":
+        raise RuntimeError("Mandatory artifact self-check failed: " + json.dumps(recovery_checks["findings"][:20]))
+    metadata["artifact_self_check"] = recovery_checks
     if args.advanced_options_data.get("security_review",True):
         findings=static_security_review(project,out)
         metadata["static_review_findings"]=findings
