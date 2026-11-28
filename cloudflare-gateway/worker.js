@@ -188,6 +188,47 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     : "";
   return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription + "\n" + targetDescription + "\nNo branch or commit is required when the source default is suitable." + note + "\nUse /status to follow the build and /job <run-id> for details.");
 }
+async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
+  const prompt = [
+    "You are Jarvis's Security Lab agent. Classify the requested security assessment and select a safe test profile.",
+    "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), focus (short string), authorized_scope (boolean).",
+    "Use apk only for an Android APK file. Use source for a Git repository or source archive. Use web for an HTTPS website/origin. Use local-lab when no artifact/target is supplied or the user asks for a local practice lab.",
+    "Never invent a URL, branch, authorization or target. The exact URL is extracted separately from the user's text.",
+    "The current runner implements source static analysis, APK structural/signing metadata review, a low-impact single-origin web header/TLS configuration baseline, and harmless local scanner-validation fixtures. Do not claim it performs exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
+    "For web mode, set authorized_scope=true only when the user explicitly says it is their site/system or explicitly states permission/authorized scope. Otherwise false.",
+    "Choose the closest supported profile; do not ask the user to select scanners or tools.",
+    "User request: " + request.slice(0, 4000)
+  ].join("\n");
+  const raw = await askJarvis(env, userId, prompt, "securityagent", false);
+  let plan;
+  try { plan = extractJsonObject(raw); }
+  catch { throw new Error("Jarvis's Security Lab agent could not create a valid test plan. Describe the artifact or goal in one sentence and retry."); }
+  const allowed = new Set(["source", "apk", "web", "local-lab"]);
+  const targetType = String(plan.target_type || "local-lab").toLowerCase();
+  if (!allowed.has(targetType)) throw new Error("The Security Lab agent selected an unsupported test profile. No test was started.");
+  const targetUrl = sourceLinkFromText(request);
+  let sourceRef = String(plan.source_ref || "").trim();
+  if (sourceRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(sourceRef) || sourceRef.includes(".."))) sourceRef = "";
+  const explicitScope = /\b(my|our|owned|i own|we own|authorized|have permission|permission to test|approved to test)\b/i.test(request);
+  if (targetType === "web" && (!targetUrl || !explicitScope || plan.authorized_scope !== true)) {
+    return send(env, chatId, targetUrl
+      ? "Jarvis identified a website security baseline test, but I need one detail before contacting it: do you own this website or have permission to test it?"
+      : "Jarvis identified a website security baseline test, but no HTTPS origin URL was supplied. Send the URL and state that it is yours or you have permission to test it.");
+  }
+  if ((targetType === "source" || targetType === "apk") && !targetUrl) {
+    return send(env, chatId, "Jarvis selected " + targetType + " analysis, but I don't see a source/archive/APK link. Paste the public download or repository link; a Git branch or commit is optional.");
+  }
+  const inputs = {
+    target_type: targetType,
+    target_url: targetUrl,
+    source_ref: sourceRef,
+    authorized_scope: targetType === "web" ? "true" : "false",
+    request: request.slice(0, 1800)
+  };
+  await dispatch(env, "jarvis-security-lab.yml", inputs, false);
+  const desc = targetType === "local-lab" ? "a generated local training fixture" : (targetType + " target " + targetUrl);
+  return send(env, chatId, "Jarvis Security Lab selected its " + targetType + " test profile and queued the assessment.\\nTarget: " + desc + "\\nFocus: " + String(plan.focus || "automatic security review").slice(0, 300) + "\\nThe workflow will produce evidence, severity counts, remediation notes and a SHA-256 report checksum. Use /status for the run and /job <run-id> for details.");
+}
 async function askJarvis(env, userId, prompt, task, research) {
   if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
   const base = String(env.JARVIS_WORKER_URL).replace(/\/$/, "");
@@ -230,6 +271,8 @@ function help() {
     "Examples: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
     "/build create an Android app from zero",
     "/build create a module ZIP from zero",
+    "Security Lab: /securitylab <describe the audit/test and include a source, APK or website URL when relevant>",
+    "It selects source audit, APK review, authorized web baseline, or a generated local training lab automatically.",
     "Shortcut builders: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
     "Build status: /status. Details: /job <run-id>.",
     "",
@@ -270,6 +313,10 @@ async function handleText(env, message) {
   if (command === "/build") {
     if (!argument) return send(env, chatId, "Tell Jarvis what to build. You can include a public Git, SourceForge, Dropbox, Google Drive or direct archive link. Example: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip. For a clean project: /build create an Android app from zero.");
     return buildFromNaturalLanguage(env, fromId, chatId, argument);
+  }
+  if (command === "/securitylab") {
+    if (!argument) return send(env, chatId, "Describe what you want tested. Examples: /securitylab audit this APK https://example.org/app.apk ; /securitylab audit my source https://example.org/project.zip ; /securitylab check my website security headers https://example.org ; /securitylab create a local security testing lab.");
+    return runSecurityLabFromNaturalLanguage(env, fromId, chatId, argument);
   }
   const args = parseArgs(argument);
   if (command === "/aosp") {
