@@ -296,6 +296,18 @@ def main() -> None:
             "susfs_branch":"JARVIS_SUSFS_BRANCH",
             "susfs_source_url":"JARVIS_SUSFS_SOURCE_URL",
             "susfs_source_ref":"JARVIS_SUSFS_SOURCE_REF",
+            "security_depth":"JARVIS_SECURITY_DEPTH",
+            "security_max_files":"JARVIS_SECURITY_MAX_FILES",
+            "security_max_file_mb":"JARVIS_SECURITY_MAX_FILE_MB",
+            "security_decompile":"JARVIS_SECURITY_DECOMPILE",
+            "security_dependency_scan":"JARVIS_SECURITY_DEPENDENCY_SCAN",
+            "security_secret_scan":"JARVIS_SECURITY_SECRET_SCAN",
+            "security_android_manifest":"JARVIS_SECURITY_ANDROID_MANIFEST",
+            "security_web_headers":"JARVIS_SECURITY_WEB_HEADERS",
+            "security_tls_check":"JARVIS_SECURITY_TLS_CHECK",
+            "security_include_evidence":"JARVIS_SECURITY_INCLUDE_EVIDENCE",
+            "security_network_policy":"JARVIS_SECURITY_NETWORK_POLICY",
+            "web_timeout_seconds":"JARVIS_SECURITY_WEB_TIMEOUT",
         }
         with Path(args.github_env).open("a",encoding="utf-8") as env:
             env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\n")
