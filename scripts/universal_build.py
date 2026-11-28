@@ -409,6 +409,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             sorted(symbols),
             getattr(args, "susfs_profile", "recommended"),
             getattr(args, "susfs_features", ""),
+            config_file.read_text(encoding="utf-8", errors="ignore"),
         )
         run([str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"], env=build_env, log=log)
         for symbol in feature_plan["selected_symbols"]:
