@@ -94,6 +94,55 @@ test('from-zero build requires no source URL and defaults to a starter project',
     assert.equal(body.inputs.source_ref, '');
   } finally { globalThis.fetch = original; }
 });
+test('Security Lab chooses a local training profile automatically and dispatches its workflow', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (String(url).includes('/api/bot/chat')) {
+      return new Response(JSON.stringify({ answer: '{"target_type":"local-lab","source_ref":"","focus":"validate the static scanner","authorized_scope":false}' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const env = {
+    TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
+    JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared',
+    GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner', GITHUB_REPO: 'builder', GITHUB_REF: 'main'
+  };
+  try {
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/securitylab create a local security lab to test the scanner' });
+    const dispatch = calls.find(c => c.url.includes('/dispatches'));
+    assert.ok(dispatch);
+    assert.match(dispatch.url, /jarvis-security-lab\.yml\/dispatches$/);
+    const body = JSON.parse(dispatch.options.body);
+    assert.equal(body.inputs.target_type, 'local-lab');
+    assert.equal(body.inputs.target_url, '');
+    assert.equal(body.inputs.authorized_scope, 'false');
+  } finally { globalThis.fetch = original; }
+});
+test('Security Lab asks one scope question before contacting an unconfirmed website', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (String(url).includes('/api/bot/chat')) {
+      return new Response(JSON.stringify({ answer: '{"target_type":"web","source_ref":"","focus":"security headers","authorized_scope":false}' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const env = {
+    TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_OWNER_ID: '123',
+    JARVIS_WORKER_URL: 'https://jarvis.example', JARVIS_TELEGRAM_SECRET: 'shared',
+    GITHUB_TOKEN: 'ghp_test', GITHUB_OWNER: 'owner', GITHUB_REPO: 'builder', GITHUB_REF: 'main'
+  };
+  try {
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/securitylab check security headers https://example.org' });
+    assert.equal(calls.some(c => c.url.includes('/dispatches')), false);
+    assert.ok(calls.some(c => c.url.includes('/sendMessage')));
+  } finally { globalThis.fetch = original; }
+});
 test('general AI shortcut routes to existing Jarvis Worker API', async () => {
   const original = globalThis.fetch;
   const calls = [];
