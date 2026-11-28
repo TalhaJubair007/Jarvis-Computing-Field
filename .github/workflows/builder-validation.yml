@@ -111,6 +111,58 @@ jobs:
           assert d["compatibility_source"]["commit"],d
           print("SUSFS v2.4.0 pinned to the Android 15/6.6 GitLab commit from GKI release r23.")
           PY
+      - name: Validate complete source snapshot preserves symlinks and hidden provider files
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/source-snapshot/.jarvis-root-managers/provider/kernel"
+          printf 'provider-manager\n' > "$RUNNER_TEMP/source-snapshot/.jarvis-root-managers/provider/kernel/Kconfig"
+          printf 'provider-config\n' > "$RUNNER_TEMP/source-snapshot/.config"
+          ln -s ../../.jarvis-root-managers/provider/kernel "$RUNNER_TEMP/source-snapshot/drivers-kernelsu"
+          tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source-snapshot
+          mkdir -p "$RUNNER_TEMP/source-restore"
+          tar -xpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP/source-restore"
+          test -f "$RUNNER_TEMP/source-restore/source-snapshot/.config"
+          test -L "$RUNNER_TEMP/source-restore/source-snapshot/drivers-kernelsu"
+          test -f "$RUNNER_TEMP/source-restore/source-snapshot/.jarvis-root-managers/provider/kernel/Kconfig"
+          test "$(cat "$RUNNER_TEMP/source-restore/source-snapshot/drivers-kernelsu/Kconfig")" = "provider-manager"
+      - name: Validate live SUSFS v2.4.0 release-to-commit discovery
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python scripts/feature_discovery.py \
+            --feature susfs --kernel-version 6.6.144 --android-version android15 \
+            --manager kernelsu-next --version latest \
+            --output "$RUNNER_TEMP/susfs-discovery.json"
+          python - "$RUNNER_TEMP/susfs-discovery.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert d["susfs_branch"]=="gki-android15-6.6",d
+          assert d["selected_version"]=="v2.4.0",d
+          assert d["release_matrix_pin"]["release_tag"]=="r23",d
+          assert d["primary_source"]["commit"]=="f98f08223bbf469cc0a1542166383d253557fc32",d
+          assert d["primary_source"]["header_version"]=="v2.4.0",d
+          assert d["primary_source"]["kernel_patch_available"] is True,d
+          assert d["compatibility_source"]["commit"],d
+          print("SUSFS v2.4.0 pinned from GKI release r23 to its exact GitLab source commit.")
+          PY
+      - name: Validate live KernelSU Next Normal and Spoofed CI discovery
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,"scripts")
+          import root_manager_sync as sync
+          normal=sync.resolve_ksunext_ci(sync.KSUNEXT_CI,"normal")
+          spoofed=sync.resolve_ksunext_ci(sync.KSUNEXT_CI,"spoofed")
+          for variant,result in (("normal",normal),("spoofed",spoofed)):
+              assert result["variant"]==variant,result
+              assert len(result["commit"])==40,result
+              print(variant,result["post"],result["commit"],result.get("workflow_run_id",""))
+          assert normal["commit"] or spoofed["commit"]
+          PY
       - name: Validate APK structure and DEX inventory
         run: |
           set -euo pipefail
