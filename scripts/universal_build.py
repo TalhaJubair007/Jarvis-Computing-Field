@@ -4,6 +4,9 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
 
+from build_recovery import kernel_toolchain_preflight, record_checkpoint, run_kernel_compile
+from susfs_feature_options import resolve_feature_selection
+
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
     print("+", " ".join(map(str, cmd)), flush=True)
@@ -13,8 +16,10 @@ def run(cmd, cwd=None, env=None, log=None, check=True):
         with open(log, "a", encoding="utf-8", errors="replace") as f:
             f.write("$ " + " ".join(map(str, cmd)) + "\n" + (p.stdout or "") + "\n")
     print(p.stdout or "", end="", flush=True)
+    if log:
+        record_checkpoint(log, cmd, p.returncode, p.stdout or "")
     if check and p.returncode:
-        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)))
+        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)) + ". See build.log and recovery-checkpoints.json.")
     return p
 
 def files_under(root: Path, names=None, max_depth=7):
@@ -247,7 +252,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "ARCH": "arm64", "SUBARCH": "arm64", "LLVM": "1", "LLVM_IAS": "1",
         "CROSS_COMPILE": "aarch64-linux-gnu-",
         "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
+        "CLANG_TRIPLE": "aarch64-linux-gnu-",
     })
+    toolchain_report = kernel_toolchain_preflight(build_env, log)
+    metadata["kernel_toolchain_preflight"] = toolchain_report
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -273,23 +281,30 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not config_script.is_file():
         raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
 
+    susfs_selection = None
     if susfs_requested:
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
         changes = adaptation.get("changes", [])
         integrated = ksu_report.get("has_susfs") or any(
-            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel", "integrated-into-provider-kernel"}
+            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel"}
             for item in changes
         )
         if not integrated:
-            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable KernelSU tree. No clean-kernel fallback was substituted.")
-        symbols = set(ksu_report.get("config_symbols", []))
-        for change in changes:
-            symbols.update(change.get("config_symbols", []))
+            raise RuntimeError("SUSFS was requested, but the supplied provider source did not verify a SUSFS-capable manager tree. No clean-kernel fallback was substituted.")
+        kconfig_path = Path(ksu_report.get("kconfig", "")).resolve() if ksu_report.get("kconfig") else None
+        kconfig_text = kconfig_path.read_text(encoding="utf-8", errors="ignore") if kconfig_path and kconfig_path.is_file() else ""
+        if not kconfig_text:
+            discovered = set(ksu_report.get("config_symbols", []))
+            for change in changes:
+                discovered.update(change.get("config_symbols", []))
+            kconfig_text = "\n".join("config " + item for item in sorted(discovered))
+        feature_spec = getattr(args, "susfs_features", "recommended") or "recommended"
+        susfs_selection = resolve_feature_selection(kconfig_text, feature_spec)
         command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for symbol in sorted(symbols):
-            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
-                command += ["--enable", symbol]
+        for symbol in susfs_selection["selected_symbols"]:
+            command += ["--enable", symbol.removeprefix("CONFIG_")]
         run(command, env=build_env, log=log)
+        (out / "susfs-feature-selection.json").write_text(json.dumps(susfs_selection, indent=2), encoding="utf-8")
 
     for name, value in explicit_configs:
         action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
@@ -301,12 +316,14 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
     if susfs_requested:
-        for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
-            if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
-                raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+        required_symbols = ["CONFIG_KSU", "CONFIG_KSU_SUSFS"] + [s if s.startswith("CONFIG_") else "CONFIG_" + s for s in susfs_selection["selected_symbols"]]
+        missing_symbols = [symbol for symbol in required_symbols if not re.search(r"(?m)^" + re.escape(symbol) + r"=y$", final_config)]
+        if missing_symbols:
+            raise RuntimeError("Selected SUSFS configuration did not survive olddefconfig: " + ", ".join(missing_symbols) + ". Compilation was stopped before make; check manager Kconfig dependencies and the selected profile.")
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
-    run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    compile_command = ["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)]
+    compile_recovery = run_kernel_compile(compile_command, cwd=None, env=build_env, log_path=log, jobs=int(args.jobs))
     copied = []
     image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst", "dtbo.img", "boot.img"]
     for name in image_names:
@@ -341,7 +358,9 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "config_hash_before_requested_changes": before_config_hash,
         "config_hash_after_requested_changes": final_config_hash,
         "requested_susfs": susfs_requested,
+        "susfs_feature_selection": susfs_selection,
         "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
+        "compile_recovery": compile_recovery,
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
     }
@@ -567,6 +586,7 @@ def main():
     ap.add_argument("--brief",default="")
     ap.add_argument("--adaptation-report",default="")
     ap.add_argument("--source-metadata",default="")
+    ap.add_argument("--susfs-features",default="recommended",help="recommended, all, none, or a comma-separated list of detected KSU_SUSFS_* symbols")
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
