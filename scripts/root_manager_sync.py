@@ -620,6 +620,62 @@ def discover_manager_sources(manager: str, definition: dict) -> dict:
     return evidence
 
 
+def resolve_ksunext_actions_ci(variant: str) -> dict:
+    """Fallback to the exact upstream Build Manager CI workflow if Telegram preview is unavailable."""
+    if variant not in {"normal","spoofed"}:
+        die("KernelSU Next CI variant must be normal or spoofed.")
+    api="https://api.github.com/repos/KernelSU-Next/KernelSU-Next"
+    try:
+        payload=read_json_url(api+"/actions/runs?branch=dev&per_page=100",12*1024*1024)
+    except Exception as exc:
+        die("Neither Telegram preview nor the official KernelSU Next CI API could provide manager metadata: "+str(exc))
+    runs=payload.get("workflow_runs",[])
+    candidates=[]
+    for run_info in runs:
+        name=str(run_info.get("name","")).lower()
+        path=str(run_info.get("path","")).lower()
+        if not ("build manager ci" in name or path.endswith("build-manager-ci.yml")):
+            continue
+        if run_info.get("status")!="completed" or run_info.get("conclusion")!="success":
+            continue
+        if run_info.get("head_branch")!="dev":
+            continue
+        candidates.append(run_info)
+    candidates.sort(key=lambda x:(str(x.get("created_at","")),int(x.get("run_number",0))),reverse=True)
+    artifact_name="manager-spoofed" if variant=="spoofed" else "manager"
+    for run_info in candidates:
+        run_id=str(run_info.get("id",""))
+        if not re.fullmatch(r"\d+",run_id):
+            continue
+        try:
+            artifact_data=read_json_url(api+"/actions/runs/"+run_id+"/artifacts",6*1024*1024)
+            names={str(item.get("name","")) for item in artifact_data.get("artifacts",[]) if not item.get("expired")}
+        except Exception:
+            continue
+        # A run with both variants is ideal: the chosen APK and source are from
+        # the same upstream build. A single matching artifact is still usable.
+        if artifact_name not in names:
+            continue
+        commit=str(run_info.get("head_sha",""))
+        if not re.fullmatch(r"[0-9a-f]{40}",commit):
+            continue
+        return {
+            "post":"", "date":str(run_info.get("created_at","")),
+            "variant":variant,"filename":"",
+            "manager_build_number":str(run_info.get("run_number","")),
+            "ci_id":"","commit":commit,
+            "commit_url":"https://github.com/KernelSU-Next/KernelSU-Next/commit/"+commit,
+            "workflow_run_id":run_id,
+            "workflow_url":str(run_info.get("html_url","")),
+            "text":"Official Build Manager CI workflow; variant artifact verified.",
+            "source":"official-github-actions-ci-fallback",
+            "channel_url":"https://t.me/ksunext_ci",
+            "artifact_names":sorted(names),
+            "upgrade_warning":"Spoofed builds use a different package identity; switching or updating spoofed releases may require uninstalling the previous spoofed manager first."
+        }
+    die("The official KernelSU Next Build Manager CI has no successful dev run with the required "+artifact_name+" artifact. No stable release or different variant was substituted.")
+
+
 def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     variant=variant.lower().strip()
     if variant not in {"normal","spoofed"}:
@@ -712,18 +768,15 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
         })
     selected=next((item for item in matches if len(item.get("commit",""))>=7),None)
     if selected is None:
-        diagnostics=[]
-        for post in all_posts[:12]:
-            message=" ".join(post.get("raw_text",[])+post.get("text",[])+post.get("documents",[])+post.get("filename_candidates",[])).split()
-            diagnostics.append({
-                "post":post.get("post",""),
-                "text":" ".join(message)[:320],
-                "links":post.get("links",[])[:5],
-                "filenames":post.get("filename_candidates",[])
-            })
-        raise SystemExit("ROOT MANAGER ERROR: The public CI channel was inspected across "+str(pages+1)+
-            " pages, but no "+variant+" Manager post with a verifiable source commit was found. "
-            "No other variant or stale release was substituted. Inspected posts: "+json.dumps(diagnostics,ensure_ascii=False))
+        fallback=resolve_ksunext_actions_ci(variant)
+        fallback["telegram_discovery"]={
+            "channel_url":preview,
+            "pages_searched":pages+1,
+            "posts_parsed":len(all_posts),
+            "matching_variant_posts":len(matches),
+            "status":"public-preview-unavailable-or-unmatched"
+        }
+        return fallback
     selected["source"]="telegram-ci"
     selected["channel_url"]=preview
     selected["pages_searched"]=pages+1
