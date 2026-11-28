@@ -82,6 +82,14 @@ class ManagerIntegrationHelperTests(unittest.TestCase):
         self.assertTrue(result["switch_required"])
         self.assertEqual(result["operation"],"replace-with-provider-backup")
 
+    def test_explicit_allow_switch_overrides_default_preserve_policy(self):
+        result=root_manager_sync.manager_switch_decision(
+            {"manager":"kernelsu-next"},"kernelsu","preserve",allow_switch=True
+        )
+        self.assertTrue(result["allowed"])
+        self.assertTrue(result["switch_required"])
+        self.assertEqual(result["policy"],"replace")
+
     def test_additive_policy_keeps_boot_image_manager_as_separate_companion(self):
         result=root_manager_sync.manager_switch_decision({"manager":"kernelsu-next"},"apatch","additive")
         self.assertTrue(result["allowed"])
