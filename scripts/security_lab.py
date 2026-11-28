@@ -311,6 +311,7 @@ def main():
     p.add_argument("--decompile",default="true")
     p.add_argument("--web-headers",default="true")
     p.add_argument("--tls-check",default="true")
+    p.add_argument("--include-evidence",default="true")
     p.add_argument("--web-timeout",type=int,default=20)
     p.add_argument("--output",required=True)
     a=p.parse_args()
@@ -324,6 +325,7 @@ def main():
     decompile=enabled(a.decompile)
     web_headers=enabled(a.web_headers)
     tls_check=enabled(a.tls_check)
+    include_evidence=enabled(a.include_evidence)
     out=Path(a.output)
     out.parent.mkdir(parents=True,exist_ok=True)
     findings=[]; meta={"mode":a.mode,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"scope":"Static review of supplied artifact/source."}
@@ -347,6 +349,9 @@ def main():
         result=web_baseline(a.url,timeout=a.web_timeout,check_headers=web_headers,check_tls=tls_check)
         meta.update({k:v for k,v in result.items() if k!="findings"})
         findings=result["findings"]; meta["scope"]=result["scope"]
+    if not include_evidence:
+        for finding in findings:
+            finding["evidence"]="Omitted by the guided evidence setting."
     counts={s:sum(1 for f in findings if f["severity"]==s) for s in ["critical","high","medium","low","info"]}
     report={"tool":"Jarvis Security Lab","version":"1.0","metadata":meta,"summary":{"total_findings":len(findings),"severity_counts":counts},"findings":findings,"limitations":["Heuristic static checks can produce false positives and false negatives.","No security certification or proof of exploitability is implied.","Web mode is a low-impact baseline check only; it does not attempt exploitation."]}
     out.write_text(json.dumps(report,indent=2),encoding="utf-8")
