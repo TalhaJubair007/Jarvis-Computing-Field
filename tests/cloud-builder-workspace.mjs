@@ -86,6 +86,15 @@ test("manager source and CI helper URLs are checked as public HTTPS links", () =
   );
 });
 
+test("replace policy alone grants permission to change the active KSU driver", () => {
+  const resolved = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "kernelsu", switch_policy: "replace" }
+  });
+  assert.equal(resolved.managerSwitchPolicy, "replace");
+  assert.equal(resolved.allowManagerSwitch, true);
+  assert.equal(resolved.advancedOptions.manager.allow_switch, true);
+});
+
 test("manager branch pin and APK packaging controls flow into the guided schema", () => {
   const resolved = resolveCloudIntegrationOptions("Build a kernel", {
     manager: {
@@ -97,7 +106,8 @@ test("manager branch pin and APK packaging controls flow into the guided schema"
   });
   assert.equal(resolved.managerRef, "v1.2.3");
   assert.equal(resolved.managerSwitchPolicy, "additive");
-  assert.equal(resolved.allowManagerSwitch, true);
+  assert.equal(resolved.allowManagerSwitch, false);
+  assert.equal(resolved.advancedOptions.manager.allow_switch, false);
   assert.equal(resolved.advancedOptions.manager.ref, "v1.2.3");
   assert.equal(resolved.advancedOptions.manager.package_apk, false);
 });
@@ -126,7 +136,7 @@ test("manager helper controls are visible in the workspace and describe separate
   ]) assert.match(source, new RegExp('id="' + id + '"'));
   assert.match(source, /APatch is handled as boot-image manager tooling/);
   assert.match(source, /KernelPatch is synchronized as the KPM engine/);
-  assert.match(source, /Authorize a new manager while retaining the provider source/);
+  assert.match(source, /Add separate boot-image \/ KPM tooling; keep the KSU driver/);
   assert.match(source, /FinaSU requires its verified APK/);
 });
 
