@@ -134,7 +134,7 @@ on:
         type: string
         default: latest
       advanced_options_json:
-        description: "Optional guided overrides for source, kernel, manager, SUSFS, Android, tests, security and artifacts. See ADVANCED-BUILDER-OPTIONS.md."
+        description: "Optional guided overrides for source, kernel, manager, SUSFS, Android, tests, security and artifacts. See docs/ADVANCED-BUILDER-OPTIONS.md."
         required: false
         type: string
         default: "{}"
