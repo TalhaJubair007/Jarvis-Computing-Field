@@ -238,7 +238,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not (kbuild_root / "Makefile").is_file():
         kbuild_root = src if (src / "Makefile").is_file() else config_dir.parents[2]
     toolchain_selection = resolve_kernel_toolchain(
-        src, kbuild_root, requested_toolchain, requested_compiler, requested_llvm_ias
+        src, kbuild_root, requested_toolchain, requested_compiler, requested_llvm_ias,
+        cross_compile=str(advanced.get("kernel_cross_compile","") or "")
     )
     toolchain_report = toolchain_selection["report"]
     (out / "kernel-toolchain-report.json").write_text(
