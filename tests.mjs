@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery } from './cloudflare-gateway/worker.js';
+import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, managerIntegrationCapabilities, validateManagerFeatureRequest } from './cloudflare-gateway/worker.js';
+
+test('manager helper capability map distinguishes KSU, boot-image and KPM paths', () => {
+  assert.equal(managerIntegrationCapabilities('kernelsu-next').kind, 'ksu-kernel-driver');
+  assert.equal(managerIntegrationCapabilities('kernelsu').kind, 'ksu-kernel-driver');
+  assert.equal(managerIntegrationCapabilities('finasu').susfs, 'required');
+  assert.equal(managerIntegrationCapabilities('kowsu').susfs, 'incompatible');
+  assert.equal(managerIntegrationCapabilities('apatch').kind, 'boot-image-manager');
+  assert.equal(managerIntegrationCapabilities('magisk').kind, 'boot-image-manager');
+  assert.equal(managerIntegrationCapabilities('kernelpatch').kind, 'kpm-engine');
+  assert.equal(managerIntegrationCapabilities('custom').kind, 'custom-kernel-integration');
+});
+
+test('Telegram preflight blocks unsupported SUSFS manager combinations before dispatch', () => {
+  for (const manager of ['kowsu','apatch','magisk','kernelpatch','none']) {
+    assert.throws(() => validateManagerFeatureRequest(manager,true,'','latest','auto'), /SUSFS cannot be combined/);
+  }
+  assert.throws(() => validateManagerFeatureRequest('custom',false,'','latest','auto'), /Custom manager integration needs/);
+  assert.throws(() => validateManagerFeatureRequest('kernelsu',false,'','ci-latest','auto'), /specific to KernelSU Next/);
+  assert.throws(() => validateManagerFeatureRequest('kernelsu',false,'','latest','spoofed'), /specific to KernelSU Next/);
+  assert.throws(() => validateManagerFeatureRequest('finasu',false,'','latest','auto'), /requires SUSFS/);
+  assert.equal(validateManagerFeatureRequest('kernelsu-next',true,'','ci-latest','spoofed').id,'kernelsu-next');
+  assert.equal(validateManagerFeatureRequest('finasu',true,'','latest','auto').id,'finasu');
+});
 
 test('argument parser preserves quoted workspace names', () => {
   assert.deepEqual(parseArgs('https://github.com/a/b.git main arch/arm64/configs/foo_defconfig "poco f7"'), [
