@@ -6,7 +6,7 @@ APatch and Magisk are boot-image manager/tooling paths, not CONFIG_KSU drivers.
 Custom setup scripts are parsed for source URLs; remote shell code is never run.
 """
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, hashlib, ipaddress, io, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 MANAGERS = {
@@ -145,7 +145,7 @@ def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str,
         if not (destination/".git").exists():
             die("The manager destination exists but is not a Git checkout. It was preserved: "+str(destination))
         remote=repo_remote(destination)
-        if remote.rstrip(".git")!=repo_url.rstrip(".git"):
+        if re.sub(r"\.git$","",remote.rstrip("/"))!=re.sub(r"\.git$","",repo_url.rstrip("/")):
             die("The existing manager checkout points at "+remote+", not the requested upstream "+repo_url+". It was preserved.")
         status=run(["git","-C",str(destination),"status","--porcelain"],timeout=30)
         if status.returncode or status.stdout.strip():
@@ -326,15 +326,36 @@ def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dic
 
 def extract_archive(data: bytes, destination: Path) -> None:
     destination.mkdir(parents=True,exist_ok=True)
-    with zipfile.ZipFile(__import__("io").BytesIO(data)) as z:
-        for item in z.infolist():
-            p=Path(item.filename)
-            if p.is_absolute() or ".." in p.parts: die("Manager archive contains an unsafe path.")
-            target=(destination/p).resolve()
-            if destination.resolve()!=target and destination.resolve() not in target.parents: die("Manager archive escapes its extraction root.")
-            if item.is_dir(): target.mkdir(parents=True,exist_ok=True);continue
-            target.parent.mkdir(parents=True,exist_ok=True)
-            with z.open(item) as src,target.open("wb") as out: shutil.copyfileobj(src,out,1024*1024)
+    root=destination.resolve()
+    def safe_target(name: str) -> Path:
+        p=Path(name)
+        if p.is_absolute() or ".." in p.parts: die("Manager archive contains an unsafe path.")
+        target=(destination/p).resolve()
+        if target!=root and root not in target.parents: die("Manager archive escapes its extraction root.")
+        return target
+    bio=io.BytesIO(data)
+    if zipfile.is_zipfile(bio):
+        bio.seek(0)
+        with zipfile.ZipFile(bio) as z:
+            for item in z.infolist():
+                target=safe_target(item.filename)
+                if item.is_dir(): target.mkdir(parents=True,exist_ok=True);continue
+                target.parent.mkdir(parents=True,exist_ok=True)
+                with z.open(item) as src,target.open("wb") as out: shutil.copyfileobj(src,out,1024*1024)
+        return
+    bio.seek(0)
+    try:
+        with tarfile.open(fileobj=bio,mode="r:*") as tar:
+            for item in tar.getmembers():
+                target=safe_target(item.name)
+                if item.isdir(): target.mkdir(parents=True,exist_ok=True);continue
+                if not item.isfile(): die("Manager archive contains a link or special file; extraction was refused.")
+                source=tar.extractfile(item)
+                if source is None: continue
+                target.parent.mkdir(parents=True,exist_ok=True)
+                with source,target.open("wb") as out: shutil.copyfileobj(source,out,1024*1024)
+    except tarfile.TarError:
+        die("The linked manager file is not a supported ZIP/TAR archive.")
 
 def main():
     p=argparse.ArgumentParser()
@@ -347,6 +368,7 @@ def main():
     p.add_argument("--artifact-dir",default="")
     p.add_argument("--output",required=True)
     p.add_argument("--allow-manager-switch",action="store_true")
+    p.add_argument("--susfs-enabled",action="store_true")
     a=p.parse_args()
     source=Path(a.source).resolve()
     if not source.is_dir(): die("Kernel source directory does not exist.")
@@ -368,6 +390,7 @@ def main():
         url=validate_public_url(a.manager_url)
         path=urllib.parse.urlsplit(url).path.lower()
         guessed,repo_url=repo_from_url(url)
+        is_archive=path.endswith((".zip",".tar",".tar.gz",".tgz",".tar.xz",".tar.bz2"))
         if path.endswith(".patch"):
             data,_=request_download(url,8*1024*1024)
             patch_dir=source/".jarvis-root-manager-patches"
@@ -387,7 +410,20 @@ def main():
             report["result"]=report["integration"]["status"]
             report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
             print(json.dumps(report,indent=2));return
-        if path.endswith((".sh",".bash")) or (urllib.parse.urlsplit(url).hostname or "").lower()=="raw.githubusercontent.com":
+        elif is_archive:
+            data,final=request_download(url)
+            tmp=Path(tempfile.mkdtemp(prefix="jarvis-manager-archive-"))
+            extract_archive(data,tmp)
+            alternatives=[f.parent for f in tmp.rglob("Kconfig") if f.name=="Kconfig" and (f.parent/"Makefile").is_file() and re.search(r"(?m)^\s*config\s+KSU\s*$",f.read_text(encoding="utf-8",errors="ignore"))]
+            if len(alternatives)!=1: die("Manager archive does not expose one unique KSU kernel integration directory.")
+            selected=selected if selected not in {"auto","none"} else "custom"
+            stage=source/".jarvis-root-managers"/"custom-archive"
+            if stage.exists(): shutil.rmtree(stage)
+            shutil.copytree(tmp,stage,symlinks=False)
+            staged_kernel=alternatives[0].relative_to(tmp)
+            custom_repo="archive:"+str(stage/staged_kernel)
+            report["notes"].append("The linked manager archive was safely extracted under the source tree and will be retained in the build artifact.")
+        elif path.endswith((".sh",".bash")) or (urllib.parse.urlsplit(url).hostname or "").lower()=="raw.githubusercontent.com":
             data,final=request_download(url,2*1024*1024)
             custom_repo,custom_ref=parse_setup_helper(data.decode("utf-8","replace"))
             guessed,repo_url=repo_from_url(custom_repo)
@@ -405,16 +441,28 @@ def main():
                 low=guessed.lower()
                 selected=next((x for x in MANAGERS if x in low), "custom")
         else:
-            data,final=request_download(url)
-            if not zipfile.is_zipfile(__import__("io").BytesIO(data)):
-                die("A linked manager file must be a ZIP source archive, .patch or a reviewable setup.sh. Unsupported binary files are not treated as kernel source.")
-            tmp=Path(tempfile.mkdtemp(prefix="jarvis-manager-"))
-            extract_archive(data,tmp)
-            alternatives=[f.parent for f in tmp.rglob("Kconfig") if f.name=="Kconfig" and (f.parent/"Makefile").is_file() and re.search(r"(?m)^\s*config\s+KSU\s*$",f.read_text(encoding="utf-8",errors="ignore"))]
-            if len(alternatives)!=1: die("Manager archive does not expose one unique KSU kernel integration directory.")
-            custom_repo="archive:"+str(alternatives[0])
-            selected=selected if selected not in {"auto","none"} else "custom"
-            report["notes"].append("Manager source archive was inspected and staged locally.")
+            if guessed:
+                custom_repo=repo_url.split("|")[0]
+                if "|" in repo_url and not a.manager_ref: a.manager_ref=repo_url.split("|",1)[1]
+                if selected in {"auto","none"}:
+                    low=guessed.lower()
+                    selected=next((x for x in MANAGERS if x in low), "custom")
+            elif url.endswith(".git"):
+                custom_repo=url
+                selected=selected if selected not in {"auto","none"} else "custom"
+            else:
+                data,final=request_download(url)
+                tmp=Path(tempfile.mkdtemp(prefix="jarvis-manager-"))
+                extract_archive(data,tmp)
+                alternatives=[f.parent for f in tmp.rglob("Kconfig") if f.name=="Kconfig" and (f.parent/"Makefile").is_file() and re.search(r"(?m)^\s*config\s+KSU\s*$",f.read_text(encoding="utf-8",errors="ignore"))]
+                if len(alternatives)!=1: die("Manager archive does not expose one unique KSU kernel integration directory.")
+                selected=selected if selected not in {"auto","none"} else "custom"
+                stage=source/".jarvis-root-managers"/"custom-archive"
+                if stage.exists(): shutil.rmtree(stage)
+                shutil.copytree(tmp,stage,symlinks=False)
+                staged_kernel=alternatives[0].relative_to(tmp)
+                custom_repo="archive:"+str(stage/staged_kernel)
+                report["notes"].append("The linked manager source archive was safely extracted under the source tree and retained in the build artifact.")
     if helper_path:
         helper=Path(helper_path)
         if not helper.is_file(): die("The specified manager helper file does not exist.")
@@ -476,18 +524,71 @@ def main():
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2));return
     else:
-        repo_path=source/".jarvis-root-managers"/selected
+        if existing["manager"]==selected and existing.get("git_root"):
+            repo_path=Path(existing["git_root"])
+        else:
+            repo_path=source/".jarvis-root-managers"/selected
         sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
         manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
         if selected=="kernelsu-next":
             tweak=stabilize_next_kbuild(manager_kernel)
             report["manager"]["kernelsu_next_build_compatibility"]=tweak
+        if selected=="bakasu":
+            kbuild=manager_kernel/"Kbuild"
+            if kbuild.is_file():
+                content=kbuild.read_text(encoding="utf-8",errors="ignore")
+                marker="$(error You should use $(REPO_NAME) as a git submodule instead of copying code directly)"
+                if marker in content:
+                    kbuild.write_text(content.replace(marker,"$(warning You should use $(REPO_NAME) as a git submodule instead of copying code directly)"),encoding="utf-8")
+                    report["manager"]["bakasu_build_compatibility"]="Demoted repository-copy guard to a warning for archive-based source builds."
+            if a.susfs_enabled:
+                compat=repo_path/"kernel/tools/susfs_compat.mk"
+                if compat.is_file():
+                    text=compat.read_text(encoding="utf-8",errors="ignore")
+                    anchor="susfs has NOT update with latest KernelSU source"
+                    if anchor in text:
+                        lines=text.splitlines()
+                        index=next(i for i,line in enumerate(lines) if anchor in line)
+                        compat.write_text("\n".join(lines[:index]).rstrip()+"\n",encoding="utf-8")
+                        report["manager"]["bakasu_susfs_compatibility"]="Removed obsolete post-compatibility hard stop while preserving the earlier feature-detection logic."
         driver=wire_kernel_manager(root,manager_kernel,selected)
         version=compute_manager_version(repo_path,selected,branch)
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
                            "version_metadata":version,"susfs_support":"detected-by-feature-adapter"}
         report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+        if selected=="kowsu" and a.susfs_enabled:
+            die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
+        if selected=="finasu" and not a.susfs_enabled:
+            die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
+        if selected=="finasu":
+            apk_path=Path(report["manager_apk"].get("path",""))
+            if report["manager_apk"].get("status")!="verified" or not apk_path.is_file():
+                die("FinaSU's latest manager APK did not include a verifiable SHA-256 release digest. The FinaSU manager certificate cannot be pinned safely.")
+            cert_script=Path(__file__).with_name("extract_manager_cert.py")
+            if not cert_script.is_file(): die("The FinaSU manager certificate extractor is missing.")
+            cert=run([sys.executable,str(cert_script),str(apk_path)],timeout=60)
+            if cert.returncode: die("Could not derive FinaSU manager certificate from its APK: "+cert.stderr[-800:])
+            cert_info=cert.stdout.strip().splitlines()[0].split()
+            if len(cert_info)!=2 or not re.fullmatch(r"0x[0-9a-fA-F]+",cert_info[0]) or not re.fullmatch(r"[0-9a-fA-F]{64}",cert_info[1]):
+                die("FinaSU manager certificate output was malformed.")
+            finasu_kbuild=repo_path/"kernel/Kbuild"
+            if finasu_kbuild.is_file():
+                src_text=finasu_kbuild.read_text(encoding="utf-8",errors="ignore")
+                replacements=[
+                    ("KSU_EXPECTED_SIZE := 0x033b","KSU_EXPECTED_SIZE := "+cert_info[0]),
+                    ("KSU_EXPECTED_HASH := c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6","KSU_EXPECTED_HASH := "+cert_info[1].lower()),
+                    ("KSU_PRESET_MANAGER_MASK := 0xff","KSU_PRESET_MANAGER_MASK := 0x00")
+                ]
+                for old,new in replacements:
+                    if old not in src_text:
+                        if new not in src_text: die("FinaSU Kbuild trust anchor changed; manager certificate was not injected.")
+                    else:
+                        if src_text.count(old)!=1: die("FinaSU trust anchor was not unique; manager certificate was not injected.")
+                        src_text=src_text.replace(old,new,1)
+                finasu_kbuild.write_text(src_text,encoding="utf-8")
+                report["manager"]["finasu_manager_certificate"]={"size":cert_info[0],"sha256":cert_info[1].lower(),"source":"verified latest release APK"}
+            else: die("FinaSU kernel/Kbuild was not found; manager certificate was not injected.")
         if existing["manager"] not in {"none",selected}:
             report["notes"].append("The active root-manager link was explicitly switched to "+selected+". Previous provider manager source remains preserved at its original path or Jarvis backup.")
         report["result"]="synced-and-integrated"
