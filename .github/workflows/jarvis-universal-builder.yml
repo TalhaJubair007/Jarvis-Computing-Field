@@ -14,10 +14,15 @@ on:
         description: "Use a link you already have, or start a new project with no source."
         required: true
         type: choice
-        options: [source, from-zero]
+        options: [source, generated, from-zero]
         default: source
       source_url:
         description: "Optional public Git URL or direct download/share link. Required only for Source mode."
+        required: false
+        type: string
+        default: ""
+      generated_files_json:
+        description: "Internal input populated by the Jarvis builder brain. Leave empty when launching manually."
         required: false
         type: string
         default: ""
@@ -90,6 +95,7 @@ jobs:
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
+          GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
         run: |
@@ -102,6 +108,32 @@ jobs:
               exit 2
             fi
             python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META"
+          elif [[ "$SOURCE_MODE" == "generated" ]]; then
+            if [[ -z "$GENERATED_FILES_JSON" ]]; then
+              echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
+              exit 2
+            fi
+            case "$TASK" in
+              android-app|module-zip)
+                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                ;;
+              zygisk)
+                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                ;;
+              kpm)
+                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                ;;
+              kernel)
+                echo "A device-specific kernel cannot be generated from zero source. Supply the device kernel source, or choose From zero for a generic upstream ARM64 Linux build." >&2
+                exit 2
+                ;;
+              *)
+                echo "Generated source mode is not supported for this target." >&2
+                exit 2
+                ;;
+            esac
           elif [[ "$SOURCE_MODE" == "from-zero" ]]; then
             if [[ "$TASK" == "auto" ]]; then
               echo "Choose the project type when starting from zero: Android app, Kernel, Zygisk, KPM or Module ZIP." >&2
@@ -199,17 +231,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
-      - name: Install Gradle for Android builds
-        if: needs.prepare.outputs.detected_task == 'android-app'
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
       - name: Install Java for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+      - name: Install Gradle for Android builds
+        if: needs.prepare.outputs.detected_task == 'android-app'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
       - name: Install Android SDK for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
         uses: android-actions/setup-android@v4
@@ -265,7 +297,6 @@ jobs:
           ABIS: ${{ inputs.abis }}
           RUNNER_TEMP: ${{ runner.temp }}
           SOURCE_REVISION: generated-or-pinned
-          KPM_TOOLCHAIN_BIN: ${{ env.KPM_TOOLCHAIN_BIN }}
         run: |
           set -euo pipefail
           python3 scripts/universal_build.py \
