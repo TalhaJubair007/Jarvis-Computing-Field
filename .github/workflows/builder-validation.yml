@@ -89,6 +89,25 @@ jobs:
           assert (root/"kpms/demo/Makefile").exists()
           print("KernelPatch source root detected:",root)
           PY
+      - name: Validate APK structure and DEX inventory
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/security-fixture.apk" <<'PY'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1],"w") as z:
+              z.writestr("AndroidManifest.xml","<manifest/>")
+              z.writestr("classes.dex",b"dex\\n035\\x00")
+              z.writestr("lib/arm64-v8a/libsample.so",b"ELF")
+          PY
+          python scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-fixture.apk" --output "$RUNNER_TEMP/apk-security-report.json"
+          python - "$RUNNER_TEMP/apk-security-report.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          a=d["metadata"]["apk_analysis"]
+          assert a["has_android_manifest"] is True,a
+          assert "classes.dex" in a["dex_files"],a
+          assert "arm64-v8a" in a["native_abis"],a
+          PY
       - name: Validate Security Lab scanner against generated local fixture
         run: |
           set -euo pipefail
