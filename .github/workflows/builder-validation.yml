@@ -37,6 +37,43 @@ jobs:
                   raise SystemExit(f"Invalid workflow structure: {path}")
           print("Validated",len(paths),"workflow YAML files and GitHub expression markers.")
           PY
+      - name: Validate source-aware kernel toolchain selection and embedded manager reuse
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/kernel-toolchain-fixture"
+          BIN="$ROOT/prebuilts/clang/host/linux-x86/bin"
+          mkdir -p "$BIN" "$RUNNER_TEMP/kernel-adapt-fixture/drivers/kernelsu"
+          cat > "$BIN/clang" <<'EOF'
+          #!/bin/sh
+          echo 'clang version 18.1.0 (Jarvis validation fixture)'
+          EOF
+          printf '#!/bin/sh\nexit 0\n' > "$BIN/ld.lld"
+          chmod +x "$BIN/clang" "$BIN/ld.lld"
+          cat > "$ROOT/build.config" <<'EOF'
+          CLANG_PREBUILT_BIN=prebuilts/clang/host/linux-x86/bin
+          CROSS_COMPILE=aarch64-linux-gnu-
+          LLVM_IAS=1
+          EOF
+          python - "$ROOT" "$RUNNER_TEMP/kernel-adapt-fixture" <<'PY'
+          import pathlib,sys
+          from scripts.kernel_toolchain import resolve_kernel_toolchain
+          from scripts.kernel_adapt import manager_repository_root
+          source=pathlib.Path(sys.argv[1])
+          selected=resolve_kernel_toolchain(source,source,"auto")
+          assert selected["report"]["selected_mode"]=="llvm",selected
+          assert selected["report"]["toolchain_source"]=="build.config:CLANG_PREBUILT_BIN",selected
+          assert selected["environment"]["LLVM"].endswith("/bin/"),selected
+          assert selected["environment"]["LLVM_IAS"]=="1",selected
+          assert "clang version 18.1.0" in selected["report"]["compiler_version"],selected
+          kernel=pathlib.Path(sys.argv[2])
+          manager=kernel/"drivers/kernelsu"
+          (manager/"Kconfig").write_text("menuconfig KSU\n")
+          (manager/"Makefile").write_text("obj-y += core.o\n")
+          virtual=manager_repository_root({"path":str(manager)},kernel/"reports")
+          assert (virtual/"kernel/Kconfig").is_file(),virtual
+          assert (virtual/"kernel").resolve()==manager.resolve(),virtual
+          print("Kernel toolchain and embedded premodified-manager fixtures passed.")
+          PY
       - name: Validate source-free project scaffolds
         run: |
           set -euo pipefail
