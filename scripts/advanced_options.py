@@ -280,6 +280,11 @@ def normalize(raw: str) -> dict:
             "requested":False,
             "reason":"Jarvis always preserves provider source trees as a safety invariant."
         }
+    if normalized.get("preserve_provider_config") is False and normalized.get("kernel_config_policy","auto") != "defconfig":
+        unapplied["preserve_provider_config"] = {
+            "requested":False,
+            "reason":"Use kernel_config_policy=defconfig to explicitly start from a discovered defconfig. Existing provider configuration is otherwise preserved by default."
+        }
     if normalized.get("preserve_existing_integration") is False:
         unapplied["preserve_existing_integration"] = {
             "requested":False,
@@ -367,7 +372,6 @@ def main() -> None:
             "security_include_evidence":"JARVIS_SECURITY_INCLUDE_EVIDENCE",
             "security_network_policy":"JARVIS_SECURITY_NETWORK_POLICY",
             "web_timeout_seconds":"JARVIS_SECURITY_WEB_TIMEOUT",
-            "source_max_gb":"JARVIS_SOURCE_MAX_GB",
         }
         with Path(args.github_env).open("a",encoding="utf-8") as env:
             env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\n")
