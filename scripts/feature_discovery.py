@@ -34,17 +34,29 @@ MANAGER_CATALOG = {
         "release": "https://github.com/tiann/KernelSU/releases",
         "forum_queries": ["KernelSU Android kernel integration XDA"],
     },
-    "sukisu-ultra": {
-        "git": "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git",
-        "ci": ["https://t.me/SukiSU"],
-        "release": "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases",
-        "forum_queries": ["SukiSU Ultra kernel integration XDA"],
+    "sukisu-nova": {
+        "git": "https://github.com/SukiSU-Nova/SukiSU-Nova.git",
+        "ci": ["https://github.com/SukiSU-Nova/SukiSU-Nova/actions"],
+        "release": "https://github.com/SukiSU-Nova/SukiSU-Nova/releases",
+        "forum_queries": ["SukiSU Nova kernel integration XDA"],
     },
     "apatch": {
         "git": "https://github.com/bmax121/APatch.git",
-        "ci": ["https://t.me/APatch"],
+        "ci": ["https://t.me/APatchChannel", "https://github.com/bmax121/APatch/actions"],
         "release": "https://github.com/bmax121/APatch/releases",
         "forum_queries": ["APatch Android root manager release XDA"],
+    },
+    "bakasu": {
+        "git": "https://github.com/Baka-SU/BakaSU.git",
+        "ci": ["https://github.com/Baka-SU/BakaSU/actions"],
+        "release": "https://nightly.link/Baka-SU/BakaSU/workflows",
+        "forum_queries": ["BakaSU KernelSU root manager XDA"],
+    },
+    "finasu": {
+        "git": "https://github.com/LyraVoid/FinaSU.git",
+        "ci": ["https://t.me/FinaSU", "https://github.com/LyraVoid/FinaSU/actions"],
+        "release": "https://github.com/LyraVoid/FinaSU/releases",
+        "forum_queries": ["FinaSU KernelSU root manager XDA"],
     },
     "magisk": {
         "git": "https://github.com/topjohnwu/Magisk.git",
@@ -116,13 +128,21 @@ def gitlab_branch_info(branch: str) -> dict:
         result["kernel_patch_available"]=False
         result["kernel_patch_error"]=str(exc)
     return result
-def github_tree(repo: str, branch: str="main") -> list[str]:
+def github_tree_info(repo: str, branch: str="main") -> dict:
     data=get_json("https://api.github.com/repos/"+repo+"/git/trees/"+urllib.parse.quote(branch,safe="") + "?recursive=1",15*1024*1024)
-    return [str(item.get("path","")) for item in data.get("tree",[]) if item.get("type")=="blob"]
+    head=get_json("https://api.github.com/repos/"+repo+"/branches/"+urllib.parse.quote(branch,safe=""),4*1024*1024)
+    return {
+        "commit":str(head.get("commit",{}).get("sha","")),
+        "commit_date":str(head.get("commit",{}).get("commit",{}).get("committer",{}).get("date","")),
+        "paths":[str(item.get("path","")) for item in data.get("tree",[]) if item.get("type")=="blob"]
+    }
+def github_tree(repo: str, branch: str="main") -> list[str]:
+    return github_tree_info(repo,branch)["paths"]
 def integration_versions(manager: str="kernelsu-next") -> dict:
     repo=SUSFS_PATCH_REPO
-    paths=github_tree(repo,"main")
-    prefix="next/susfs_fix_patches/stable/" if manager=="kernelsu-next" else "ksu/susfs_fix_patches/"
+    tree=github_tree_info(repo,"main")
+    paths=tree["paths"]
+    prefix="next/susfs_fix_patches/stable/" if manager in {"kernelsu-next","sukisu-nova","bakasu","finasu"} else "ksu/susfs_fix_patches/"
     versions=set()
     for path in paths:
         if path.startswith(prefix):
@@ -137,9 +157,13 @@ def integration_versions(manager: str="kernelsu-next") -> dict:
                       "versions":matrix_versions}
     except Exception as exc:
         release_info={"repository":SUSFS_MATRIX_REPO,"error":str(exc),"versions":[]}
-    return {"repository":repo,"branch":"main","patch_prefix":prefix,
-            "available_compatibility_patch_versions":sorted(versions,key=version_key),
+    return {"repository":repo,"branch":"main","commit":tree["commit"],"commit_date":tree["commit_date"],
+            "patch_prefix":prefix,"available_compatibility_patch_versions":sorted(versions,key=version_key),
             "latest_integration_matrix":release_info,
+            "compatibility_patch_files_by_version":{
+                version:[path for path in paths if path.startswith(prefix+version+"/")]
+                for version in sorted(versions,key=version_key)
+            },
             "tree_url":"https://github.com/"+repo+"/tree/main/"+prefix.rstrip("/")}
 class SearchLinks(html.parser.HTMLParser):
     def __init__(self):
@@ -205,6 +229,7 @@ def discover_susfs(kernel_version: str, android_version: str, manager: str,
             "version_agreement":(not upstream.get("header_version") or upstream.get("header_version")==selected),
         },
         "community_sources":community_search("SUSFS "+selected+" "+branch+" KernelSU "+manager+" XDA Telegram",8),
+        "manager_sources":MANAGER_CATALOG.get(manager,{}),
         "source_policy":{
             "gitlab_role":"Primary feature implementation and exact kernel-family patch source.",
             "github_role":"Maintained versioned manager-specific compatibility patches and integration matrix.",
