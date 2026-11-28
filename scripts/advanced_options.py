@@ -315,6 +315,7 @@ def main() -> None:
             "susfs_source_url":"JARVIS_SUSFS_SOURCE_URL",
             "susfs_source_ref":"JARVIS_SUSFS_SOURCE_REF",
             "security_depth":"JARVIS_SECURITY_DEPTH",
+            "security_profile":"JARVIS_SECURITY_PROFILE",
             "security_max_files":"JARVIS_SECURITY_MAX_FILES",
             "security_max_file_mb":"JARVIS_SECURITY_MAX_FILE_MB",
             "security_decompile":"JARVIS_SECURITY_DECOMPILE",
