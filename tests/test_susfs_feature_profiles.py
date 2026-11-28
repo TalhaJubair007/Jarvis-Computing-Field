@@ -82,7 +82,11 @@ class SusfsFeatureProfileTests(unittest.TestCase):
         plan = build_feature_plan(SYMBOLS, "all", "", "")
         self.assertNotIn("KSU_SUSFS_HAS_MAGIC_MOUNT", plan["selected_symbols"])
         self.assertIn("KSU_SUSFS_OPEN_REDIRECT", plan["selected_symbols"])
-        self.assertIn("KSU_SUSFS_SUS_SU", plan["selected_symbols"])
+        self.assertNotIn("KSU_SUSFS_SUS_SU", plan["selected_symbols"])
+        self.assertIn(
+            "SUS_SU",
+            {item["symbol"].removeprefix("KSU_SUSFS_") for item in plan["skipped_or_blocked"]},
+        )
 
     def test_feature_advice_explains_effect_recommendation_and_consequence(self):
         plan = build_feature_plan(SYMBOLS, "recommended", "", "")
