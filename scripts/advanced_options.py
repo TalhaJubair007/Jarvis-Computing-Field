@@ -31,6 +31,7 @@ ENUMS = {
     "root_manager_variant": {"auto","normal","spoofed"},
     "root_manager_switch_policy": {"preserve","additive","replace","never-switch"},
     "susfs_method": {"auto","native","patch","overlay"},
+    "susfs_profile": {"auto","auto-hide","hide-core","balanced","minimal","all-compatible","custom"},
     "app_framework": {"auto","gradle","cmake","ndk","maven"},
     "app_language": {"auto","kotlin","java","c","cpp","rust"},
     "dependency_policy": {"auto","locked","refresh","update"},
@@ -47,7 +48,7 @@ BOOLS = {
     "security_dependency_scan","security_secret_scan","security_android_manifest",
     "security_web_headers","security_tls_check","security_include_evidence",
     "generate_checksums","reproducible_build","clean_build","package_manager_apk",
-    "package_susfs_userspace_module","susfs_enabled",
+    "package_susfs_userspace_module","susfs_enabled","susfs_allow_experimental",
 }
 STRINGS = {
     "device","source_subdirectory","source_digest","source_url","source_ref",
@@ -148,7 +149,8 @@ def normalize(raw: str) -> dict:
             "userspace_version":"susfs_userspace_version","android_version":"susfs_android_version",
             "branch":"susfs_branch","method":"susfs_method","source_url":"susfs_source_url",
             "source_ref":"susfs_source_ref","compatibility_repo":"susfs_compatibility_repo",
-            "userspace_repo":"susfs_userspace_repo","package_userspace_module":"package_susfs_userspace_module"
+            "userspace_repo":"susfs_userspace_repo","package_userspace_module":"package_susfs_userspace_module",
+            "profile":"susfs_profile","features":"susfs_features","allow_experimental":"susfs_allow_experimental"
         },
         "android": {
             "framework":"app_framework","language":"app_language","min_sdk":"app_min_sdk",
@@ -255,6 +257,18 @@ def normalize(raw: str) -> dict:
             if number < low or number > high:
                 fail(key + " must be between " + str(low) + " and " + str(high) + ".")
             normalized[key] = number
+        elif key == "susfs_features":
+            if not isinstance(item, dict) or len(item) > 100:
+                fail("susfs_features must be an object with at most 100 Kconfig symbols.")
+            cleaned = {}
+            for symbol, setting in item.items():
+                name = str(symbol).removeprefix("CONFIG_")
+                if not re.fullmatch(r"KSU_SUSFS_[A-Z0-9_]{1,100}", name):
+                    fail("Invalid SUSFS feature symbol: " + str(symbol))
+                if not isinstance(setting, bool) and str(setting).lower() not in {"y","n","true","false","yes","no","1","0"}:
+                    fail("SUSFS feature values must be boolean or y/n.")
+                cleaned[name] = setting if isinstance(setting,bool) else str(setting).lower()
+            normalized[key] = cleaned
         elif key in {"config_overrides"}:
             if not isinstance(item, dict) or len(item) > 160:
                 fail("config_overrides must be an object with at most 160 Kconfig symbols.")
@@ -355,6 +369,9 @@ def main() -> None:
             "root_manager_ci_channel":"JARVIS_ROOT_MANAGER_CI_CHANNEL",
             "package_susfs_userspace_module":"JARVIS_PACKAGE_SUSFS_USERSPACE",
             "susfs_enabled":"JARVIS_SUSFS_ENABLED",
+            "susfs_profile":"JARVIS_SUSFS_PROFILE",
+            "susfs_features":"JARVIS_SUSFS_FEATURES",
+            "susfs_allow_experimental":"JARVIS_SUSFS_ALLOW_EXPERIMENTAL",
             "susfs_kernel_version":"JARVIS_SUSFS_VERSION",
             "susfs_userspace_version":"JARVIS_SUSFS_USERSPACE_VERSION",
             "susfs_android_version":"JARVIS_SUSFS_ANDROID_VERSION",
