@@ -75,7 +75,7 @@ def dependency_manifest_review(root: Path, findings, max_file_bytes: int = MAX_F
                 for section in ("dependencies","devDependencies","optionalDependencies","peerDependencies"):
                     for name,version in (data.get(section,{}) or {}).items():
                         value=str(version).strip()
-                        if value and not re.fullmatch(r"v?\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9.-]+)?",value):
+                        if value and not re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?",value):
                             note(package,1,name,value)
                 reviewed += 1
             except (ValueError,AttributeError,TypeError):
@@ -100,8 +100,8 @@ def dependency_manifest_review(root: Path, findings, max_file_bytes: int = MAX_F
             if raw is None:
                 continue
             for number,line in enumerate(raw.splitlines(),1):
-                match=re.search(r"(?i)(?:implementation|api|compileOnly|runtimeOnly|classpath)\\s*\\(?\\s*['\\\"]([^'\\\"]+:([^'\\\"]+))['\\\"]",line)
-                if match and re.search(r"(?:\\+|SNAPSHOT|latest|\\*)",match.group(2),re.I):
+                match=re.search(r"(?i)(?:implementation|api|compileOnly|runtimeOnly|classpath)\s*\(?\s*['\"]([^'\"]+:([^'\"]+))['\"]",line)
+                if match and re.search(r"(?:\+|SNAPSHOT|latest|\*)",match.group(2),re.I):
                     note(path,number,match.group(1),match.group(2))
             reviewed += 1
     return {
