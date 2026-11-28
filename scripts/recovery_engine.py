@@ -212,8 +212,11 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
         attempt += 1
         report["attempts"] = attempt
         _append_log(log_path, "\n[JARVIS RECOVERY] " + context + " attempt " + str(attempt) + "/" + str(max(0,retries)+1) + "\n$ " + " ".join(command) + "\n")
-        output_lines: list[str] = []
+        log_stream = None
         try:
+            if log_path:
+                log_path.parent.mkdir(parents=True,exist_ok=True)
+                log_stream = log_path.open("a",encoding="utf-8",errors="replace")
             process = subprocess.Popen(
                 command, cwd=workdir, env=current_env, text=True, encoding="utf-8",
                 errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -224,7 +227,8 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
             tail: list[str] = []
             for line in process.stdout:
                 print(line, end="", flush=True)
-                _append_log(log_path, line)
+                if log_stream:
+                    log_stream.write(line)
                 if len(line) > 120000:
                     line = line[-120000:]
                 tail.append(line)
@@ -232,11 +236,16 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
                 while tail_bytes > 180000 and tail:
                     tail_bytes -= len(tail.pop(0))
             code = process.wait()
+            if log_stream:
+                log_stream.flush()
             captured = "".join(tail)
             last_result = subprocess.CompletedProcess(command, code, stdout=captured)
         except OSError as exc:
             captured = str(exc)
             last_result = subprocess.CompletedProcess(command, 127, stdout=captured)
+        finally:
+            if log_stream:
+                log_stream.close()
         if last_result.returncode == 0:
             _record(report, context, attempt, "passed", "Command completed successfully.", command, captured)
             report["status"] = "recovered" if attempt > 1 else "passed"
