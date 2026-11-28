@@ -64,22 +64,22 @@ jobs:
             --github-env "$GITHUB_ENV"
 
       - name: Install Java for APK decompilers
-        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && endsWith(inputs.target_url, '.apk'))
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk')) || (inputs.target_type == 'auto' && endsWith(inputs.target_url, '.apk'))
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
       - name: Install Android package inspection tools
-        if: inputs.target_type == 'apk'
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         uses: android-actions/setup-android@v4
       - name: Install APK signing and permission inspection tools
-        if: inputs.target_type == 'apk'
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         run: |
           set -euo pipefail
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
           echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
       - name: Install checksum-verified JADX and Apktool
-        if: inputs.target_type == 'apk'
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         run: |
           set -euo pipefail
           curl -fL --retry 3 "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip" -o "$RUNNER_TEMP/jadx.zip"
