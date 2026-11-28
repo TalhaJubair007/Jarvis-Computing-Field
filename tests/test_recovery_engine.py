@@ -9,6 +9,7 @@ from scripts import recovery_engine as recovery
 from scripts import advanced_options
 from scripts import feature_discovery
 from scripts import security_lab
+from scripts import universal_build
 from scripts import root_manager_sync
 from scripts import kernel_toolchain as toolchain_module
 from scripts.kernel_toolchain import resolve_kernel_toolchain
@@ -335,6 +336,33 @@ class SecurityScanOptionTests(unittest.TestCase):
             self.assertEqual(review["oversized_manifests_skipped"][0]["path"],"package.json")
             self.assertEqual(review["oversized_manifests_skipped"][0]["limit_bytes"],256)
             self.assertFalse(any(x["rule"]=="dependency-version-not-exactly-pinned" for x in findings))
+
+
+class AndroidTestDiscoveryTests(unittest.TestCase):
+    def test_instrumentation_sources_are_not_reported_as_run_without_a_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"app/src/test/java/example").mkdir(parents=True)
+            (root/"app/src/test/java/example/UnitTest.kt").write_text("class UnitTest",encoding="utf-8")
+            (root/"app/src/androidTest/java/example").mkdir(parents=True)
+            (root/"app/src/androidTest/java/example/DeviceTest.kt").write_text("class DeviceTest",encoding="utf-8")
+            plan=universal_build.android_test_plan(root,"integration",False,"")
+            self.assertTrue(plan["has_unit_test_sources"])
+            self.assertTrue(plan["has_instrumentation_test_sources"])
+            self.assertTrue(plan["run_unit_tests"])
+            self.assertFalse(plan["run_instrumentation_tests"])
+            self.assertEqual(plan["instrumentation_skip_reason"],"no-connected-android-device")
+            self.assertEqual(plan["automated_tests_initial_status"],"pending-incomplete")
+
+    def test_instrumentation_tests_are_scheduled_when_a_device_is_connected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"src/androidTest/java/example").mkdir(parents=True)
+            (root/"src/androidTest/java/example/DeviceTest.kt").write_text("class DeviceTest",encoding="utf-8")
+            plan=universal_build.android_test_plan(root,"full",False,"emulator-5554")
+            self.assertTrue(plan["run_instrumentation_tests"])
+            self.assertEqual(plan["connected_device"],"emulator-5554")
+            self.assertEqual(plan["instrumentation_skip_reason"],"")
 
 
 class ArtifactSelfCheckTests(unittest.TestCase):
