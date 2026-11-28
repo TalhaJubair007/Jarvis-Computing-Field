@@ -86,16 +86,48 @@ test("manager source and CI helper URLs are checked as public HTTPS links", () =
   );
 });
 
+test("manager branch pin and APK packaging controls flow into the guided schema", () => {
+  const resolved = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: {
+      implementation: "kernelsu",
+      ref: "v1.2.3",
+      package_apk: false,
+      switch_policy: "additive"
+    }
+  });
+  assert.equal(resolved.managerRef, "v1.2.3");
+  assert.equal(resolved.managerSwitchPolicy, "additive");
+  assert.equal(resolved.allowManagerSwitch, true);
+  assert.equal(resolved.advancedOptions.manager.ref, "v1.2.3");
+  assert.equal(resolved.advancedOptions.manager.package_apk, false);
+});
+
+test("KernelSU Next CI Normal and Spoofed variants are explicitly selectable", () => {
+  const normal = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "kernelsu-next", mode: "ci-latest", variant: "normal" }
+  });
+  const spoofed = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "kernelsu-next", mode: "ci-latest", variant: "spoofed" }
+  });
+  assert.equal(normal.managerVariant, "normal");
+  assert.equal(spoofed.managerVariant, "spoofed");
+  assert.throws(() => resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "kernelsu", mode: "ci-latest" }
+  }), /currently implemented for KernelSU Next/i);
+});
+
 test("manager helper controls are visible in the workspace and describe separate integration families", async () => {
   const source = await readFile(new URL("../cloudflare-workspace/worker.js", import.meta.url), "utf8");
   for (const id of [
     "cloudRootManager", "cloudManagerMode", "cloudManagerVariant", "cloudManagerSwitchPolicy",
-    "cloudManagerSourceUrl", "cloudManagerCiChannel", "cloudSusfsEnabled",
+    "cloudManagerRef", "cloudManagerSourceUrl", "cloudManagerCiChannel", "cloudManagerPackageApk", "cloudSusfsEnabled",
     "cloudSusfsKernelVersion", "cloudSusfsAndroidVersion", "cloudSusfsUserspaceVersion",
     "cloudSusfsPackageUserspace", "cloudManagerCapabilityHint"
   ]) assert.match(source, new RegExp('id="' + id + '"'));
   assert.match(source, /APatch is handled as boot-image manager tooling/);
   assert.match(source, /KernelPatch is synchronized as the KPM engine/);
+  assert.match(source, /Authorize a new manager while retaining the provider source/);
+  assert.match(source, /FinaSU requires its verified APK/);
 });
 
 test("goal-first classification recognizes an Android phone kernel without a defconfig", () => {
