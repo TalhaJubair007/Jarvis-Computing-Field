@@ -211,6 +211,8 @@ jobs:
           TASK: ${{ inputs.task }}
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
+          GUIDED_SOURCE_REF: ${{ env.JARVIS_SOURCE_REF }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
@@ -228,6 +230,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          SOURCE_URL="${GUIDED_SOURCE_URL:-$SOURCE_URL}"
+          SOURCE_REF="${GUIDED_SOURCE_REF:-$SOURCE_REF}"
           DEST="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/source-metadata.json"
           MAX_GB="${SOURCE_MAX_GB:-6}"
