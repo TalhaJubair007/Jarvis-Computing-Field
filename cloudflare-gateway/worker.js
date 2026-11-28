@@ -124,6 +124,36 @@ function susfsVersionFromText(raw, planned) {
   for(const re of matches){const m=text.match(re);if(m)return m[1];}
   return "latest";
 }
+function managerIntegrationCapabilities(manager) {
+  const id=String(manager||"auto").toLowerCase();
+  if(["kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu"].includes(id)) {
+    return {id,kind:"ksu-kernel-driver",susfs:id==="kowsu"?"incompatible":id==="finasu"?"required":"versioned-kernel-compatibility",
+      userspace:["kernelsu","kernelsu-next"].includes(id)?"verified-kernelsu-companion":"not-assumed"};
+  }
+  if(["apatch","magisk"].includes(id)) return {id,kind:"boot-image-manager",susfs:"not-a-kernel-driver",userspace:"not-verified"};
+  if(id==="kernelpatch") return {id,kind:"kpm-engine",susfs:"not-a-root-manager-driver",userspace:"not-applicable"};
+  if(id==="none") return {id,kind:"no-manager",susfs:"unsupported",userspace:"unsupported"};
+  if(id==="custom") return {id,kind:"custom-kernel-integration",susfs:"requires-source-preflight",userspace:"not-assumed"};
+  return {id:"auto",kind:"auto-detect",susfs:"source-and-manager-preflight",userspace:"source-and-manager-preflight"};
+}
+function validateManagerFeatureRequest(manager,susfsEnabled,managerSourceUrl,managerMode,managerVariant) {
+  const capability=managerIntegrationCapabilities(manager);
+  const id=capability.id;
+  if(susfsEnabled && ["incompatible","not-a-kernel-driver","not-a-root-manager-driver","unsupported"].includes(capability.susfs)) {
+    throw new Error("SUSFS cannot be combined with "+id+". "+(
+      id==="kowsu" ? "The maintained helper marks KOWSU as SUSFS-incompatible." :
+      id==="apatch"||id==="magisk" ? "This is a boot-image manager, not a CONFIG_KSU kernel driver." :
+      id==="kernelpatch" ? "KernelPatch is the KPM engine, not a root-manager kernel driver." :
+      "A compatible kernel-side root-manager integration is required."
+    ));
+  }
+  if(id==="custom"&&!managerSourceUrl) throw new Error("Custom manager integration needs a verified public HTTPS repository, archive or maintainer helper URL.");
+  if(managerMode==="ci-latest"&&id!=="kernelsu-next") throw new Error("The verified Normal/Spoofed CI artifact resolver is specific to KernelSU Next.");
+  if(managerVariant!=="auto"&&!["normal","spoofed"].includes(managerVariant)) throw new Error("KernelSU Next variant must be Normal, Spoofed or Auto.");
+  if(managerVariant!=="auto"&&id!=="kernelsu-next") throw new Error("Normal/Spoofed manager variants are specific to KernelSU Next.");
+  if(id==="finasu"&&!susfsEnabled) throw new Error("FinaSU requires SUSFS. Jarvis should enable the compatible SUSFS helper before dispatch.");
+  return capability;
+}
 function sourceAndManagerUrls(raw, plannedSource, plannedManager) {
   const urls=extractUrls(raw);
   const managerPlan=String(plannedManager||"");
@@ -417,6 +447,8 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const android_version = String(plan.susfs_android_version || susfsOptions.android_version || advancedOptions.susfs_android_version || "").trim();
   const managerCiChannel = String(managerOptions.ci_channel || advancedOptions.root_manager_ci_channel || "").trim();
   if (task === "kernel") {
+    validateManagerFeatureRequest(root_manager,susfs_requested,root_manager_url,managerMode,managerVariant||"auto");
+
     advancedOptions.manager = {
       ...managerOptions,
       implementation: root_manager,
@@ -889,4 +921,4 @@ export default {
   }
 };
 
-export { handleText, handleCallbackQuery, processUpdate, parseArgs, validRepo, validBranch, configName, timingSafeEqual };
+export { handleText, handleCallbackQuery, processUpdate, parseArgs, validRepo, validBranch, configName, timingSafeEqual, managerIntegrationCapabilities, validateManagerFeatureRequest };
