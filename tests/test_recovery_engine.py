@@ -165,6 +165,20 @@ class GuidedOptionsTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             advanced_options.normalize('{"kernel":{"extra_env":["CC=clang\\nBAD=value"]}}')
 
+    def test_unavailable_custom_compiler_bundle_settings_are_explicitly_reported(self):
+        options=advanced_options.normalize(
+            '{"kernel":{"compiler_url":"https://example.org/llvm.tar.xz",'
+            '"compiler_sha256":"'+"a"*64+'"}}'
+        )
+        self.assertNotIn("kernel_compiler_url",options)
+        self.assertIn("kernel_compiler_url",options["_unapplied_options"])
+        self.assertIn("kernel_compiler_sha256",options["_unapplied_options"])
+        metadata={}
+        universal_build.record_unapplied_guided_options(metadata,options)
+        self.assertIn("guided_options_not_applied",metadata)
+        self.assertIn("build_warnings",metadata)
+        self.assertIn("kernel_compiler_url",metadata["guided_options_not_applied"])
+
 
 class KernelToolchainTests(unittest.TestCase):
     def _fixture(self, root: Path):
