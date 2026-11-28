@@ -55,6 +55,13 @@ MANAGERS = {
         "release_sources":["https://github.com/LyraVoid/FinaSU/releases"],
         "community_queries":["FinaSU Android root manager XDA"]
     },
+    "kazesu": {
+        "repo":"https://github.com/KazeSU/KazeSU.git","api":"https://api.github.com/repos/KazeSU/KazeSU",
+        "branch":"main","kernel":"kernel","kind":"ksu",
+        "ci_sources":["https://github.com/KazeSU/KazeSU/actions"],
+        "release_sources":["https://github.com/KazeSU/KazeSU/releases"],
+        "community_queries":["KazeSU Android root manager kernel source XDA"]
+    },
     "apatch": {
         "repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch",
         "branch":"main","kernel":"","kind":"boot-image",
@@ -80,7 +87,7 @@ MANAGERS = {
 ALIASES = {
     "next":"kernelsu-next","ksun":"kernelsu-next","kernel-su-next":"kernelsu-next",
     "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-nova","sukisu-u":"sukisu-nova","sukisu-ultra":"sukisu-nova","sukisu-nova":"sukisu-nova",
-    "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
+    "baka-su":"bakasu","kow-su":"kowsu","kaze-su":"kazesu","kaze":"kazesu","kpatch":"kernelpatch","ap":"apatch"
 }
 KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
 
@@ -1211,6 +1218,8 @@ def main():
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
+        if selected=="kazesu" and a.susfs_enabled:
+            die("KazeSU has been discovered as a KSU-family implementation, but Jarvis has not verified a version-matched SUSFS manager compatibility patch for it. Choose a supported SUSFS-enabled KSU family or build KazeSU without SUSFS; no guessed compatibility patch was applied.")
         if selected=="finasu" and not a.susfs_enabled:
             die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
         if selected=="finasu":
