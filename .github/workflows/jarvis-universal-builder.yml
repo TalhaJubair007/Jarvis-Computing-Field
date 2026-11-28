@@ -388,7 +388,7 @@ jobs:
               else
                 INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                   --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
-                  --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
+                  --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL" --switch-policy "$SWITCH_POLICY"
                   --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
                 [[ "$ROOT_MANAGER_VARIANT" == "auto" ]] || INSPECT_MANAGER_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT")
                 if [[ "$SUSFS_ENABLED" == "true" ]]; then INSPECT_MANAGER_ARGS+=(--susfs-enabled); fi
@@ -408,7 +408,7 @@ jobs:
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
-                         --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
+                         --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts" --switch-policy "$SWITCH_POLICY"
                          --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
               if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
               [[ -z "$ROOT_MANAGER_CI_CHANNEL" ]] || ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL")
