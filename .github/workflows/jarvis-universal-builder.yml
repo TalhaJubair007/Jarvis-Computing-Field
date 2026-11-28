@@ -8,7 +8,7 @@ on:
         description: "What do you want to build? Auto detects an existing project."
         required: true
         type: choice
-        options: [auto, android-app, kernel, zygisk, kpm, module-zip]
+        options: [auto, android-app, kernel, zygisk, kpm, module-zip, aosp]
         default: auto
       source_mode:
         description: "Use a link you already have, or start a new project with no source."
@@ -73,6 +73,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: inputs.task != 'aosp'
     runs-on: ubuntu-24.04
     outputs:
       detected_task: ${{ steps.detect.outputs.task }}
@@ -203,6 +204,7 @@ jobs:
           retention-days: 3
 
   compile:
+    if: inputs.task != 'aosp'
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -338,5 +340,121 @@ jobs:
             ${{ runner.temp }}/jarvis-build-output.zip
             ${{ runner.temp }}/jarvis-build-output.zip.sha256
             ${{ runner.temp }}/result/**
+          if-no-files-found: warn
+          retention-days: 14
+
+
+  aosp:
+    if: inputs.task == 'aosp'
+    runs-on: [self-hosted, linux, x64, aosp64]
+    timeout-minutes: 360
+    steps:
+      - name: Checkout Jarvis AOSP discovery helper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the dedicated AOSP runner
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import shutil,sys
+          ram=int(open("/proc/meminfo").read().split("MemTotal:")[1].split()[0])//1048576
+          disk=shutil.disk_usage("/srv" if __import__("os").path.isdir("/srv") else __import__("os").getcwd()).free//(1024**3)
+          if ram<64: raise SystemExit(f"AOSP requires at least 64 GiB RAM; this runner reports {ram} GiB.")
+          if disk<400: raise SystemExit(f"AOSP requires at least 400 GiB free disk; this runner reports {disk} GiB.")
+          if not shutil.which("repo") or not shutil.which("git"): raise SystemExit("Install Google's repo launcher and Git on the aosp64 runner.")
+          PY
+
+      - name: Initialize and sync the manifest source
+        env:
+          SOURCE_MODE: \${{ inputs.source_mode }}
+          SOURCE_URL: \${{ inputs.source_url }}
+          SOURCE_REF: \${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          MANIFEST_URL="$SOURCE_URL"
+          BRANCH="$SOURCE_REF"
+          if [[ "$SOURCE_MODE" == "from-zero" && -z "$MANIFEST_URL" ]]; then
+            MANIFEST_URL="https://android.googlesource.com/platform/manifest"
+            BRANCH="android-latest-release"
+          fi
+          if [[ -z "$MANIFEST_URL" ]]; then
+            echo "AOSP source mode needs a manifest URL. Choose From zero for Google's AOSP manifest." >&2
+            exit 2
+          fi
+          case "$MANIFEST_URL" in https://*) ;; *) echo "AOSP manifest must be an HTTPS URL." >&2; exit 2 ;; esac
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT"
+          cd "$ROOT"
+          if [[ -n "$BRANCH" ]]; then
+            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
+          else
+            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
+          fi
+          repo sync -c --no-tags -j8
+
+      - name: Discover the lunch target and build when unique
+        env:
+          MODE: \${{ inputs.mode }}
+          DEVICE: \${{ inputs.device }}
+          TARGET: \${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          mkdir -p "$RUNNER_TEMP/aosp-result"
+          python3 scripts/discover_aosp_lunch.py \
+            --root "$ROOT" --device "$DEVICE" --target "$TARGET" \
+            --output "$RUNNER_TEMP/aosp-result/lunch-discovery.json"
+          SELECTED="$(python3 - "$RUNNER_TEMP/aosp-result/lunch-discovery.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          print(d.get("target","") if d.get("state")=="selected" else "")
+          PY
+          )"
+          if [[ "$MODE" == "inspect" ]]; then
+            echo "AOSP source synced and product targets inspected. No compilation was requested."
+            exit 0
+          fi
+          if [[ -z "$SELECTED" ]]; then
+            echo "Jarvis could not safely choose a unique lunch target. The discovery report contains candidate targets; no compile was started."
+            exit 0
+          fi
+          cd "$ROOT"
+          source build/envsetup.sh
+          lunch "$SELECTED"
+          m -j8 2>&1 | tee "$RUNNER_TEMP/aosp-result/build.log"
+          echo "$SELECTED" > "$RUNNER_TEMP/aosp-result/selected-lunch-target.txt"
+          echo "$ROOT" > "$RUNNER_TEMP/aosp-result/source-root.txt"
+
+      - name: Collect Android images and ROM packages
+        if: inputs.mode != 'inspect'
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          OUT="$ROOT/out/target/product"
+          mkdir -p "$RUNNER_TEMP/aosp-result/output"
+          if [[ -d "$OUT" ]]; then
+            find "$OUT" -type f \( -name '*.img' -o -name '*.zip' -o -name '*.bin' -o -name '*.tar' \) -size -1800M -print0 |
+              while IFS= read -r -d '' f; do
+                dest="$RUNNER_TEMP/aosp-result/output/$(basename "$(dirname "$f")")/$(basename "$f")"
+                mkdir -p "$(dirname "$dest")"
+                cp -a "$f" "$dest"
+              done
+          fi
+          if find "$RUNNER_TEMP/aosp-result/output" -type f | grep -q .; then
+            cd "$RUNNER_TEMP/aosp-result"
+            zip -qr jarvis-aosp-output.zip output
+            sha256sum jarvis-aosp-output.zip > jarvis-aosp-output.zip.sha256
+          fi
+
+      - name: Upload AOSP discovery, logs and output artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-aosp-universal-\${{ github.run_number }}
+          path: |
+            \${{ runner.temp }}/aosp-result/**
           if-no-files-found: warn
           retention-days: 14
