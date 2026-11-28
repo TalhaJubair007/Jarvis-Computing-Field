@@ -793,6 +793,10 @@ def main():
             report["result"]=report["integration"]["status"]
             report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
             print(json.dumps(report,indent=2));return
+        elif supplied_apk is not None or custom_channel_override:
+            # APKs are manager app companions; Telegram channel links are release
+            # discovery sources. Neither is treated as kernel source/archive.
+            pass
         elif is_archive:
             data,final=request_download(url)
             tmp=Path(tempfile.mkdtemp(prefix="jarvis-manager-archive-"))
@@ -904,7 +908,8 @@ def main():
         report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
-            report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+            if supplied_apk is None:
+                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
@@ -1000,7 +1005,7 @@ def main():
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
             report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
-        else:
+        elif supplied_apk is None:
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
