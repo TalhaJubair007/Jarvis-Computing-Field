@@ -93,7 +93,7 @@ def dependency_manifest_review(root: Path, findings) -> dict:
             except OSError:
                 pass
     return {"manifests_reviewed":reviewed,"unpinned_dependencies":unpinned,
-            "note":"Version pinning heuristics only; no external vulnerability database was queried."}
+            "note":"Version pinning heuristics only; this scan does not check known CVEs or query an external vulnerability database."}
 
 
 def source_scan(root: Path, max_files: int = MAX_FILES, max_file_bytes: int = MAX_FILE,
