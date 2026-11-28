@@ -212,8 +212,39 @@ def git_root_for(path: Path) -> Path|None:
         if (parent/".git").exists(): return parent
     return None
 
+def pin_requested_ref(repo_path: Path, repo_url: str, requested: str) -> str:
+    fetch=run(["git","-C",str(repo_path),"fetch","--depth=1","origin",requested],timeout=300)
+    if fetch.returncode:
+        fail("Could not fetch requested immutable manager ref "+requested+": "+(fetch.stderr or fetch.stdout)[-1400:])
+    resolved=run(["git","-C",str(repo_path),"rev-parse","FETCH_HEAD^{commit}"],timeout=30)
+    if resolved.returncode or not re.fullmatch(r"[0-9a-f]{40}",resolved.stdout.strip()):
+        fail("Requested manager ref did not resolve to an immutable commit: "+requested)
+    commit=resolved.stdout.strip()
+    update=run(["git","-C",str(repo_path),"update-ref","refs/jarvis/requested-manager",commit],timeout=30)
+    if update.returncode:
+        fail("Could not pin requested manager commit "+commit+" in the local checkout.")
+    return commit
+
+
+def sync_history_branch(repo_path: Path, remote: str, branch: str) -> dict:
+    ref="refs/remotes/"+remote+"/"+branch
+    refspec="refs/heads/"+branch+":"+ref
+    args=["git","-C",str(repo_path),"fetch","--tags"]
+    if (repo_path/".git/shallow").exists():
+        args.append("--unshallow")
+    args += [remote,refspec]
+    fetch=run(args,timeout=900)
+    if fetch.returncode:
+        return {"status":"failed","remote":remote,"branch":branch,"error":(fetch.stderr or fetch.stdout)[-1400:]}
+    if (repo_path/".git/shallow").exists():
+        return {"status":"still-shallow","remote":remote,"branch":branch}
+    return {"status":"ready","remote":remote,"branch":branch,
+            "ref":ref,"commit":run(["git","-C",str(repo_path),"rev-parse",ref],timeout=30).stdout.strip()}
+
+
 def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str, mode: str, destination: Path) -> dict:
     selected,source,published=resolve_ref(repo_url,repo_api,branch,requested_ref,mode)
+    created=False
     if destination.exists():
         if not (destination/".git").exists():
             die("The manager destination exists but is not a Git checkout. It was preserved: "+str(destination))
@@ -222,32 +253,33 @@ def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str,
             die("The existing manager checkout points at "+remote+", not the requested upstream "+repo_url+". It was preserved.")
         status=run(["git","-C",str(destination),"status","--porcelain"],timeout=30)
         if status.returncode or status.stdout.strip():
-            die("The existing manager checkout contains provider changes. They were preserved; automatic hard-reset is forbidden. Commit or provide a clean upstream manager source before syncing.")
-        fetch=run(["git","-C",str(destination),"fetch","--tags","--prune","origin"],timeout=300)
-        if fetch.returncode: die("Manager fetch failed: "+(fetch.stderr or fetch.stdout)[-1200:])
-        branch_fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",
-                          "refs/heads/"+branch+":refs/remotes/origin/"+branch],timeout=240)
-        if branch_fetch.returncode:
-            die("Could not pin the manager's upstream branch ref "+branch+": "+(branch_fetch.stderr or branch_fetch.stdout)[-1000:])
-        checkout=run(["git","-C",str(destination),"checkout","--detach",selected],timeout=120)
-        if checkout.returncode: die("Could not check out manager ref "+selected+": "+(checkout.stderr or checkout.stdout)[-1200:])
-        commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
-        return {"path":str(destination),"ref":selected,"ref_source":source,"commit":commit,"published_at":published,"synced":True,"updated_existing_checkout":True}
-    destination.parent.mkdir(parents=True,exist_ok=True)
-    clone=run(["git","clone","--filter=blob:none","--no-checkout",repo_url,str(destination)],timeout=360)
-    if clone.returncode: die("Could not clone manager source "+repo_url+": "+(clone.stderr or clone.stdout)[-1400:])
-    fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",selected],timeout=300)
-    if fetch.returncode:
-        fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin","refs/heads/"+selected+":refs/remotes/origin/"+selected],timeout=240)
-    if fetch.returncode: die("Could not fetch selected manager ref "+selected+": "+(fetch.stderr or fetch.stdout)[-1400:])
-    branch_fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",
-                      "refs/heads/"+branch+":refs/remotes/origin/"+branch],timeout=240)
-    if branch_fetch.returncode:
-        die("Could not pin the selected manager branch ref "+branch+": "+(branch_fetch.stderr or branch_fetch.stdout)[-1000:])
-    checkout=run(["git","-C",str(destination),"checkout","--detach","FETCH_HEAD"],timeout=120)
-    if checkout.returncode: die("Could not check out selected manager ref: "+(checkout.stderr or checkout.stdout)[-1200:])
-    commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
-    return {"path":str(destination),"ref":selected,"ref_source":source,"commit":commit,"published_at":published,"synced":True,"updated_existing_checkout":False}
+            die("The existing manager checkout contains provider changes. They were preserved; automatic hard-reset is forbidden. A separate clean source checkout is required.")
+    else:
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        clone=run(["git","clone","--filter=blob:none","--no-checkout",repo_url,str(destination)],timeout=360)
+        if clone.returncode:
+            die("Could not clone manager source "+repo_url+": "+(clone.stderr or clone.stdout)[-1400:])
+        created=True
+    pin=pin_requested_ref(destination,repo_url,selected)
+    branch_history=sync_history_branch(destination,"origin",branch)
+    if branch_history["status"]!="ready":
+        die("Could not obtain complete history for manager version calculation on "+branch+
+            ": "+str(branch_history.get("error") or branch_history["status"]))
+    checkout=run(["git","-C",str(destination),"checkout","--detach","refs/jarvis/requested-manager"],timeout=120)
+    if checkout.returncode:
+        die("Could not check out requested manager commit "+pin+": "+(checkout.stderr or checkout.stdout)[-1200:])
+    actual=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
+    if actual!=pin:
+        die("Manager checkout differs from requested commit: expected "+pin+", got "+actual)
+    return {
+        "path":str(destination),"ref":selected,"ref_source":source,
+        "commit":actual,"published_at":published,"synced":True,
+        "updated_existing_checkout":not created,
+        "requested_commit_ref":"refs/jarvis/requested-manager",
+        "history_branch":branch_history
+    }
+
+
 
 def find_kernel_root(source: Path) -> Path:
     candidates=[]
@@ -363,27 +395,35 @@ def stabilize_next_kbuild(kernel_source: Path) -> dict:
         return {"status":"adapted","change":"Demoted pre-config Kbuild guard from error to warning; final config verification remains mandatory."}
     return {"status":"not-needed","reason":"Upstream guard has changed or is absent."}
 
-def compute_manager_version(repo_path: Path, manager: str, branch: str) -> dict:
+def compute_manager_version(repo_path: Path, manager: str, branch: str, remote: str="origin") -> dict:
     kbuild=repo_path/"kernel/Kbuild"
     if not kbuild.is_file() or "BASE_BRANCH" not in kbuild.read_text(encoding="utf-8",errors="ignore"):
         return {"status":"not-applicable"}
-    if (repo_path/".git/shallow").exists():
-        fetch=run(["git","-C",str(repo_path),"fetch","--unshallow","--tags","origin"],timeout=600)
-        if fetch.returncode:
-            return {"status":"unable-to-unshallow","message":"Build will fail if the detached-checkout KSU version heuristic is used."}
-    base=run(["git","-C",str(repo_path),"merge-base","HEAD","refs/remotes/origin/"+branch],timeout=90)
+    history=sync_history_branch(repo_path,remote,branch)
+    if history["status"]!="ready":
+        return {"status":"unresolved-history","remote":remote,"branch":branch,"details":history}
+    base_ref="refs/remotes/"+remote+"/"+branch
+    base=run(["git","-C",str(repo_path),"merge-base","HEAD",base_ref],timeout=120)
     base_commit=base.stdout.strip() if base.returncode==0 else ""
-    if not base_commit: return {"status":"unresolved"}
-    count=run(["git","-C",str(repo_path),"rev-list","--count",base_commit],timeout=90)
-    if count.returncode or not count.stdout.strip().isdigit(): return {"status":"unresolved"}
+    if not base_commit:
+        return {"status":"unresolved-merge-base","remote":remote,"branch":branch}
+    count=run(["git","-C",str(repo_path),"rev-list","--count",base_commit],timeout=120)
+    if count.returncode or not count.stdout.strip().isdigit():
+        return {"status":"unresolved-commit-count","base_commit":base_commit}
     version_code=30000+int(count.stdout.strip())
-    version_tag=run(["git","-C",str(repo_path),"describe","--tags","--abbrev=0",base_commit],timeout=45)
+    version_tag=run(["git","-C",str(repo_path),"describe","--tags","--abbrev=0",base_commit],timeout=60)
     tag=version_tag.stdout.strip() if version_tag.returncode==0 else "unknown"
     contents=kbuild.read_text(encoding="utf-8",errors="ignore")
-    if "# CI: deterministic KSU_VERSION" not in contents:
-        contents += "\n# CI: deterministic KSU_VERSION (Jarvis root-manager sync)\nKSU_VERSION := "+str(version_code)+"\nKSU_VERSION_TAG := \""+tag+"\"\n"
-        kbuild.write_text(contents,encoding="utf-8")
-    return {"status":"pinned","version_code":version_code,"base_commit":base_commit,"tag":tag,"upstream_branch":branch}
+    marker="# CI: deterministic KSU_VERSION"
+    if marker in contents:
+        contents=re.sub(r"(?m)^KSU_VERSION := .*\n","",contents)
+        contents=re.sub(r"(?m)^KSU_VERSION_TAG := .*\n","",contents)
+        contents=contents.replace(marker+" (Jarvis root-manager sync)","")
+        contents=contents.rstrip()+"\n"
+    contents += "\n"+marker+" (Jarvis root-manager sync)\nKSU_VERSION := "+str(version_code)+"\nKSU_VERSION_TAG := \""+tag+"\"\n"
+    kbuild.write_text(contents,encoding="utf-8")
+    return {"status":"pinned","version_code":version_code,"base_commit":base_commit,"tag":tag,
+            "upstream_branch":branch,"version_history_remote":remote,"history_commit":history["commit"]}
 
 class TelegramChannelParser(html.parser.HTMLParser):
     """Read Telegram channel preview cards and their commit/workflow links."""
@@ -980,6 +1020,15 @@ def main():
         else:
             repo_path=source/".jarvis-root-managers"/selected
         sync=sync_git_repo(sync_repo_url,sync_repo_api,sync_branch,effective_ref,effective_mode,repo_path)
+        version_remote="origin"
+        version_branch=sync_branch
+        if selected=="kernelsu-next" and sync_repo_url!=repo_url:
+            upstream_url=definition["repo"]
+            remote_add=run(["git","-C",str(repo_path),"remote","add","upstream",upstream_url],timeout=30)
+            if remote_add.returncode and "already exists" not in (remote_add.stderr or "").lower():
+                die("Could not add official KernelSU Next upstream remote: "+(remote_add.stderr or remote_add.stdout)[-700:])
+            version_remote="upstream"
+            version_branch=definition.get("branch","dev")
         manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
         if selected=="kernelsu-next":
             tweak=stabilize_next_kbuild(manager_kernel)
@@ -1003,7 +1052,9 @@ def main():
                         compat.write_text("\n".join(lines[:index]).rstrip()+"\n",encoding="utf-8")
                         report["manager"]["bakasu_susfs_compatibility"]="Removed obsolete post-compatibility hard stop while preserving the earlier feature-detection logic."
         driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch or existing["manager"]==selected)
-        version=compute_manager_version(repo_path,selected,sync_branch)
+        version=compute_manager_version(repo_path,selected,version_branch,version_remote)
+        if selected=="kernelsu-next" and version.get("status")!="pinned":
+            die("KernelSU Next's deterministic version could not be computed against official upstream "+version_branch+". No guessed or shallow-history version will be compiled.")
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":sync_repo_url,
                            "source_role":manager_source_role,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
