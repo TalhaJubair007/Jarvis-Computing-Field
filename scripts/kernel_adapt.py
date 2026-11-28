@@ -258,70 +258,192 @@ def copy_upstream_file(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
 
-def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str) -> dict:
-    branch = susfs_branch_for(version)
-    if not branch:
-        die("No version-matched SUSFS patch branch is registered for Linux " + version + ". The existing KernelSU tree was left untouched.")
-    workspace = Path(tempfile.mkdtemp(prefix="jarvis-susfs-"))
-    checkout = workspace / "susfs4ksu"
-    result = run(["git", "clone", "--depth=1", "--branch", branch, SUSFS_REPO, str(checkout)], timeout=240)
+def git_checkout_commit(repo_url: str, commit: str, dest: Path) -> Path:
+    if dest.exists():
+        shutil.rmtree(dest)
+    result=run(["git","clone","--filter=blob:none","--no-checkout",repo_url,str(dest)],timeout=300)
     if result.returncode:
-        die("Could not fetch SUSFS branch " + branch + ": " + (result.stderr or result.stdout)[-1600:])
-    kp = checkout / "kernel_patches"
-    if not kp.is_dir():
-        die("The SUSFS repository does not contain kernel_patches/. Existing provider sources were not changed.")
-    patch_candidates = list(kp.glob("50_add_susfs_in_*.patch"))
-    if not patch_candidates:
-        die("The version-matched SUSFS branch has no kernel integration patch.")
-    kernel_patch = next((p for p in patch_candidates if branch in p.name), patch_candidates[0])
-    ksu_patch = kp / "KernelSU/10_enable_susfs_for_ksu.patch"
-    if not ksu_patch.is_file():
-        die("The SUSFS branch does not include its KernelSU integration patch; provider KernelSU was left unchanged.")
+        die("Could not fetch authoritative feature source "+repo_url+": "+(result.stderr or result.stdout)[-1400:])
+    result=run(["git","-C",str(dest),"fetch","--depth=1","origin",commit],timeout=240)
+    if result.returncode:
+        die("Could not fetch pinned feature commit "+commit+": "+(result.stderr or result.stdout)[-1200:])
+    result=run(["git","-C",str(dest),"checkout","--detach","FETCH_HEAD"],timeout=90)
+    if result.returncode:
+        die("Could not check out feature commit "+commit+": "+(result.stderr or result.stdout)[-1200:])
+    actual=run(["git","-C",str(dest),"rev-parse","HEAD"],timeout=30)
+    if actual.returncode or actual.stdout.strip()!=commit:
+        die("Feature source checkout does not match the discovered immutable commit.")
+    return dest
 
-    ksu_path = Path(current["path"])
-    kconfig_path = Path(current["kconfig"])
-    ksu_patch_root = kconfig_path.parent
-    if kconfig_path.name == "Kconfig" and kconfig_path.parent.name == "kernel":
-        ksu_patch_root = kconfig_path.parent
 
-    kernel_state = patch_state(kernel_patch, root)
-    ksu_state = patch_state(ksu_patch, ksu_patch_root)
+def kernel_build_root(root: Path) -> Path:
+    layout=kernel_layout(root)
+    candidate=layout["kbuild_root"]
+    if candidate and (candidate/"Makefile").is_file() and (candidate/"drivers/Kconfig").is_file():
+        return candidate
+    die("Could not identify the active Kbuild source root (for GKI this is usually common/). No files were modified.")
 
-    # Preflight all SUSFS source files before changing any provider file.
-    fs_sources = sorted((kp / "fs").glob("*.c"))
-    header_sources = sorted((kp / "include/linux").glob("*.h"))
+
+def manager_repository_root(current: dict) -> Path:
+    resolved=Path(current["path"]).resolve()
+    for parent in (resolved,*resolved.parents):
+        if (parent/".git").exists():
+            return parent
+    # drivers/kernelsu usually resolves to <manager-repo>/kernel.
+    if resolved.name=="kernel" and (resolved.parent/"kernel/Kconfig").is_file():
+        return resolved.parent
+    die("The active root manager is not backed by a verifiable source checkout. SUSFS manager patches cannot be applied safely to an opaque embedded directory.")
+
+
+def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_root: Path) -> dict:
+    selected=discovery["selected_version"]
+    prefix=discovery["compatibility_source"]["patch_prefix"]+selected+"/"
+    paths=discovery["compatibility_source"].get("compatibility_patch_files_by_version",{}).get(selected,[])
+    manager_patches=[p for p in paths if p.startswith(prefix) and p.endswith(".patch")
+                     and not p.endswith("fix_50_add_susfs_in_gki-android16-6.12.patch")]
+    if not manager_patches:
+        return {"status":"no-manager-fix-patches","version":selected,"message":"No manager-side patch files were registered for this version set."}
+
+    patch_repo=report_root/"susfs-compatibility-patches"
+    git_checkout_commit("https://github.com/WildKernels/kernel_patches.git",
+                        discovery["compatibility_commit"],patch_repo)
+    patch_files=[]
+    for rel in manager_patches:
+        patch_file=patch_repo/rel
+        if not patch_file.is_file():
+            die("Versioned manager compatibility patch is missing: "+rel)
+        patch_files.append(patch_file)
+
+    staging=report_root/"manager-patch-staging"
+    if staging.exists():shutil.rmtree(staging)
+    shutil.copytree(manager_root,staging,ignore=shutil.ignore_patterns(".git",".repo","out","build",".gradle"))
+    states=[]
+    for patch_file in patch_files:
+        state=patch_state(patch_file,staging)
+        if state=="applicable":
+            result=run(["patch","--batch","--forward","-p1","-i",str(patch_file)],cwd=staging,timeout=150)
+            if result.returncode:
+                die("Versioned manager compatibility patch failed in staging: "+patch_file.name+" "+(result.stdout+result.stderr)[-1500:])
+        states.append({"patch":patch_file.name,"status":state})
+
+    copied=[]
+    for staged in staging.rglob("*"):
+        if not staged.is_file():
+            continue
+        rel=staged.relative_to(staging)
+        if ".git" in rel.parts:
+            continue
+        destination=manager_root/rel
+        data=staged.read_bytes()
+        if destination.is_file() and destination.read_bytes()==data:
+            continue
+        if destination.exists() and not destination.is_file():
+            die("A manager compatibility patch tried to replace a non-file provider path: "+str(rel))
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        destination.write_bytes(data)
+        copied.append(rel.as_posix())
+    return {"status":"applied-or-already-present","version":selected,
+            "compatibility_repository":discovery["compatibility_source"]["repository"],
+            "compatibility_commit":discovery["compatibility_commit"],
+            "patches":states,"changed_manager_files":copied}
+
+
+def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
+                                android_version: str, requested_susfs_version: str,
+                                manager: str, report_root: Path) -> dict:
+    discovery_script=Path(__file__).with_name("feature_discovery.py")
+    if not discovery_script.is_file():
+        die("The cross-source feature discovery helper is missing. SUSFS will not fall back to an unversioned patch.")
+    feature_report_path=report_root/"susfs-feature-discovery.json"
+    discover=run([
+        sys.executable,str(discovery_script),
+        "--feature","susfs","--kernel-version",version,
+        "--android-version",android_version,
+        "--manager",manager,"--version",requested_susfs_version,
+        "--output",str(feature_report_path)
+    ],timeout=240)
+    if discover.returncode:
+        die("Cross-source SUSFS discovery did not find a matching version/branch. No patches were applied:\n"+(discover.stdout+discover.stderr)[-3000:])
+    discovery=json.loads(feature_report_path.read_text(encoding="utf-8"))
+    branch=discovery["susfs_branch"]
+    upstream=discovery["primary_source"]
+    feature_commit=upstream["commit"]
+
+    workspace=report_root/"susfs-upstream"
+    checkout=git_checkout_commit("https://gitlab.com/simonpunk/susfs4ksu.git",feature_commit,workspace)
+    kp=checkout/"kernel_patches"
+    kernel_patch=kp/("50_add_susfs_in_"+branch+".patch")
+    if not kernel_patch.is_file():
+        die("The discovered GitLab branch lacks its matching kernel integration patch: "+kernel_patch.name)
+
+    kbuild=kernel_build_root(root)
+    ksu_patch=kp/"KernelSU/10_enable_susfs_for_ksu.patch"
+    ksu_path=Path(current["path"]).resolve()
+    ksu_kconfig=Path(current["kconfig"]).resolve()
+    has_manager_susfs=bool(re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",read_small(ksu_kconfig)))
+    manager_root=manager_repository_root(current)
+
+    kernel_state=patch_state(kernel_patch,kbuild)
+    ksu_state="already-integrated" if has_manager_susfs else "not-required"
+    if not has_manager_susfs:
+        if not ksu_patch.is_file():
+            die("The selected KernelSU implementation has no verified SUSFS enable patch. The provider manager source was left untouched.")
+        manager_kernel_root=manager_root
+        ksu_state=patch_state(ksu_patch,manager_kernel_root)
+
+    fs_sources=sorted((kp/"fs").glob("*.c"))
+    header_sources=sorted((kp/"include/linux").glob("*.h"))
     if not fs_sources or not header_sources:
-        die("The SUSFS branch is missing its fs/ or include/linux/ source files.")
-    targets = [(p, root / "fs" / p.name) for p in fs_sources]
-    targets += [(p, root / "include/linux" / p.name) for p in header_sources]
-    for source, target in targets:
-        if target.exists() and (not target.is_file() or source.read_bytes() != target.read_bytes()):
-            die("SUSFS source conflicts with an existing provider file: " + str(target) + ". No provider file was overwritten.")
+        die("The authoritative SUSFS branch is missing fs/ or include/linux/ source files.")
 
-    # All patch and file collision checks passed. Apply the additions.
-    for source, target in targets:
-        copy_upstream_file(source, target)
-    if kernel_state == "applicable":
-        result = run(["patch", "--batch", "--forward", "-p1", "-i", str(kernel_patch)], cwd=root, timeout=120)
+    targets=[(p,kbuild/"fs"/p.name) for p in fs_sources]
+    targets += [(p,kbuild/"include/linux"/p.name) for p in header_sources]
+    for source,target in targets:
+        if target.exists() and (not target.is_file() or source.read_bytes()!=target.read_bytes()):
+            die("SUSFS source conflicts with an existing provider file: "+str(target.relative_to(kbuild))+". It was preserved; no overwrite occurred.")
+
+    # Apply the one kernel integration patch and the optional manager enable patch
+    # only after all dry-runs and file-collision checks have succeeded.
+    if kernel_state=="applicable":
+        result=run(["patch","--batch","--forward","-p1","-i",str(kernel_patch)],cwd=kbuild,timeout=180)
         if result.returncode:
-            die("Kernel SUSFS patch failed after a successful dry-run: " + (result.stdout + result.stderr)[-1800:])
-    if ksu_state == "applicable":
-        result = run(["patch", "--batch", "--forward", "-p1", "-i", str(ksu_patch)], cwd=ksu_patch_root, timeout=120)
+            die("Kernel SUSFS integration patch failed after dry-run: "+(result.stdout+result.stderr)[-2000:])
+    if ksu_state=="applicable":
+        result=run(["patch","--batch","--forward","-p1","-i",str(ksu_patch)],cwd=manager_root,timeout=180)
         if result.returncode:
-            die("KernelSU SUSFS patch failed after a successful dry-run: " + (result.stdout + result.stderr)[-1800:])
-    after = find_kernelsu(root)
-    if not after["has_susfs"]:
-        die("SUSFS patch steps completed but the existing KernelSU Kconfig still does not declare CONFIG_KSU_SUSFS. Review required; no build was started.")
+            die("Manager SUSFS enable patch failed after dry-run: "+(result.stdout+result.stderr)[-2000:])
+    for source,target in targets:
+        copy_upstream_file(source,target)
+
+    # Apply the exact manager-family/version compatibility set pinned by the
+    # cross-source resolver. Patches are staged and applied sequentially so
+    # later hunks are checked against the output of earlier patches.
+    compat=apply_manager_compatibility_set(manager_root,discovery,report_root)
+    refreshed_kconfig=read_small(ksu_kconfig)
+    if not re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",refreshed_kconfig):
+        die("The final manager source still does not declare CONFIG_KSU_SUSFS. The build was blocked.")
+    susfs_header=read_small(kbuild/"include/linux/susfs.h")
+    actual_version=parse_susfs_header(susfs_header)
+    if actual_version and actual_version!=discovery["selected_version"]:
+        die("The installed kernel header reports "+actual_version+" but the resolver selected "+discovery["selected_version"]+". The build was blocked.")
     return {
-        "status": "integrated-into-existing-provider-kernelsu",
-        "variant": current["variant"],
-        "susfs_branch": branch,
-        "kernel_patch": kernel_patch.name,
-        "kernel_patch_state": kernel_state,
-        "kernelsu_patch": ksu_patch.name,
-        "kernelsu_patch_state": ksu_state,
-        "kernel_susfs_files_added": [str(target.relative_to(root)) for _, target in targets if target.exists()],
-        "message": "The provider KernelSU integration was retained. SUSFS was added only after both kernel and KernelSU patches passed a dry-run."
+        "status":"integrated-into-provider-kernel",
+        "feature_version":discovery["selected_version"],
+        "kernel_version":version,
+        "android_version":discovery["android_version"],
+        "susfs_branch":branch,
+        "gitlab_source_commit":feature_commit,
+        "gitlab_source_url":upstream["branch_url"],
+        "kernel_patch":kernel_patch.name,
+        "kernel_patch_state":kernel_state,
+        "manager_patch":ksu_patch.name if ksu_state in {"applicable","already-applied"} else "",
+        "manager_patch_state":ksu_state,
+        "manager_family":manager,
+        "manager_source_path":str(ksu_path),
+        "manager_compatibility":compat,
+        "installed_header_version":actual_version or "version macro not found",
+        "discovery_report":"susfs-feature-discovery.json",
+        "message":"The supplied kernel tree and active root manager were preserved. The exact SUSFS kernel branch and manager-specific compatibility patch set were applied additively after version and source checks."
     }
 
 def apply_susfs(root: Path, version: str) -> dict:
