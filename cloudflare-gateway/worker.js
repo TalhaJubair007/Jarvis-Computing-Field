@@ -60,6 +60,90 @@ async function tg(env, method, payload) {
 async function send(env, chatId, text) {
   for (const part of splitText(text)) await tg(env, "sendMessage", { chat_id: chatId, text: part, disable_web_page_preview: true });
 }
+async function sendKeyboard(env, chatId, text, inlineKeyboard) {
+  return tg(env, "sendMessage", {
+    chat_id: chatId,
+    text,
+    disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: inlineKeyboard }
+  });
+}
+function builderState(env) {
+  if (!env.BUILDER_STATE) throw new Error("Jarvis's private build-state database is not connected. No build was dispatched.");
+  return env.BUILDER_STATE;
+}
+async function savePendingBuild(env, ownerId, requestText, plan) {
+  const now = Math.floor(Date.now()/1000);
+  const requestId = crypto.randomUUID();
+  await builderState(env).prepare(
+    "INSERT INTO gateway_pending_builds (owner_id, request_id, request_text, plan_json, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(owner_id) DO UPDATE SET request_id=excluded.request_id, request_text=excluded.request_text, plan_json=excluded.plan_json, created_at=excluded.created_at, expires_at=excluded.expires_at"
+  ).bind(String(ownerId), requestId, redactBuildText(requestText), JSON.stringify(plan), now, now+1800).run();
+  return requestId;
+}
+async function getPendingBuild(env, ownerId) {
+  const now = Math.floor(Date.now()/1000);
+  return builderState(env).prepare(
+    "SELECT request_id, request_text, plan_json, created_at, expires_at FROM gateway_pending_builds WHERE owner_id=?1 AND expires_at>?2"
+  ).bind(String(ownerId), now).first();
+}
+async function clearPendingBuild(env, ownerId) {
+  await builderState(env).prepare("DELETE FROM gateway_pending_builds WHERE owner_id=?1").bind(String(ownerId)).run();
+}
+function extractUrls(raw) {
+  return (String(raw||"").match(/https:\/\/[^\s<>"']+/g)||[])
+    .map(value=>value.replace(/[),.;!?]+$/g,""))
+    .filter(value=>{try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&(!u.port||u.port==="443");}catch{return false;}});
+}
+function managerFromRequest(raw, requested) {
+  const allowed = new Set(["auto","none","kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu","apatch","magisk","kernelpatch","custom"]);
+  const explicit = String(requested||"").toLowerCase().trim();
+  if (allowed.has(explicit) && explicit!=="auto") return explicit;
+  const text=String(raw||"").toLowerCase();
+  if (/kernel\s*su\s*next|kernelsu-next|ksunext|ksu next/.test(text)) return "kernelsu-next";
+  if (/sukisu\s*nova|sukisu\s*ultra|sukisu/.test(text)) return "sukisu-nova";
+  if (/bakasu/.test(text)) return "bakasu";
+  if (/finasu/.test(text)) return "finasu";
+  if (/\bapatch\b/.test(text)) return "apatch";
+  if (/\bmagisk\b/.test(text)) return "magisk";
+  if (/kowsu/.test(text)) return "kowsu";
+  if (/kernel\s*su|\bksu\b/.test(text)) return "kernelsu";
+  if (/kernelpatch/.test(text)) return "kernelpatch";
+  return "auto";
+}
+function susfsRequestedFromText(raw, planned) {
+  return planned===true || /\bsus[\s_-]*fs\b/i.test(String(raw||""));
+}
+function susfsVersionFromText(raw, planned) {
+  const explicit=String(planned||"").trim();
+  if (/^v?\d+\.\d+\.\d+$/.test(explicit)) return explicit.replace(/^v/,"");
+  const text=String(raw||"");
+  const matches=[
+    /\bSUSFS\b[^\n]{0,90}?\bv?(\d+\.\d+\.\d+)\b/i,
+    /\bv?(\d+\.\d+\.\d+)\b[^\n]{0,70}?\bSUSFS\b/i
+  ];
+  for(const re of matches){const m=text.match(re);if(m)return m[1];}
+  return "latest";
+}
+function sourceAndManagerUrls(raw, plannedSource, plannedManager) {
+  const urls=extractUrls(raw);
+  const managerPlan=String(plannedManager||"");
+  const sourcePlan=String(plannedSource||"");
+  let source=urls.includes(sourcePlan)?sourcePlan:"";
+  let manager=urls.includes(managerPlan)?managerPlan:"";
+  const lower=String(raw||"").toLowerCase();
+  for(const url of urls){
+    const at=String(raw||"").indexOf(url);
+    const before=String(raw||"").slice(Math.max(0,at-100),at).toLowerCase();
+    const after=String(raw||"").slice(at+url.length,at+url.length+60).toLowerCase();
+    if(!manager && /(manager|kernelsu|kernel su|root implementation|setup helper|manager source)/.test(before+" "+after)){
+      manager=url;continue;
+    }
+    if(!source && url!==manager) source=url;
+  }
+  if(!source && urls.length===1 && !manager && !/(manager source|root manager|kernelsu next link)/.test(lower)) source=urls[0];
+  if(!source && urls.length>0 && urls[0]!==manager) source=urls[0];
+  return {source,manager};
+}
 function parseArgs(s) {
   const out = [];
   const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
