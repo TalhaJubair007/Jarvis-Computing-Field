@@ -82,13 +82,13 @@ class KernelToolchainTests(unittest.TestCase):
         toolchain=root/"tools/clang/bin"
         toolchain.mkdir(parents=True)
         clang=toolchain/"clang"
-        clang.write_text("#!/bin/sh\\nprintf 'clang version 18.1.2\\n'\\n",encoding="utf-8")
+        clang.write_text("#!/bin/sh\nprintf 'clang version 18.1.2\\n'\n",encoding="utf-8")
         clang.chmod(0o755)
         lld=toolchain/"ld.lld"
-        lld.write_text("#!/bin/sh\\nexit 0\\n",encoding="utf-8")
+        lld.write_text("#!/bin/sh\nexit 0\n",encoding="utf-8")
         lld.chmod(0o755)
         (root/"build.config").write_text(
-            "CLANG_PREBUILT_BIN=tools/clang/bin\\nLLVM_IAS=1\\n",
+            "CLANG_PREBUILT_BIN=tools/clang/bin\nLLVM_IAS=1\n",
             encoding="utf-8"
         )
         return toolchain
@@ -141,8 +141,8 @@ class SusfsUserspaceDiscoveryTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             target=Path(tmp)/"module.zip"
-            with patch.object(feature_discovery,"get_json",return_value=release), \\
-                 patch.object(feature_discovery,"request",return_value=(data,"https://example.org/ksu_module_susfs.zip")):
+            with patch.object(feature_discovery,"get_json",return_value=release):
+                with patch.object(feature_discovery,"request",return_value=(data,"https://example.org/ksu_module_susfs.zip")):
                 result=feature_discovery.discover_susfs_userspace("latest",str(target))
             self.assertTrue(result["downloaded"])
             self.assertTrue(result["published_digest_verified"])
