@@ -36,7 +36,7 @@ def run(cmd: list[str], cwd: Path | None = None, timeout: int = 180) -> subproce
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 def parse_susfs_header(text: str) -> str:
-    match=re.search(r'(?m)^\\s*#\\s*define\\s+SUSFS_VERSION\\s+"?v?([0-9]+(?:\\.[0-9]+){1,3})"?',text)
+    match=re.search(r'(?m)^\s*#\s*define\s+SUSFS_VERSION\s+"?v?([0-9]+(?:\.[0-9]+){1,3})"?',text)
     return "v"+match.group(1) if match else ""
 
 def read_small(path: Path, limit: int = 2_000_000) -> str:
@@ -447,7 +447,7 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
         "manager_family":manager,
         "manager_source_path":str(ksu_path),
         "manager_compatibility":compat,
-        "config_symbols":sorted(set(re.findall(r"(?m)^\\s*config\\s+(KSU_SUSFS[A-Z0-9_]*)\\s*$",refreshed_kconfig))),
+        "config_symbols":sorted(set(re.findall(r"(?m)^\s*config\s+(KSU_SUSFS[A-Z0-9_]*)\s*$",refreshed_kconfig))),
         "installed_header_version":actual_version or "version macro not found",
         "discovery_report":str(feature_report_path),
         "message":"The supplied kernel tree and active root manager were preserved. The exact SUSFS kernel branch and manager-specific compatibility patch set were applied additively after version and source checks."
