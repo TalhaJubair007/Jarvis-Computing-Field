@@ -35,6 +35,10 @@ def die(message: str) -> None:
 def run(cmd: list[str], cwd: Path | None = None, timeout: int = 180) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
+def parse_susfs_header(text: str) -> str:
+    match=re.search(r'(?m)^\\s*#\\s*define\\s+SUSFS_VERSION\\s+"?v?([0-9]+(?:\\.[0-9]+){1,3})"?',text)
+    return "v"+match.group(1) if match else ""
+
 def read_small(path: Path, limit: int = 2_000_000) -> str:
     try:
         if path.stat().st_size > limit:
@@ -355,7 +359,7 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     discovery_script=Path(__file__).with_name("feature_discovery.py")
     if not discovery_script.is_file():
         die("The cross-source feature discovery helper is missing. SUSFS will not fall back to an unversioned patch.")
-    feature_report_path=report_root/"susfs-feature-discovery.json"
+    feature_report_path.parent.mkdir(parents=True,exist_ok=True)
     discover=run([
         sys.executable,str(discovery_script),
         "--feature","susfs","--kernel-version",version,
@@ -403,6 +407,11 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
         if target.exists() and (not target.is_file() or source.read_bytes()!=target.read_bytes()):
             die("SUSFS source conflicts with an existing provider file: "+str(target.relative_to(kbuild))+". It was preserved; no overwrite occurred.")
 
+    # Stage and verify all versioned manager compatibility patches before
+    # changing the provider kernel tree. A failed manager patch therefore cannot
+    # leave half of the provider kernel modified.
+    compat=apply_manager_compatibility_set(manager_root,discovery,report_root)
+
     # Apply the one kernel integration patch and the optional manager enable patch
     # only after all dry-runs and file-collision checks have succeeded.
     if kernel_state=="applicable":
@@ -416,10 +425,6 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     for source,target in targets:
         copy_upstream_file(source,target)
 
-    # Apply the exact manager-family/version compatibility set pinned by the
-    # cross-source resolver. Patches are staged and applied sequentially so
-    # later hunks are checked against the output of earlier patches.
-    compat=apply_manager_compatibility_set(manager_root,discovery,report_root)
     refreshed_kconfig=read_small(ksu_kconfig)
     if not re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",refreshed_kconfig):
         die("The final manager source still does not declare CONFIG_KSU_SUSFS. The build was blocked.")
