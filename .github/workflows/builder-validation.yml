@@ -155,8 +155,9 @@ jobs:
           import sys
           sys.path.insert(0,"scripts")
           import root_manager_sync as sync
-          normal=sync.resolve_ksunext_ci(sync.KSUNEXT_CI,"normal")
-          spoofed=sync.resolve_ksunext_ci(sync.KSUNEXT_CI,"spoofed")
+          channel="https://t.me/ksunext_ci"
+          normal=sync.resolve_ksunext_ci(channel,"normal")
+          spoofed=sync.resolve_ksunext_ci(channel,"spoofed")
           for variant,result in (("normal",normal),("spoofed",spoofed)):
               assert result["variant"]==variant,result
               assert len(result["commit"])==40,result
