@@ -626,6 +626,10 @@ jobs:
           set -euo pipefail
           MANIFEST_URL="$SOURCE_URL"
           BRANCH="$SOURCE_REF"
+          if [[ "$SOURCE_MODE" == "auto" && -z "$MANIFEST_URL" ]]; then
+            MANIFEST_URL="https://android.googlesource.com/platform/manifest"
+            BRANCH="android-latest-release"
+          fi
           if [[ "$SOURCE_MODE" == "from-zero" && -z "$MANIFEST_URL" ]]; then
             MANIFEST_URL="https://android.googlesource.com/platform/manifest"
             BRANCH="android-latest-release"
@@ -640,11 +644,11 @@ jobs:
           mkdir -p "$ROOT"
           cd "$ROOT"
           if [[ -n "$BRANCH" ]]; then
-            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-manifest-init --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-manifest-init.json" --retries 2 -- repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
           else
-            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-manifest-init --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-manifest-init.json" --retries 2 -- repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
           fi
-          repo sync -c --no-tags -j8
+          python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-repo-sync --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-repo-sync.json" --retries 2 -- repo sync -c --no-tags -j8
 
       - name: Discover the lunch target and build when unique
         env:
@@ -672,10 +676,21 @@ jobs:
             echo "Jarvis could not safely choose a unique lunch target. The discovery report contains candidate targets; no compile was started."
             exit 0
           fi
-          cd "$ROOT"
+          cat > "$RUNNER_TEMP/aosp-build.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$RUNNER_TEMP/jarvis-aosp"
           source build/envsetup.sh
-          lunch "$SELECTED"
-          m -j8 2>&1 | tee "$RUNNER_TEMP/aosp-result/build.log"
+          lunch "$AOSP_LUNCH_TARGET"
+          m -j"$AOSP_BUILD_JOBS"
+          SH
+          chmod +x "$RUNNER_TEMP/aosp-build.sh"
+          export AOSP_LUNCH_TARGET="$SELECTED"
+          export AOSP_BUILD_JOBS=8
+          python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" \
+            --context aosp-build --log "$RUNNER_TEMP/aosp-result/build.log" \
+            --report "$RUNNER_TEMP/aosp-result/recovery-build.json" --retries 2 -- \
+            bash "$RUNNER_TEMP/aosp-build.sh"
           echo "$SELECTED" > "$RUNNER_TEMP/aosp-result/selected-lunch-target.txt"
           echo "$ROOT" > "$RUNNER_TEMP/aosp-result/source-root.txt"
 
@@ -696,9 +711,35 @@ jobs:
           fi
           if find "$RUNNER_TEMP/aosp-result/output" -type f | grep -q .; then
             cd "$RUNNER_TEMP/aosp-result"
-            zip -qr jarvis-aosp-output.zip output
+            python3 "$GITHUB_WORKSPACE/scripts/recovery_engine.py" --context aosp-artifact-package --log "$RUNNER_TEMP/aosp-result/recovery.log" --report "$RUNNER_TEMP/aosp-result/recovery-package.json" --retries 1 -- zip -qr jarvis-aosp-output.zip output
             sha256sum jarvis-aosp-output.zip > jarvis-aosp-output.zip.sha256
           fi
+
+      - name: Mandatory AOSP output and recovery validation
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/aosp-result" <<'PY'
+          import json,sys,pathlib,hashlib
+          root=pathlib.Path(sys.argv[1])
+          report={"status":"passed","outputs":[],"recovery":[],"issues":[]}
+          package=root/"jarvis-aosp-output.zip"
+          if package.is_file() and package.stat().st_size>0:
+              report["package_sha256"]=hashlib.sha256(package.read_bytes()).hexdigest()
+          elif (root/"selected-lunch-target.txt").is_file():
+              report["issues"].append("AOSP build completed but no package archive was produced.")
+              report["status"]="failed"
+          for p in sorted(root.glob("recovery-*.json")):
+              try:
+                  data=json.loads(p.read_text())
+                  report["recovery"].append({"file":p.name,"status":data.get("status"),"attempts":data.get("attempts")})
+              except Exception as exc:
+                  report["issues"].append(p.name+": "+str(exc)[:160])
+                  report["status"]="failed"
+          (root/"aosp-recovery-integrity.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if report["status"]!="passed": raise SystemExit(1)
+          PY
 
       - name: Upload AOSP discovery, logs and output artifacts
         if: always()
