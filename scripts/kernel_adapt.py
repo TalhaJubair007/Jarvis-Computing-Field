@@ -288,15 +288,43 @@ def kernel_build_root(root: Path) -> Path:
     die("Could not identify the active Kbuild source root (for GKI this is usually common/). No files were modified.")
 
 
-def manager_repository_root(current: dict) -> Path:
+def manager_repository_root(current: dict, workspace_root: Path) -> Path:
+    """Return a patch root for either a Git checkout or embedded provider KSU tree.
+
+    Some kernel source archives intentionally contain drivers/kernelsu without the
+    nested manager repository's .git directory. Versioned compatibility patches
+    still target the manager's kernel/ subtree, so stage a virtual root whose
+    kernel/ symlink points at the supplied provider tree. Patch dry-runs happen
+    against a copied staging tree before any changes are written back.
+    """
     resolved=Path(current["path"]).resolve()
     for parent in (resolved,*resolved.parents):
         if (parent/".git").exists():
             return parent
-    # drivers/kernelsu usually resolves to <manager-repo>/kernel.
+
+    # An extracted manager archive may preserve the conventional repository layout.
+    if (resolved/"kernel/Kconfig").is_file() and (resolved/"kernel/Makefile").is_file():
+        return resolved
+    if resolved.name=="kernel" and (resolved/"Kconfig").is_file() and (resolved/"Makefile").is_file():
+        return resolved.parent
     if resolved.name=="kernel" and (resolved.parent/"kernel/Kconfig").is_file():
         return resolved.parent
-    die("The active root manager is not backed by a verifiable source checkout. SUSFS manager patches cannot be applied safely to an opaque embedded directory.")
+
+    # Embedded drivers/kernelsu trees usually expose Kconfig/Makefile directly.
+    if (resolved/"Kconfig").is_file() and (resolved/"Makefile").is_file():
+        virtual_root=workspace_root/"embedded-manager-root"
+        virtual_root.mkdir(parents=True,exist_ok=True)
+        kernel_link=virtual_root/"kernel"
+        if kernel_link.is_symlink():
+            if kernel_link.resolve()!=resolved:
+                die("The embedded manager staging link points at a different provider tree. It was preserved.")
+        elif kernel_link.exists():
+            die("The embedded manager staging path already exists and is not a symlink. It was preserved.")
+        else:
+            kernel_link.symlink_to(resolved,target_is_directory=True)
+        return virtual_root
+
+    die("The active root manager has no verifiable Git root or recognizable embedded kernel/Kconfig/Makefile layout. SUSFS compatibility patches were not applied.")
 
 
 def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_root: Path) -> dict:
@@ -386,7 +414,7 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     ksu_path=Path(current["path"]).resolve()
     ksu_kconfig=Path(current["kconfig"]).resolve()
     has_manager_susfs=bool(re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",read_small(ksu_kconfig)))
-    manager_root=manager_repository_root(current)
+    manager_root=manager_repository_root(current,report_root)
 
     kernel_state=patch_state(kernel_patch,kbuild)
     ksu_state="already-integrated" if has_manager_susfs else "not-required"
