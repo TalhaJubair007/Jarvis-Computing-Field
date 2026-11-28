@@ -305,7 +305,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "kernel_toolchain": toolchain_report,"advanced_options":advanced}
 
     build_env = os.environ.copy()
-    build_env.update(toolchain_selection["environment"])    build_env["JARVIS_TOOLCHAIN_MODE_AUTO"] = "true" if requested_toolchain == "auto" else "false"
+    build_env.update(toolchain_selection["environment"])
+    build_env["JARVIS_TOOLCHAIN_MODE_AUTO"] = "true" if requested_toolchain == "auto" else "false"
     build_env["JARVIS_LLVM_IAS_PINNED"] = "true" if toolchain_report.get("source_config_values",{}).get("LLVM_IAS") not in (None,"") else "false"
     if advanced.get("kernel_cross_compile"):
         build_env["CROSS_COMPILE"] = advanced["kernel_cross_compile"]
