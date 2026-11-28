@@ -17,7 +17,7 @@ on:
         options: [source, generated, from-zero]
         default: source
       source_url:
-        description: "Optional public Git URL or direct download/share link. Required only for Source mode."
+        description: "Git repository, source archive/file share, or public/signed database object URL. Required only for Source mode."
         required: false
         type: string
         default: ""
@@ -106,6 +106,17 @@ on:
         required: false
         type: string
         default: ""
+      susfs_profile:
+        description: "SUSFS feature selection. Recommended balances hiding coverage and compatibility; Custom uses susfs_features."
+        required: true
+        type: choice
+        options: [core, recommended, all, custom]
+        default: recommended
+      susfs_features:
+        description: "Custom comma-separated Kconfig feature suffixes, e.g. SUS_PATH,SUS_MOUNT,SUS_KSTAT."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -150,6 +161,8 @@ jobs:
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
           SUSFS_VERSION: ${{ inputs.susfs_version }}
           SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          SUSFS_PROFILE: ${{ inputs.susfs_profile }}
+          SUSFS_FEATURES: ${{ inputs.susfs_features }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -424,6 +437,8 @@ jobs:
             --brief "$PROJECT_BRIEF" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
             --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
+            --susfs-profile "${{ inputs.susfs_profile }}" \
+            --susfs-features "${{ inputs.susfs_features }}" \
             --output "$RUNNER_TEMP/result"
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
             cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
