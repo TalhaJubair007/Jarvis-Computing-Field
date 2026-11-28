@@ -66,3 +66,66 @@ test("rejects unsafe source URLs and path traversal", () => {
 test("requires a meaningful build family instead of dispatching an ambiguous auto job", () => {
   assert.throws(() => validateUniversalBuilderDispatch({ goal: "Make it better", task: "auto" }), /could not determine the project family/i);
 });
+
+test("dispatch targets the universal workflow and ignores a stale legacy workflow setting", async () => {
+  const originalFetch = globalThis.fetch;
+  let captured = null;
+  globalThis.fetch = async (url, options = {}) => {
+    captured = { url: String(url), options };
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const result = await __test.dispatchCloudBuild({
+      GITHUB_BUILDER_OWNER: "TalhaJubair007",
+      GITHUB_BUILDER_REPO: "Jarvis-Computing-Field",
+      GITHUB_BUILDER_TOKEN: "test-token",
+      GITHUB_BUILDER_REF: "main",
+      GITHUB_BUILDER_WORKFLOW: "legacy-android-build.yml"
+    }, {
+      goal: "Build a generic upstream Linux kernel",
+      task: "auto"
+    });
+    assert.match(captured.url, /actions\/workflows\/jarvis-universal-builder\.yml\/dispatches$/);
+    assert.equal(captured.options.method, "POST");
+    const payload = JSON.parse(captured.options.body);
+    assert.equal(payload.ref, "main");
+    assert.equal(payload.inputs.task, "kernel");
+    assert.equal(payload.inputs.source_mode, "auto");
+    assert.equal(payload.inputs.mode, "auto");
+    assert.equal(payload.inputs.kernel_toolchain, "auto");
+    assert.equal(payload.inputs.root_manager, "auto");
+    assert.equal(payload.inputs.advanced_options_json, "{}");
+    assert.equal(result.dispatched, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("device-specific kernels without a matching source are inspection-only", async () => {
+  const originalFetch = globalThis.fetch;
+  let payload = null;
+  globalThis.fetch = async (_url, options = {}) => {
+    payload = JSON.parse(options.body);
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const result = await __test.dispatchCloudBuild({
+      GITHUB_BUILDER_OWNER: "TalhaJubair007",
+      GITHUB_BUILDER_REPO: "Jarvis-Computing-Field",
+      GITHUB_BUILDER_TOKEN: "test-token",
+      GITHUB_BUILDER_REF: "main"
+    }, {
+      goal: "Build a POCO F7 onyx kernel with KernelSU Next and SUSFS",
+      task: "auto",
+      device: "onyx"
+    });
+    assert.equal(payload.inputs.task, "kernel");
+    assert.equal(payload.inputs.mode, "inspect");
+    assert.equal(payload.inputs.device, "onyx");
+    assert.equal(payload.inputs.root_manager, "kernelsu-next");
+    assert.equal(payload.inputs.susfs_requested, "true");
+    assert.match(result.message, /inspection-only/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
