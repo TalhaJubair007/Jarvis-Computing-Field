@@ -3918,7 +3918,7 @@ function resolveCloudIntegrationOptions(goal, advancedOptions = {}) {
       mode:managerMode,
       variant:managerVariant,
       switch_policy:switchPolicy,
-      allow_switch:managerOptions.allow_switch===true||advanced.allow_manager_switch===true||["replace","additive"].includes(switchPolicy),
+      allow_switch:managerOptions.allow_switch===true||advanced.allow_manager_switch===true||switchPolicy==="replace",
       ...(managerRef?{ref:managerRef}:{}),
       ...(managerSourceUrl?{source_url:managerSourceUrl}:{}),
       ...(managerCiChannel?{ci_channel:managerCiChannel}:{})
