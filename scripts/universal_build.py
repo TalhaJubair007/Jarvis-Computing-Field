@@ -3,19 +3,53 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
+from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
-    print("+", " ".join(map(str, cmd)), flush=True)
-    p = subprocess.run(list(map(str, cmd)), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    """Stream build output into the log so large kernel builds do not exhaust RAM."""
+    command = list(map(str, cmd))
+    print("+", " ".join(command), flush=True)
+    log_file = None
     if log:
         Path(log).parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("$ " + " ".join(map(str, cmd)) + "\n" + (p.stdout or "") + "\n")
-    print(p.stdout or "", end="", flush=True)
-    if check and p.returncode:
-        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)))
-    return p
+        log_file = open(log, "a", encoding="utf-8", errors="replace")
+        log_file.write("$ " + " ".join(command) + "\n")
+        log_file.flush()
+    tail = []
+    tail_size = 0
+    try:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, text=True, encoding="utf-8",
+            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            bufsize=1
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            if log_file:
+                log_file.write(line)
+            if len(line) > 120_000:
+                line = line[-120_000:]
+            tail.append(line)
+            tail_size += len(line)
+            while tail_size > 120_000 and tail:
+                tail_size -= len(tail.pop(0))
+        return_code = process.wait()
+        if log_file:
+            log_file.write("\n")
+            log_file.flush()
+    finally:
+        if log_file:
+            log_file.close()
+    output_tail = "".join(tail)
+    result = subprocess.CompletedProcess(command, return_code, stdout=output_tail)
+    if check and result.returncode:
+        raise RuntimeError(
+            "Command failed with exit code " + str(result.returncode) + ": " +
+            " ".join(command) + "\nLast build output:\n" + output_tail[-12_000:]
+        )
+    return result
 
 def files_under(root: Path, names=None, max_depth=7):
     found=[]
@@ -181,6 +215,13 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     kbuild_root = config_dir.parents[2]
     if not (kbuild_root / "Makefile").is_file():
         kbuild_root = src if (src / "Makefile").is_file() else config_dir.parents[2]
+    toolchain_selection = resolve_kernel_toolchain(
+        src, kbuild_root, getattr(args, "toolchain", "auto")
+    )
+    toolchain_report = toolchain_selection["report"]
+    (out / "kernel-toolchain-report.json").write_text(
+        json.dumps(toolchain_report, indent=2), encoding="utf-8"
+    )
     configs = sorted(
         p.relative_to(config_dir).as_posix()
         for p in config_dir.rglob("*")
@@ -240,14 +281,11 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if args.mode == "inspect":
         return {"build_state": "inspection-only", "architecture": "arm64",
                 "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
-                "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root)}
+                "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root),
+                "kernel_toolchain": toolchain_report}
 
     build_env = os.environ.copy()
-    build_env.update({
-        "ARCH": "arm64", "SUBARCH": "arm64", "LLVM": "1", "LLVM_IAS": "1",
-        "CROSS_COMPILE": "aarch64-linux-gnu-",
-        "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
-    })
+    build_env.update(toolchain_selection["environment"])
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -306,7 +344,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
-    run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    try:
+        run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    except RuntimeError as exc:
+        raise RuntimeError(str(exc) + "\nKernel toolchain diagnosis: " + diagnose_failure(Path(log))) from exc
     copied = []
     image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst", "dtbo.img", "boot.img"]
     for name in image_names:
@@ -344,6 +385,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
+        "kernel_toolchain": toolchain_report,
     }
     metadata.update(result)
 
@@ -562,6 +604,7 @@ def main():
     ap.add_argument("--target",default="")
     ap.add_argument("--abis",default="arm64-v8a")
     ap.add_argument("--jobs",default="2")
+    ap.add_argument("--toolchain", choices=["auto", "llvm", "gcc"], default="auto")
     ap.add_argument("--run-tests",default="false")
     ap.add_argument("--output",required=True)
     ap.add_argument("--brief",default="")
