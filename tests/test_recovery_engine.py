@@ -215,6 +215,24 @@ class ArtifactSelfCheckTests(unittest.TestCase):
             self.assertEqual(result["status"],"failed")
             self.assertIn("apk-manifest-missing",{x["issue"] for x in result["findings"]})
 
+    def test_empty_inspection_log_is_not_misreported_as_a_broken_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"build.log").write_text("",encoding="utf-8")
+            (root/"defconfig-discovery.txt").write_text("No configs found.\\n",encoding="utf-8")
+            result=recovery.validate_artifacts("kernel",root)
+            self.assertEqual(result["status"],"passed")
+            self.assertEqual(result["skipped_empty_diagnostic_logs"],["build.log"])
+            self.assertEqual(result["artifacts_checked"],1)
+
+    def test_empty_non_diagnostic_file_still_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"kernel.img").write_bytes(b"")
+            result=recovery.validate_artifacts("kernel",root)
+            self.assertEqual(result["status"],"failed")
+            self.assertIn("empty-artifact",{x["issue"] for x in result["findings"]})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
