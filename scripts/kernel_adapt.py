@@ -447,6 +447,7 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
         "manager_family":manager,
         "manager_source_path":str(ksu_path),
         "manager_compatibility":compat,
+        "config_symbols":sorted(set(re.findall(r"(?m)^\\s*config\\s+(KSU_SUSFS[A-Z0-9_]*)\\s*$",refreshed_kconfig))),
         "installed_header_version":actual_version or "version macro not found",
         "discovery_report":str(feature_report_path),
         "message":"The supplied kernel tree and active root manager were preserved. The exact SUSFS kernel branch and manager-specific compatibility patch set were applied additively after version and source checks."
