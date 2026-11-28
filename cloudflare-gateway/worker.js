@@ -480,6 +480,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
     "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), source_file_id (string or empty), target_url (string or empty), focus (short string), authorized_scope (boolean), advanced_options (optional object).",
     "Use apk for a validated Android APK; source for a repository or source archive; web for one HTTPS website/origin; local-lab when no accessible target exists or the user requests a local training lab.",
     "You may choose target_url only from the user request or verified search references in this turn. Never invent targets, URLs or authorization.",
+    "The optional advanced_options.source group can set strategy (auto, search, upload-first, link-first, preserve, from-zero) and provider_order. The security.profile setting can select source, apk, web or local-lab. Respect source priority without skipping relevant, authoritative alternatives.",
     "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. An explicitly attached file is the primary target. Otherwise select a file only when its name/type/context clearly matches the user's goal or the user says uploaded/latest/this file.",
     "If the user names an open-source app/library but supplies no file, search maintainer repositories and release/source channels across GitHub, GitLab, SourceForge, XDA, official sites and relevant Telegram feeds. If no reliable source is found, choose local-lab and explain the real target was unavailable.",
     "Supported tests: source static review, APK structure/manifest/permission/signing plus JADX/Apktool decompilation, low-impact single-origin website header/TLS baseline, and harmless generated local training fixtures. Never claim exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
@@ -502,15 +503,32 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
   if (advancedOptionsJson.length > 22000) throw new Error("Jarvis's guided Security Lab settings exceeded the safe size limit. No assessment was dispatched.");
 
   const allowed=new Set(["source","apk","web","local-lab"]);
-  let targetType=String(plan.target_type||"local-lab").toLowerCase();
+  const securityOptions=advancedOptions.security&&typeof advancedOptions.security==="object"&&!Array.isArray(advancedOptions.security)
+    ? advancedOptions.security : {};
+  let targetType=String(securityOptions.profile||advancedOptions.security_profile||plan.target_type||"local-lab").toLowerCase();
   if(!allowed.has(targetType)) throw new Error("The Security Lab selected an unsupported profile. No test was started.");
+  const sourceOptions=advancedOptions.source&&typeof advancedOptions.source==="object"&&!Array.isArray(advancedOptions.source)
+    ? advancedOptions.source : {};
+  const sourceStrategy=String(advancedOptions.source_strategy||sourceOptions.strategy||"auto").toLowerCase();
   const explicitUrl=sourceLinkFromText(request);
   const verifiedMarker=String(raw||"").lastIndexOf("Sources (Tavily Free)");
   const verifiedUrls=verifiedMarker>=0?extractUrls(String(raw).slice(verifiedMarker)):[];
   let targetUrl=explicitUrl||String(plan.target_url||"").trim();
   const selectedFile=attachedFile||relevantUpload(availableUploads,request,plan.source_file_id);
   if(targetUrl && !extractUrls(request).includes(targetUrl) && !verifiedUrls.includes(targetUrl)) targetUrl="";
-  if(!targetUrl && selectedFile){
+  if(sourceStrategy==="from-zero"){
+    targetUrl="";
+    targetType="local-lab";
+  }
+  if(sourceStrategy==="preserve"&&!targetUrl&&!selectedFile){
+    return send(env,chatId,"Guided source_strategy=preserve requires an existing source, APK or website target. Jarvis did not substitute a new local fixture.");
+  }
+  const preferUpload=Boolean(attachedFile)||sourceStrategy==="upload-first"||(sourceStrategy==="auto"&&!targetUrl&&Boolean(selectedFile));
+  if(selectedFile&&preferUpload){
+    const signed=await signedJarvisUpload(env,userId,selectedFile.id);
+    targetUrl=signed.url;
+    targetType=inferSecurityFileType(signed.file);
+  }else if(!targetUrl&&selectedFile&&sourceStrategy!=="from-zero"){
     const signed=await signedJarvisUpload(env,userId,selectedFile.id);
     targetUrl=signed.url;
     targetType=inferSecurityFileType(signed.file);
