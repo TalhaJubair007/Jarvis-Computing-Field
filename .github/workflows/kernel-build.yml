@@ -251,11 +251,16 @@ jobs:
           print(json.load(open(sys.argv[1])).get("susfs_android_version",""))
           PY
           )"
+            USERSPACE_VERSION="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("susfs_userspace_version","latest"))
+          PY
+          )"
             python3 scripts/recovery_engine.py --context kernel-feature-adaptation \
               --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-susfs.json" \
               --retries 1 -- python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" \
               --brief "$GOAL" --android-version "$ANDROID_VERSION" --susfs-version "$SUSFS_VERSION" \
-              --manager "$ACTUAL_MANAGER" --apply --output "$RUNNER_TEMP/prep/kernel-adaptation.json"
+              --userspace-version "$USERSPACE_VERSION" --manager "$ACTUAL_MANAGER" --apply --output "$RUNNER_TEMP/prep/kernel-adaptation.json"
           fi
 
       - name: Inspect and build through the shared Universal Builder
