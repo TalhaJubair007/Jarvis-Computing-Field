@@ -764,6 +764,7 @@ def main():
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
     p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
     p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
+    p.add_argument("--skip-manager-apk",action="store_true")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
     p.add_argument("--output",required=True)
@@ -961,8 +962,10 @@ def main():
         report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
-            if supplied_apk is None:
+            if supplied_apk is None and not a.skip_manager_apk:
                 report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+            elif a.skip_manager_apk:
+                report["manager_apk"]={"status":"skipped-by-guided-option"}
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
@@ -1068,14 +1071,21 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
-            report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
-        elif supplied_apk is None:
+            report["manager_apk"]=(
+                {"status":"skipped-by-guided-option"} if a.skip_manager_apk
+                else download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
+            )
+        elif supplied_apk is None and not a.skip_manager_apk:
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+        elif a.skip_manager_apk:
+            report["manager_apk"]={"status":"skipped-by-guided-option"}
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
         if selected=="finasu" and not a.susfs_enabled:
             die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
         if selected=="finasu":
+            if a.skip_manager_apk:
+                die("FinaSU requires its verifiable manager APK to derive and pin its manager certificate. The APK package step cannot be skipped for FinaSU.")
             apk_path=Path(report["manager_apk"].get("path",""))
             if report["manager_apk"].get("status")!="verified" or not apk_path.is_file():
                 die("FinaSU's latest manager APK did not include a verifiable SHA-256 release digest. The FinaSU manager certificate cannot be pinned safely.")
