@@ -254,6 +254,18 @@ def build_feature_plan(
             if profile == "custom":
                 raise ValueError(symbol + " is a manager capability flag, not a selectable hiding feature. Jarvis will only preserve it when the source config has it enabled.")
             continue
+        if key == "SUS_SU":
+            skipped_dependencies.append({
+                "symbol": symbol,
+                "dependency": "the exact manager hook model and matching SUSFS userspace implementation",
+                "reason": "SUS_SU changes the manager's su/kprobe hook path. It is not a normal hiding toggle and must be reviewed as a separate integration.",
+            })
+            if profile == "custom":
+                raise ValueError(
+                    "SUS_SU is excluded from ordinary Custom selection because it changes the manager su/hook model. "
+                    "It needs a separate audited integration path with a matching manager, kernel and userspace helper."
+                )
+            continue
         if key in MAGIC_MOUNT_DEPENDENTS and not magic_mount_enabled:
             skipped_dependencies.append({
                 "symbol": symbol,
