@@ -62,6 +62,27 @@ STRINGS = {
 LISTS = {"source_provider_order","kernel_config_fragments","kernel_make_args","kernel_extra_env","zygisk_abis"}
 MAX_JSON = 24000
 
+DEFERRED_OPTIONS = {
+    "profile": "The requested profile label is retained for the specialist planner, but no separate fixed optimization preset is forced onto an existing provider project.",
+    "source_ref_type": "The source fetcher resolves the supplied branch/tag/commit string directly; a separate ref-type switch is not currently needed by its checkout path.",
+    "source_digest": "Source integrity is recorded from the fetched commit or archive SHA-256. A user-supplied expected digest is not yet used as an intake override.",
+    "kernel_compiler_url": "Custom compiler bundle installation is not wired yet. The source-pinned compiler or explicit compiler version remains authoritative.",
+    "kernel_compiler_sha256": "No custom compiler bundle is downloaded until a matching verified compiler installer is available.",
+    "root_manager_apk_url": "The synchronizer obtains manager APKs from verified CI/release assets or a single manager URL; a separate companion APK URL is not yet wired.",
+    "root_manager_variant_id": "Only the currently verified Normal/Spoofed KernelSU Next variants are selectable. Other unverified variant identifiers are not applied.",
+    "susfs_method": "SUSFS is applied only through the versioned kernel/manager compatibility matrix; arbitrary alternate patch methods are not substituted.",
+    "susfs_branch": "The SUSFS branch is derived from the detected kernel and Android GKI version. Manual branch overrides are not applied across compatibility boundaries.",
+    "susfs_source_url": "SUSFS feature source is pinned to the maintained release-matrix commit and authoritative GitLab implementation.",
+    "susfs_source_ref": "SUSFS feature source is pinned to the immutable commit in the maintained release matrix.",
+    "susfs_compatibility_repo": "Manager-specific compatibility patches are selected from the maintained versioned compatibility repository.",
+    "susfs_userspace_repo": "The userspace companion is resolved from its maintained upstream release source; custom repositories are not substituted.",
+    "dependency_policy": "Existing dependency declarations and lockfiles are preserved. No blind dependency upgrades are performed.",
+    "artifact_format": "The current pipelines emit their verified ZIP artifacts and checksums. Alternate package formats are not yet selected.",
+    "custom_artifact_name": "Artifact names remain workflow-owned to preserve predictable download and delivery paths.",
+    "reproducible_build": "Build metadata and hashes are retained, but deterministic toolchain/container pinning is not yet guaranteed for every specialist.",
+    "clean_build": "The pipeline uses isolated output directories and preserves provider source/configuration; destructive clean behavior is not enabled by this switch."
+}
+
 
 def fail(message: str) -> None:
     raise SystemExit("ADVANCED OPTIONS ERROR: " + message)
@@ -250,6 +271,25 @@ def normalize(raw: str) -> dict:
 
     if "root_manager" in normalized and normalized["root_manager"] not in MANAGERS:
         fail("Unsupported root_manager.")
+    for key, reason in DEFERRED_OPTIONS.items():
+        if key in normalized:
+            requested = normalized.pop(key)
+            unapplied[key] = {"requested":requested,"reason":reason}
+    if normalized.get("preserve_provider_source") is False:
+        unapplied["preserve_provider_source"] = {
+            "requested":False,
+            "reason":"Jarvis always preserves provider source trees as a safety invariant."
+        }
+    if normalized.get("preserve_existing_integration") is False:
+        unapplied["preserve_existing_integration"] = {
+            "requested":False,
+            "reason":"Use root_manager_switch_policy=replace/additive plus allow_manager_switch=true for an explicit manager migration."
+        }
+    if normalized.get("generate_checksums") is False:
+        unapplied["generate_checksums"] = {
+            "requested":False,
+            "reason":"Artifact integrity checksums are mandatory and cannot be disabled."
+        }
     normalized["_unapplied_options"] = unapplied
     normalized["_schema_version"] = 1
     return normalized
