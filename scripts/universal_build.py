@@ -463,6 +463,43 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
             if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
                 raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+
+        feature_state = {}
+        for symbol in susfs_feature_plan["selected_features"]:
+            actual = re.search(r"(?m)^CONFIG_" + re.escape(symbol) + r"=([ym])$", final_config)
+            feature_state[symbol] = {"requested": "y", "actual": actual.group(1) if actual else "n",
+                                     "enabled": bool(actual)}
+        for symbol in susfs_feature_plan["disabled_features"]:
+            actual = re.search(r"(?m)^CONFIG_" + re.escape(symbol) + r"=([ym])$", final_config)
+            feature_state[symbol] = {"requested": "n", "actual": actual.group(1) if actual else "n",
+                                     "enabled": bool(actual)}
+
+        missing = [symbol for symbol, state in feature_state.items()
+                   if state["requested"] == "y" and not state["enabled"]]
+        unexpectedly_enabled = [symbol for symbol, state in feature_state.items()
+                                 if state["requested"] == "n" and state["enabled"]]
+        verification = {
+            "tool": "Jarvis SUSFS final .config verification",
+            "status": "passed" if not missing and not unexpectedly_enabled else "failed",
+            "selected_features": sorted(susfs_feature_plan["selected_features"]),
+            "disabled_features": sorted(susfs_feature_plan["disabled_features"]),
+            "feature_state": feature_state,
+            "not_survived_olddefconfig": missing,
+            "unexpectedly_enabled": unexpectedly_enabled,
+            "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
+        }
+        (out / "susfs-feature-verification.json").write_text(
+            json.dumps(verification, indent=2), encoding="utf-8"
+        )
+        if missing or unexpectedly_enabled:
+            raise RuntimeError(
+                "SUSFS feature verification failed after olddefconfig. "
+                "No compilation was started. Missing selected features: "
+                + (", ".join(missing) or "none")
+                + "; unexpectedly enabled features: "
+                + (", ".join(unexpectedly_enabled) or "none")
+                + ". Review susfs-feature-verification.json."
+            )
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     try:
