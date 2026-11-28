@@ -531,11 +531,18 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
         (out/"android-project-inspection.txt").write_text("\n\n".join(info),encoding="utf-8")
         return {"build_state":"inspection-only","gradle_entry":gradle}
     advanced = getattr(args, "advanced_options_data", {}) or {}
-    should_test = bool(advanced.get("run_tests",str(args.run_tests).lower() in {"true","1","yes"}))
-    if advanced.get("test_profile") == "skip": should_test=False
-    if advanced.get("test_profile") in {"unit","integration","full"}: should_test=True
+    explicit_test_request = bool(advanced.get("run_tests",str(args.run_tests).lower() in {"true","1","yes"}))
+    test_profile = advanced.get("test_profile","auto")
+    test_roots = [
+        src/"src/test",src/"app/src/test",src/"library/src/test",
+        src/"src/androidTest",src/"app/src/androidTest",
+    ]
+    has_project_tests = any(root.is_dir() and any(p.is_file() for p in root.rglob("*")) for root in test_roots)
+    should_test = explicit_test_request or has_project_tests or test_profile in {"smoke","unit","integration","full"}
+    test_result = "not-configured"
     if should_test:
-        run([gradle,"testDebugUnitTest","--no-daemon","--stacktrace"],cwd=src,log=log)
+        run([gradle,"test","--no-daemon","--stacktrace"],cwd=src,log=log)
+        test_result = "passed"
     run([gradle,"assembleDebug","--no-daemon","--stacktrace"],cwd=src,log=log)
     apks=list(src.rglob("*.apk"))
     apks=[p for p in apks if "build" in p.parts]
@@ -545,7 +552,10 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
     dest.mkdir(parents=True,exist_ok=True)
     for apk in apks:
         shutil.copy2(apk,dest/apk.name)
-    metadata.update({"build_state":"compiled","apk_count":len(apks),"apk_files":[p.name for p in apks]})
+    metadata.update({"build_state":"compiled","apk_count":len(apks),"apk_files":[p.name for p in apks],
+                     "automated_tests":"passed" if should_test else test_result,
+                     "test_profile_requested":test_profile,
+                     "project_test_sources_detected":has_project_tests})
     return metadata
 
 def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
@@ -821,13 +831,9 @@ def main():
     if recovery_checks["status"] != "passed":
         raise RuntimeError("Mandatory artifact self-check failed after safe archive recovery: " + json.dumps(recovery_checks["findings"][:20]))
     metadata["artifact_self_check"] = recovery_checks
-    if args.advanced_options_data.get("security_review",True):
-        findings=static_security_review(project,out)
-        metadata["static_review_findings"]=findings
-        metadata["review_note"]="Heuristic source scan only; not a full security audit or device test."
-    else:
-        metadata["static_review_findings"]=None
-        metadata["review_note"]="Static review was explicitly disabled by the advanced options."
+    findings=static_security_review(project,out)
+    metadata["static_review_findings"]=findings
+    metadata["review_note"]="Mandatory heuristic source scan; this is not a full penetration test or device test."
     (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     # Package module or kernel outputs without nesting the archive inside itself.
     archive=out.parent/"jarvis-build-output.zip"
