@@ -1,184 +1,312 @@
 name: Jarvis Kernel Build
-run-name: Jarvis Kernel · ${{ inputs.request_id }}
+run-name: Jarvis Kernel · ${{ inputs.device || 'auto' }} · ${{ github.run_number }}
+
 on:
   workflow_dispatch:
     inputs:
-      request_id:
-        description: Request correlation ID
+      goal:
+        description: "One sentence describing the kernel outcome. Other fields are optional overrides."
         required: true
         type: string
-      repo_url:
-        description: Public HTTPS kernel source repository
-        required: true
+        default: "Inspect the supplied kernel source, preserve existing configuration and compile an ARM64 kernel."
+      source_url:
+        description: "Optional Git/archive/share URL. Blank starts from the generic upstream Linux kernel baseline."
+        required: false
         type: string
-      branch:
-        description: Source branch or tag
-        required: true
+        default: ""
+      source_ref:
+        description: "Optional branch, tag or commit. Blank uses the source default."
+        required: false
         type: string
+        default: ""
+      device:
+        description: "Optional device codename/model. Blank means inspect the source and select only a unique target."
+        required: false
+        type: string
+        default: ""
       defconfig:
-        description: arm64 defconfig path, e.g. vendor/onyx_defconfig
-        required: true
+        description: "Optional exact ARM64 defconfig. Blank means discover from the source."
+        required: false
         type: string
-      workspace_name:
-        description: Workspace label
-        required: true
+        default: ""
+      kernel_version:
+        description: "Only used when starting from zero. A generic kernel is never represented as device-ready."
+        required: false
         type: string
-      build_jobs:
-        description: Parallel build jobs (keep at 2 on this runner)
-        required: true
-        default: '2'
-        type: string
-      kernel_toolchain:
-        description: Auto prefers the kernel's declared or bundled compiler; override only when required.
-        required: true
+        default: "6.12"
+      mode:
+        description: "Autopilot build, inspection-only, or explicit compile."
+        required: false
+        type: choice
+        options: [auto, inspect, build]
         default: auto
+      build_jobs:
+        description: "Maximum parallel jobs. Recovery may reduce this after memory pressure."
+        required: false
+        type: string
+        default: "2"
+      kernel_toolchain:
+        description: "Auto prefers the source-pinned compiler."
+        required: false
         type: choice
         options: [auto, llvm, gcc]
+        default: auto
+      root_manager:
+        description: "Preserve/detect an existing manager or choose one to integrate."
+        required: false
+        type: choice
+        options: [auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, apatch, magisk, kernelpatch, custom]
+        default: auto
+      root_manager_url:
+        description: "Optional manager repository, patch, archive or maintained CI source."
+        required: false
+        type: string
+        default: ""
+      root_manager_ref:
+        description: "Optional exact manager revision."
+        required: false
+        type: string
+        default: ""
+      root_manager_mode:
+        description: "Release or CI track."
+        required: false
+        type: choice
+        options: [latest, latest-dev, ci-latest]
+        default: latest
+      root_manager_variant:
+        description: "Choose only when a manager exposes multiple install variants."
+        required: false
+        type: choice
+        options: [auto, normal, spoofed]
+        default: auto
+      susfs_enabled:
+        description: "Discover and apply a compatible SUSFS kernel patch."
+        required: false
+        type: boolean
+        default: false
+      susfs_kernel_version:
+        description: "Kernel patch version, resolved independently of the userspace module."
+        required: false
+        type: string
+        default: latest
+      susfs_userspace_version:
+        description: "Userspace module release; does not change the kernel patch version."
+        required: false
+        type: string
+        default: latest
+      susfs_android_version:
+        description: "Optional Android GKI branch, for example android15."
+        required: false
+        type: string
+        default: ""
+      advanced_options_json:
+        description: "Optional JSON overrides for compiler, config fragments, Kconfig, LTO, jobs, manager and SUSFS."
+        required: false
+        type: string
+        default: "{}"
 
 permissions:
   contents: read
 
+concurrency:
+  group: jarvis-kernel-${{ github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    # Free, public-repository standard runner: 4 vCPU, 16 GB RAM, 14 GB SSD.
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - name: Checkout builder workflows
+      - name: Checkout shared Jarvis build brain
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Reclaim unused runner image space
-        shell: bash
+      - name: Install common kernel and source intake tools
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/share/powershell /usr/local/share/chromium || true
-          sudo apt-get clean
-          df -h /
-
-      - name: Validate inputs and install small kernel dependencies
-        env:
-          REPO_URL: ${{ inputs.repo_url }}
-          SOURCE_BRANCH: ${{ inputs.branch }}
-          DEFCONFIG: ${{ inputs.defconfig }}
-          BUILD_JOBS: ${{ inputs.build_jobs }}
-          WORKSPACE_NAME: ${{ inputs.workspace_name }}
-        run: |
-          python3 - <<'PY'
-          import os, re
-          from urllib.parse import urlparse
-          u=urlparse(os.environ['REPO_URL'])
-          if u.scheme!='https' or u.hostname not in {'github.com','gitlab.com','android.googlesource.com'} or u.username or u.password or u.query or u.fragment:
-              raise SystemExit('Use a public HTTPS repository on github.com, gitlab.com or android.googlesource.com')
-          if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,119}', os.environ['SOURCE_BRANCH']) or '..' in os.environ['SOURCE_BRANCH']:
-              raise SystemExit('Invalid branch')
-          if not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*_defconfig', os.environ['DEFCONFIG']) or '..' in os.environ['DEFCONFIG']:
-              raise SystemExit('Invalid arm64 defconfig path')
-          if os.environ['BUILD_JOBS'] not in {'1','2','3','4'}:
-              raise SystemExit('Build jobs must be between 1 and 4')
-          if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{1,59}', os.environ['WORKSPACE_NAME']):
-              raise SystemExit('Invalid workspace name')
-          PY
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison clang flex libssl-dev libelf-dev libncurses-dev dwarves device-tree-compiler lld llvm zip zstd gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
-          command -v clang
-          command -v ld.lld || command -v ld.lld-18
-          df -h /
+          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf git git-lfs lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
-      - name: Clone trusted public source
+      - name: Resolve guided options and keep recovery mandatory
         env:
-          REPO_URL: ${{ inputs.repo_url }}
-          SOURCE_BRANCH: ${{ inputs.branch }}
-          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          ADVANCED_OPTIONS_JSON: ${{ inputs.advanced_options_json }}
+          BUILDER_MODE: guided
+          TOOLCHAIN: ${{ inputs.kernel_toolchain }}
+          ROOT_MANAGER_INPUT: ${{ inputs.root_manager }}
+          ROOT_MANAGER_URL_INPUT: ${{ inputs.root_manager_url }}
+          ROOT_MANAGER_REF_INPUT: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_MODE_INPUT: ${{ inputs.root_manager_mode }}
+          ROOT_MANAGER_VARIANT_INPUT: ${{ inputs.root_manager_variant }}
+          SUSFS_ENABLED_INPUT: ${{ inputs.susfs_enabled }}
+          SUSFS_KERNEL_VERSION_INPUT: ${{ inputs.susfs_kernel_version }}
+          SUSFS_USERSPACE_VERSION_INPUT: ${{ inputs.susfs_userspace_version }}
+          SUSFS_ANDROID_VERSION_INPUT: ${{ inputs.susfs_android_version }}
         run: |
           set -euo pipefail
-          git clone --depth=1 --recurse-submodules --shallow-submodules --single-branch --branch "$SOURCE_BRANCH" "$REPO_URL" "$RUNNER_TEMP/$WORKSPACE_NAME"
-          echo "KERNEL_SOURCE=$RUNNER_TEMP/$WORKSPACE_NAME" >> "$GITHUB_ENV"
-          df -h /
+          mkdir -p "$RUNNER_TEMP/prep" "$RUNNER_TEMP/result"
+          SET_ARGS=(--set "builder_mode=$BUILDER_MODE")
+          [[ "$TOOLCHAIN" == "auto" ]] || SET_ARGS+=(--set "kernel_toolchain=$TOOLCHAIN")
+          [[ "$ROOT_MANAGER_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager=$ROOT_MANAGER_INPUT")
+          [[ -z "$ROOT_MANAGER_URL_INPUT" ]] || SET_ARGS+=(--set "root_manager_source_url=$ROOT_MANAGER_URL_INPUT")
+          [[ -z "$ROOT_MANAGER_REF_INPUT" ]] || SET_ARGS+=(--set "root_manager_ref=$ROOT_MANAGER_REF_INPUT")
+          [[ "$ROOT_MANAGER_MODE_INPUT" == "latest" ]] || SET_ARGS+=(--set "root_manager_mode=$ROOT_MANAGER_MODE_INPUT")
+          [[ "$ROOT_MANAGER_VARIANT_INPUT" == "auto" ]] || SET_ARGS+=(--set "root_manager_variant=$ROOT_MANAGER_VARIANT_INPUT")
+          [[ "$SUSFS_ENABLED_INPUT" != "true" ]] || SET_ARGS+=(--set "susfs_enabled=true")
+          [[ "$SUSFS_KERNEL_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_kernel_version=$SUSFS_KERNEL_VERSION_INPUT")
+          [[ "$SUSFS_USERSPACE_VERSION_INPUT" == "latest" ]] || SET_ARGS+=(--set "susfs_userspace_version=$SUSFS_USERSPACE_VERSION_INPUT")
+          [[ -z "$SUSFS_ANDROID_VERSION_INPUT" ]] || SET_ARGS+=(--set "susfs_android_version=$SUSFS_ANDROID_VERSION_INPUT")
+          python3 scripts/advanced_options.py --json "$ADVANCED_OPTIONS_JSON" "${SET_ARGS[@]}" \
+            --output "$RUNNER_TEMP/prep/advanced-options.json" --github-env "$GITHUB_ENV"
 
-      - name: Resolve source-compatible kernel toolchain
+      - name: Discover or create the kernel source
         env:
-          KERNEL_TOOLCHAIN: ${{ inputs.kernel_toolchain }}
+          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          KERNEL_VERSION: ${{ inputs.kernel_version }}
+          GOAL: ${{ inputs.goal }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/jarvis-result"
-          python3 scripts/kernel_toolchain.py \
-            --source-root "$KERNEL_SOURCE" \
-            --kbuild-root "$KERNEL_SOURCE" \
-            --mode "$KERNEL_TOOLCHAIN" \
-            --github-env "$GITHUB_ENV" \
-            --report "$RUNNER_TEMP/jarvis-result/kernel-toolchain-report.json"
-
-      - name: Build arm64 kernel with a conservative job count
-        env:
-          DEFCONFIG: ${{ inputs.defconfig }}
-          BUILD_JOBS: ${{ inputs.build_jobs }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/kernel-out" "$RUNNER_TEMP/jarvis-result"
-          exec > >(tee "$RUNNER_TEMP/jarvis-result/build.log") 2>&1
-          python3 scripts/recovery_engine.py \
-            --context kernel-defconfig --log "$RUNNER_TEMP/jarvis-result/build.log" \
-            --report "$RUNNER_TEMP/jarvis-result/recovery-defconfig.json" --retries 1 -- \
-            make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" "$DEFCONFIG"
-          python3 scripts/recovery_engine.py \
-            --context kernel-compile --log "$RUNNER_TEMP/jarvis-result/build.log" \
-            --report "$RUNNER_TEMP/jarvis-result/recovery-compile.json" --retries 2 -- \
-            make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" -j"$BUILD_JOBS"
-          mkdir -p "$RUNNER_TEMP/jarvis-result/kernel-output"
-          for p in \
-            arch/arm64/boot/Image arch/arm64/boot/Image.gz arch/arm64/boot/Image.lz4 \
-            arch/arm64/boot/dtbo.img arch/arm64/boot/boot.img \
-            arch/arm64/boot/dts; do
-            for root in "$RUNNER_TEMP/kernel-out" "$KERNEL_SOURCE"; do
-              if [[ -e "$root/$p" ]]; then
-                mkdir -p "$RUNNER_TEMP/jarvis-result/kernel-output/$(dirname "$p")"
-                cp -a "$root/$p" "$RUNNER_TEMP/jarvis-result/kernel-output/$p"
-                break
-              fi
-            done
-          done
-          find "$RUNNER_TEMP/kernel-out" -type f \( -name '*.ko' -o -name 'vmlinux' -o -name 'System.map' -o -name '.config' \) -print0 | while IFS= read -r -d '' f; do
-            rel="${f#"$RUNNER_TEMP/kernel-out/"}"
-            mkdir -p "$RUNNER_TEMP/jarvis-result/kernel-output/$(dirname "$rel")"
-            cp -a "$f" "$RUNNER_TEMP/jarvis-result/kernel-output/$rel"
-          done
-          if ! find "$RUNNER_TEMP/jarvis-result/kernel-output" -type f | grep -q .; then
-            echo 'No recognized kernel outputs found. This repository may need a maintainer-specific build recipe.'
-            exit 4
+          SOURCE="$RUNNER_TEMP/source"
+          META="$RUNNER_TEMP/prep/source-metadata.json"
+          if [[ -n "$SOURCE_URL" ]]; then
+            python3 scripts/recovery_engine.py --context kernel-source-fetch \
+              --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-source.json" \
+              --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" \
+              --dest "$SOURCE" --metadata "$META" --purpose kernel
+          else
+            if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
+              echo "The zero-source Linux version must be a valid numeric version such as 6.12." >&2
+              exit 2
+            fi
+            MAJOR="${KERNEL_VERSION%%.*}"
+            URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
+            python3 scripts/recovery_engine.py --context generic-kernel-source \
+              --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-zero-source.json" \
+              --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$SOURCE" \
+              --metadata "$META" --purpose kernel
+            printf '%s\n' "$GOAL" > "$SOURCE/JARVIS-PROJECT-BRIEF.txt"
+            echo "Generic upstream kernel foundation selected. This is not a phone-ready kernel until matching device sources/configuration are found."
           fi
-          python3 - "$RUNNER_TEMP/jarvis-result/kernel-output" "$RUNNER_TEMP/jarvis-result/artifact-self-check.json" <<'PY'
-          import hashlib,json,sys,pathlib
-          root=pathlib.Path(sys.argv[1])
-          items=[p for p in root.rglob("*") if p.is_file() and p.stat().st_size>0]
-          errors=[]
-          if not items: errors.append("No non-empty kernel output files were produced.")
-          if any(p.stat().st_size==0 for p in root.rglob("*") if p.is_file()): errors.append("An empty kernel output file was detected.")
-          report={"status":"passed" if not errors else "failed","file_count":len(items),"errors":errors,
-                  "files":[{"path":str(p.relative_to(root)),"size":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in items]}
-          pathlib.Path(sys.argv[2]).write_text(json.dumps(report,indent=2))
-          print(json.dumps(report,indent=2))
-          if errors: raise SystemExit(1)
-          PY
-          cd "$RUNNER_TEMP/jarvis-result"
-          zip -qr kernel-output.zip kernel-output
-          sha256sum kernel-output.zip > kernel-output.zip.sha256
 
-      - name: Preserve logs and outputs for Telegram delivery
+      - name: Detect, preserve or synchronize root manager integrations
+        env:
+          GOAL: ${{ inputs.goal }}
+        run: |
+          set -euo pipefail
+          ADV="$RUNNER_TEMP/prep/advanced-options.json"
+          MANAGER="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager","auto"))
+          PY
+          )"
+          MANAGER_URL="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_source_url",""))
+          PY
+          )"
+          MANAGER_REF="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_ref",""))
+          PY
+          )"
+          MANAGER_MODE="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_mode","latest"))
+          PY
+          )"
+          VARIANT="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_variant","auto"))
+          PY
+          )"
+          SUSFS="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("susfs_enabled",False)).lower())
+          PY
+          )"
+          ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" \
+            --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" \
+            --artifact-dir "$RUNNER_TEMP/prep/manager-artifacts" --output "$RUNNER_TEMP/prep/root-manager-report.json")
+          [[ "$VARIANT" == "auto" ]] || ARGS+=(--manager-variant "$VARIANT")
+          [[ "$MANAGER" == "auto" || "$MANAGER" == "none" ]] || ARGS+=(--allow-manager-switch)
+          [[ "$SUSFS" != "true" && ! "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]] || ARGS+=(--susfs-enabled)
+          python3 scripts/recovery_engine.py --context root-manager-sync \
+            --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-manager.json" \
+            --retries 2 -- python3 scripts/root_manager_sync.py "${ARGS[@]}"
+          printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep/kernel-adaptation.json"
+          if [[ "$SUSFS" == "true" || "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]]; then
+            ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep/root-manager-report.json" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("manager",{}).get("id","kernelsu-next"))
+          PY
+          )"
+            SUSFS_VERSION="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("susfs_kernel_version","latest"))
+          PY
+          )"
+            ANDROID_VERSION="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("susfs_android_version",""))
+          PY
+          )"
+            python3 scripts/recovery_engine.py --context kernel-feature-adaptation \
+              --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-susfs.json" \
+              --retries 1 -- python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" \
+              --brief "$GOAL" --android-version "$ANDROID_VERSION" --susfs-version "$SUSFS_VERSION" \
+              --manager "$ACTUAL_MANAGER" --apply --output "$RUNNER_TEMP/prep/kernel-adaptation.json"
+          fi
+
+      - name: Inspect and build through the shared Universal Builder
+        env:
+          DEVICE: ${{ inputs.device }}
+          TARGET: ${{ inputs.defconfig }}
+          MODE: ${{ inputs.mode }}
+          JOBS: ${{ inputs.build_jobs }}
+          TOOLCHAIN: ${{ inputs.kernel_toolchain }}
+          GOAL: ${{ inputs.goal }}
+        run: |
+          set -euo pipefail
+          python3 scripts/universal_build.py --source "$RUNNER_TEMP/source" --task kernel \
+            --mode "$MODE" --device "$DEVICE" --target "$TARGET" --jobs "$JOBS" \
+            --toolchain "$TOOLCHAIN" --brief "$GOAL" \
+            --advanced-options "$RUNNER_TEMP/prep/advanced-options.json" \
+            --source-metadata "$RUNNER_TEMP/prep/source-metadata.json" \
+            --adaptation-report "$RUNNER_TEMP/prep/kernel-adaptation.json" \
+            --output "$RUNNER_TEMP/result"
+          cp -a "$RUNNER_TEMP/prep" "$RUNNER_TEMP/result/preparation"
+
+      - name: Preserve diagnosis, recovery and checksums on success or failure
         if: always()
         run: |
-          mkdir -p "$RUNNER_TEMP/jarvis-result"
-          if [[ -f "$RUNNER_TEMP/jarvis-result/build.log" ]]; then :; else echo 'Build did not reach the build step.' > "$RUNNER_TEMP/jarvis-result/build.log"; fi
-          echo "Request: ${{ inputs.request_id }}" > "$RUNNER_TEMP/jarvis-result/run-info.txt"
-          echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$RUNNER_TEMP/jarvis-result/run-info.txt"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/result"
+          python3 - "$RUNNER_TEMP/result" "$RUNNER_TEMP/prep" <<'PY'
+          import json,sys,pathlib,hashlib
+          result=pathlib.Path(sys.argv[1]); prep=pathlib.Path(sys.argv[2])
+          reports=[]
+          for root in (result,prep):
+              for p in sorted(root.glob("recovery-*.json")):
+                  try:
+                      d=json.loads(p.read_text())
+                      reports.append({"file":str(p),"status":d.get("status"),"attempts":d.get("attempts"),"events":len(d.get("events",[]))})
+                  except Exception as exc:
+                      reports.append({"file":str(p),"status":"unreadable","error":str(exc)[:180]})
+          report={"mode":"mandatory","recovery_reports":reports}
+          (result/"recovery-summary.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
 
-      - name: Upload result (one-day retention)
+      - name: Upload kernel output, logs, reports and recovery evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-build-output
-          path: ${{ runner.temp }}/jarvis-result/
+          name: jarvis-kernel-output-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/jarvis-build-output.zip
+            ${{ runner.temp }}/jarvis-build-output.zip.sha256
+            ${{ runner.temp }}/result/**
+            ${{ runner.temp }}/prep/**
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 14
