@@ -143,7 +143,7 @@ class SusfsUserspaceDiscoveryTests(unittest.TestCase):
             target=Path(tmp)/"module.zip"
             with patch.object(feature_discovery,"get_json",return_value=release):
                 with patch.object(feature_discovery,"request",return_value=(data,"https://example.org/ksu_module_susfs.zip")):
-                result=feature_discovery.discover_susfs_userspace("latest",str(target))
+                    result=feature_discovery.discover_susfs_userspace("latest",str(target))
             self.assertTrue(result["downloaded"])
             self.assertTrue(result["published_digest_verified"])
             self.assertEqual(target.read_bytes(),data)
