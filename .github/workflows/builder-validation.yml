@@ -44,6 +44,34 @@ jobs:
                   raise SystemExit(f"Invalid workflow structure: {path}")
           print("Validated",len(paths),"workflow YAML files and GitHub expression markers.")
           PY
+      - name: Validate Bash syntax of every Linux workflow run block
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess,sys,yaml
+          failures=[]
+          checked=0
+          for path in sorted(Path(".github/workflows").glob("*.yml")):
+              data=yaml.load(path.read_text(encoding="utf-8"),Loader=yaml.BaseLoader)
+              for job_name,job in (data.get("jobs") or {}).items():
+                  for index,step in enumerate(job.get("steps") or []):
+                      script=step.get("run")
+                      if not script:
+                          continue
+                      shell=str(step.get("shell","bash")).lower()
+                      if any(name in shell for name in ("pwsh","powershell","python")):
+                          continue
+                      checked+=1
+                      result=subprocess.run(["bash","-n"],input=script,text=True,capture_output=True)
+                      if result.returncode:
+                          failures.append((str(path),job_name,index+1,step.get("name",""),result.stderr.strip()))
+          if failures:
+              for path,job,index,name,error in failures:
+                  print(f"{path} :: {job} step {index} ({name})\\n{error}",file=sys.stderr)
+              raise SystemExit(f"{len(failures)} workflow Bash block(s) failed syntax validation.")
+          print(f"Validated Bash syntax for {checked} workflow run block(s).")
+          PY
+
       - name: Validate source-aware kernel toolchain selection and embedded manager reuse
         run: |
           set -euo pipefail
