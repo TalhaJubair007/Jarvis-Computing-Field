@@ -63,6 +63,12 @@ on:
         required: true
         type: string
         default: "6.12"
+      kernel_toolchain:
+        description: "Kernel compiler selection. Auto prefers the source tree's declared/bundled toolchain."
+        required: true
+        type: choice
+        options: [auto, llvm, gcc]
+        default: auto
       root_manager:
         description: "Root implementation to preserve or synchronize for a kernel build."
         required: false
@@ -410,6 +416,7 @@ jobs:
           RUNNER_TEMP: ${{ runner.temp }}
           SOURCE_REVISION: generated-or-pinned
           PROJECT_BRIEF: ${{ inputs.project_brief }}
+          KERNEL_TOOLCHAIN: ${{ inputs.kernel_toolchain }}
         run: |
           set -euo pipefail
           python3 scripts/universal_build.py \
@@ -422,6 +429,7 @@ jobs:
             --jobs 2 \
             --run-tests false \
             --brief "$PROJECT_BRIEF" \
+            --toolchain "$KERNEL_TOOLCHAIN" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
             --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
             --output "$RUNNER_TEMP/result"
