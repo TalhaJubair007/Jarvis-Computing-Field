@@ -523,12 +523,7 @@ def main() -> None:
         else:
             report["changes"].append({"status": "planned", "feature": "SUSFS"})
     elif plan["requested_features"]["kernelsu"] and not plan["kernelsu"]["path"]:
-        if args.apply:
-            checkout, meta = clone_pinned_ksu(Path(plan["source_root"]))
-            wiring = wire_kernelsu(Path(plan["source_root"]), checkout)
-            report["changes"].append({"status": "kernelsu-added", **meta, "wiring": wiring})
-        else:
-            report["changes"].append({"status": "planned", "feature": "KernelSU"})
+        die("A KernelSU-family manager was requested, but the Universal Builder did not synchronize an implementation first. The stale hard-coded manager fallback has been removed. Run the root-manager synchronization stage or specify a supported manager source.")
     report["result"] = "adapted" if any(x.get("status") in {"already-integrated","integrated-into-existing-provider-kernelsu","added-kernelsu-susfs-to-provider-kernel","kernelsu-added","integrated-into-provider-kernel"} for x in report["changes"]) else "inspected"
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
