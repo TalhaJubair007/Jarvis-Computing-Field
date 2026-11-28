@@ -94,8 +94,66 @@ def normalize(raw: str) -> dict:
         fail("Invalid JSON at line " + str(exc.lineno) + ", column " + str(exc.colno) + ".")
     if not isinstance(value, dict):
         fail("The root value must be a JSON object.")
+
+    # Accept readable grouped JSON and compact flat fields. These are the
+    # same controls, not separate builder implementations.
+    aliases = {
+        "kernel": {
+            "build_system":"kernel_build_system","defconfig":"kernel_defconfig",
+            "bazel_target":"kernel_bazel_target","build_script":"kernel_build_script",
+            "config_fragments":"kernel_config_fragments","config_policy":"kernel_config_policy",
+            "toolchain":"kernel_toolchain","compiler_version":"kernel_compiler_version",
+            "compiler_url":"kernel_compiler_url","compiler_sha256":"kernel_compiler_sha256",
+            "llvm_ias":"kernel_llvm_ias","lto":"kernel_lto","jobs":"kernel_jobs",
+            "ccache":"kernel_ccache","make_args":"kernel_make_args",
+            "cross_compile":"kernel_cross_compile","cross_compile_arm32":"kernel_cross_compile_arm32",
+            "extra_env":"kernel_extra_env"
+        },
+        "manager": {
+            "implementation":"root_manager","ref":"root_manager_ref","mode":"root_manager_mode",
+            "variant":"root_manager_variant","variant_id":"root_manager_variant_id",
+            "source_url":"root_manager_source_url","apk_url":"root_manager_apk_url",
+            "ci_channel":"root_manager_ci_channel","switch_policy":"root_manager_switch_policy",
+            "allow_switch":"allow_manager_switch","package_apk":"package_manager_apk"
+        },
+        "susfs": {
+            "enabled":"susfs_enabled","kernel_version":"susfs_kernel_version",
+            "userspace_version":"susfs_userspace_version","android_version":"susfs_android_version",
+            "branch":"susfs_branch","method":"susfs_method","source_url":"susfs_source_url",
+            "source_ref":"susfs_source_ref","compatibility_repo":"susfs_compatibility_repo",
+            "userspace_repo":"susfs_userspace_repo","package_userspace_module":"package_susfs_userspace_module"
+        },
+        "android": {
+            "framework":"app_framework","language":"app_language","min_sdk":"app_min_sdk",
+            "target_sdk":"app_target_sdk","gradle_version":"app_gradle_version","ndk_version":"app_ndk_version"
+        },
+        "security": {
+            "profile":"security_profile","depth":"security_depth","network_policy":"security_network_policy",
+            "review":"security_review","decompile":"security_decompile","dependency_scan":"security_dependency_scan",
+            "secret_scan":"security_secret_scan","android_manifest":"security_android_manifest",
+            "web_headers":"security_web_headers","tls_check":"security_tls_check",
+            "include_evidence":"security_include_evidence","max_files":"security_max_files",
+            "max_file_mb":"security_max_file_mb","web_timeout_seconds":"web_timeout_seconds"
+        }
+    }
+    expanded = {}
+    for key, item in value.items():
+        if key in aliases:
+            if not isinstance(item, dict):
+                fail(key + " settings must be a JSON object.")
+            for child, child_value in item.items():
+                flat = aliases[key].get(child)
+                if not flat:
+                    expanded.setdefault("_unknown_grouped", {}).setdefault(key, {})[child] = child_value
+                    continue
+                if flat in expanded and expanded[flat] != child_value:
+                    fail("Conflicting values were supplied for " + flat + ".")
+                expanded[flat] = child_value
+        else:
+            expanded[key] = item
+    value = expanded
     normalized = {}
-    unapplied = {}
+    unapplied = dict(value.pop("_unknown_grouped", {}))
 
     for key, item in value.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", str(key)):
