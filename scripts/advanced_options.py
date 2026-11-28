@@ -42,7 +42,7 @@ ENUMS = {
 }
 BOOLS = {
     "preserve_provider_source","preserve_provider_config","preserve_existing_integration",
-    "allow_manager_switch","prefer_uploaded_files","search_all_relevant_sources",
+    "allow_manager_switch","allow_maintainer_build_script","prefer_uploaded_files","search_all_relevant_sources",
     "kernel_ccache","run_tests","security_review","security_decompile",
     "security_dependency_scan","security_secret_scan","security_android_manifest",
     "security_web_headers","security_tls_check","security_include_evidence",
@@ -250,16 +250,63 @@ def normalize(raw: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", default=os.environ.get("ADVANCED_OPTIONS_JSON","{}"))
+    parser.add_argument("--set", action="append", default=[], help="Override one guided option as key=JSON-value.")
     parser.add_argument("--output", required=True)
     parser.add_argument("--github-env", default="")
     args = parser.parse_args()
-    result = normalize(args.json)
+    try:
+        raw = json.loads(args.json or "{}")
+    except json.JSONDecodeError:
+        fail("The supplied advanced options JSON is invalid.")
+    if not isinstance(raw,dict):
+        fail("The supplied advanced options root must be a JSON object.")
+    for assignment in args.set:
+        if "=" not in assignment:
+            fail("--set entries must use key=value.")
+        key, value_text = assignment.split("=",1)
+        try:
+            value = json.loads(value_text)
+        except json.JSONDecodeError:
+            value = value_text
+        raw[key] = value
+    result = normalize(json.dumps(raw))
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     if args.github_env:
+        exports = {
+            "builder_mode":"JARVIS_BUILDER_MODE",
+            "kernel_build_system":"JARVIS_KERNEL_BUILD_SYSTEM",
+            "kernel_toolchain":"JARVIS_KERNEL_TOOLCHAIN",
+            "kernel_compiler_version":"JARVIS_KERNEL_COMPILER_VERSION",
+            "kernel_llvm_ias":"JARVIS_KERNEL_LLVM_IAS",
+            "kernel_jobs":"JARVIS_KERNEL_JOBS",
+            "kernel_lto":"JARVIS_KERNEL_LTO",
+            "root_manager":"JARVIS_ROOT_MANAGER",
+            "root_manager_source_url":"JARVIS_ROOT_MANAGER_URL",
+            "root_manager_ref":"JARVIS_ROOT_MANAGER_REF",
+            "root_manager_mode":"JARVIS_ROOT_MANAGER_MODE",
+            "root_manager_variant":"JARVIS_ROOT_MANAGER_VARIANT",
+            "root_manager_variant_id":"JARVIS_ROOT_MANAGER_VARIANT_ID",
+            "root_manager_switch_policy":"JARVIS_ROOT_MANAGER_SWITCH_POLICY",
+            "susfs_enabled":"JARVIS_SUSFS_ENABLED",
+            "susfs_kernel_version":"JARVIS_SUSFS_VERSION",
+            "susfs_userspace_version":"JARVIS_SUSFS_USERSPACE_VERSION",
+            "susfs_android_version":"JARVIS_SUSFS_ANDROID_VERSION",
+            "susfs_branch":"JARVIS_SUSFS_BRANCH",
+            "susfs_source_url":"JARVIS_SUSFS_SOURCE_URL",
+            "susfs_source_ref":"JARVIS_SUSFS_SOURCE_REF",
+        }
         with Path(args.github_env).open("a",encoding="utf-8") as env:
             env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\\n")
+            for key, name in exports.items():
+                if key not in result:
+                    continue
+                value = result[key]
+                text_value = json.dumps(value,separators=(",",":")) if isinstance(value,(list,dict)) else str(value)
+                if "\\n" in text_value or "\\r" in text_value:
+                    fail("Refusing a multiline GitHub environment value for " + key + ".")
+                env.write(name + "=" + text_value + "\\n")
     print(json.dumps({
         "schema_version":result["_schema_version"],
         "recognized_options":sorted(k for k in result if not k.startswith("_")),
