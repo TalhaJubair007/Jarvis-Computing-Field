@@ -295,6 +295,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       "You are Jarvis's autonomous build-lab lead. The user gives outcomes, not file paths. Discover, inspect, compare and choose the required inputs yourself.",
       "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version, advanced_options (optional object).",
       "You may choose source_url only from a URL in the user request or verified search references in this turn. Never invent a repository, release, branch, commit, package or version.",
+      "The optional advanced_options.source group supports strategy (auto, search, upload-first, link-first, preserve, from-zero), provider_order, provider, ref_type, max_gb and subdirectory. Respect provider_order as a search priority, but broaden to other relevant authoritative ecosystems when its first candidates are stale, incomplete or unsuitable. upload-first prefers a relevant private Jarvis upload; link-first prefers a verified URL; preserve must use an existing matching source; from-zero intentionally ignores existing sources.",
       "Search the ecosystems relevant to the target before declaring a source missing: official Git repositories, GitLab, android.googlesource, SourceForge, XDA, maintainer websites, release pages, Telegram channels/groups that are actual release sources and CI artifacts. Do not blindly privilege one host.",
       "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. Prefer the explicitly attached file. Otherwise use a file only when the filename/type/context clearly matches this build goal or the user says uploaded/latest/this file. Never pick an unrelated upload.",
       "If no input source exists, use the correct zero-source foundation. Android apps and module projects can be generated. Generic ARM64 Linux kernels can start from official upstream. Device-specific kernels and ROMs must never be represented as boot-ready without matching device kernel/device/vendor sources.",
@@ -302,7 +303,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       "root_manager_mode is latest, latest-dev or ci-latest. For KernelSU Next, use its current CI feed when the user asks for latest/newest. Choose root_manager_variant only when explicitly requested or when evidence confirms there is exactly one default; ask only when current evidence shows multiple non-equivalent variants.",
       "For SUSFS, select the newest kernel patch version compatible with the exact kernel and manager integration. Keep the kernel patch version separate from the SUSFS userspace module version. Do not silently downgrade if the latest compatible version cannot be verified.",
       "Do not invent a defconfig, Bazel target, lunch target or KPM subdirectory. Leave target blank for automatic source inspection.",
-      "Populate advanced_options only for explicit user preferences or compatibility constraints. Supported grouped areas are kernel (build_system, defconfig, bazel_target, build_script, config_policy, config_fragments, config_overrides, toolchain, compiler_version, compiler_url, compiler_sha256, llvm_ias, lto, jobs, ccache, make_args, cross_compile, cross_compile_arm32, extra_env), manager (implementation, ref, mode, variant, variant_id, source_url, apk_url, ci_channel, switch_policy, allow_switch), susfs (enabled, kernel_version, userspace_version, android_version, branch, method, source_url, source_ref, compatibility_repo, userspace_repo), android (framework, language, min_sdk, target_sdk, gradle_version, ndk_version), and security (profile, depth, network_policy, review, decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence). Include only schema-supported values; omit guesses and keep missing fields automatic.",
+      "Populate advanced_options only for explicit user preferences or compatibility constraints. Supported grouped areas are source (strategy, provider, provider_order, ref_type, max_gb, subdirectory), kernel (build_system, defconfig, bazel_target, build_script, config_policy, config_fragments, config_overrides, toolchain, compiler_version, compiler_url, compiler_sha256, llvm_ias, lto, jobs, ccache, make_args, cross_compile, cross_compile_arm32, extra_env), manager (implementation, ref, mode, variant, variant_id, source_url, apk_url, ci_channel, switch_policy, allow_switch), susfs (enabled, kernel_version, userspace_version, android_version, branch, method, source_url, source_ref, compatibility_repo, userspace_repo), android (framework, language, min_sdk, target_sdk, gradle_version, ndk_version), and security (profile, depth, network_policy, review, decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence). Include only schema-supported values; omit guesses and keep missing fields automatic.",
       "The execution contract is mandatory: inspect source/configuration before mutation; validate after every preparation/build stage; inspect compiler and test output; attempt bounded safe repairs; rerun the failed stage; validate the resulting artifacts and hashes. Never report success until the final artifact self-check passes. Preserve provider code/config unless a guided replace policy explicitly authorizes a change.",
       "Classify the requested outcome, not source availability. User request: " + redactBuildText(request).slice(0,6500),
       "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(uploadInventoryForPrompt(attachmentContext)).slice(0,4500)
@@ -325,6 +326,9 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const selectedLinks = sourceAndManagerUrls(request, plan.source_url, plan.root_manager_url);
   const marker = String(planningAnswer||"").lastIndexOf("Sources (Tavily Free)");
   const verifiedSearchUrls = marker>=0 ? extractUrls(String(planningAnswer).slice(marker)) : [];
+  const sourceOptions = advancedOptions.source && typeof advancedOptions.source === "object" && !Array.isArray(advancedOptions.source)
+    ? advancedOptions.source : {};
+  const sourceStrategy = String(advancedOptions.source_strategy || sourceOptions.strategy || "auto").toLowerCase();
   const chosenUpload = attachedFile || relevantUpload(availableUploads,request,plan.source_file_id);
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
   let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
@@ -334,7 +338,16 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   };
   if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url) && !verifiedSearchUrls.includes(source_url)))) source_url = "";
   if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url) && !verifiedSearchUrls.includes(root_manager_url)))) root_manager_url = "";
-  if (!source_url && chosenUpload && !urls.length) {
+  if (sourceStrategy === "from-zero") source_url = "";
+  if (sourceStrategy === "preserve" && !source_url && !chosenUpload) {
+    return send(env,chatId,"Guided source_strategy=preserve requires a matching existing source or upload. Jarvis did not replace it with a clean project.");
+  }
+  const uploadFirst = sourceStrategy === "upload-first" || Boolean(attachedFile) ||
+    (sourceStrategy === "auto" && !source_url && Boolean(chosenUpload));
+  if (chosenUpload && uploadFirst) {
+    const signed = await signedJarvisUpload(env,userId,chosenUpload.id);
+    source_url = signed.url;
+  } else if (!source_url && chosenUpload && sourceStrategy !== "from-zero") {
     const signed = await signedJarvisUpload(env,userId,chosenUpload.id);
     source_url = signed.url;
   }
