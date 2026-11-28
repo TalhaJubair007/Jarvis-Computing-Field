@@ -312,8 +312,12 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const selectedLinks = sourceAndManagerUrls(request, plan.source_url, plan.root_manager_url);
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
   let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
-  if (source_url && !urls.includes(source_url)) source_url = "";
-  if (root_manager_url && !urls.includes(root_manager_url)) root_manager_url = "";
+  const validStoredUrl = value => {
+    try { const u=new URL(value); return u.protocol==="https:" && !!u.hostname && !u.username && !u.password && (!u.port || u.port==="443"); }
+    catch { return false; }
+  };
+  if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url)))) source_url = "";
+  if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url)))) root_manager_url = "";
   if (root_manager_url && root_manager_url === source_url) {
     const at = String(request).indexOf(root_manager_url);
     const before = String(request).slice(Math.max(0, at-100), at).toLowerCase();
@@ -535,6 +539,53 @@ async function jobText(env, id) {
   const r = await github(env, `/repos/${owner}/${repo}/actions/runs/${id}`);
   return `BUILD #${r.id}\n${r.name}\nStatus: ${r.status}\nResult: ${r.conclusion || "pending"}\nBranch: ${r.head_branch}\nStarted: ${r.run_started_at || "not started"}\nUpdated: ${r.updated_at}\n${r.html_url}`;
 }
+async function handleCallbackQuery(env, query) {
+  const fromId=String(query?.from?.id||"");
+  const chatId=query?.message?.chat?.id;
+  const data=String(query?.data||"");
+  if(!fromId || fromId!==String(env.TELEGRAM_OWNER_ID) || String(chatId)!==String(env.TELEGRAM_OWNER_ID) || query?.message?.chat?.type!=="private") {
+    try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:"This build choice is not available."}); } catch {}
+    return;
+  }
+  const match=data.match(/^jarvis_rootmgr:(normal|spoofed)$/);
+  if(!match) {
+    try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:"Unknown build choice."}); } catch {}
+    return;
+  }
+  const variant=match[1];
+  let pending;
+  try { pending=await getPendingBuild(env,fromId); }
+  catch(e) {
+    try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:"Build state could not be read."}); } catch {}
+    await send(env,chatId,"Jarvis couldn't resume the pending build because its private state store is unavailable. No build was dispatched.");
+    return;
+  }
+  if(!pending) {
+    try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:"This choice has expired."}); } catch {}
+    await send(env,chatId,"That KernelSU Next variant choice has expired. Send the build request again and Jarvis will rediscover the current source and variants.");
+    return;
+  }
+  let plan;
+  try { plan=JSON.parse(pending.plan_json); }
+  catch {
+    await clearPendingBuild(env,fromId);
+    try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:"The saved plan is invalid."}); } catch {}
+    await send(env,chatId,"The saved build plan could not be read. No build was dispatched. Please send the request again.");
+    return;
+  }
+  plan.root_manager="kernelsu-next";
+  plan.root_manager_mode="ci-latest";
+  plan.root_manager_variant=variant;
+  await clearPendingBuild(env,fromId);
+  try { await tg(env,"answerCallbackQuery",{callback_query_id:query.id,text:variant==="spoofed"?"Spoofed selected. Resuming build.":"Normal selected. Resuming build."}); } catch {}
+  try {
+    await send(env,chatId,"Choice saved: KernelSU Next "+variant+". Jarvis is resuming your original build request and will pin the matching CI source commit.");
+    await buildFromNaturalLanguage(env,fromId,chatId,pending.request_text,{plan,variant});
+  } catch(e) {
+    await send(env,chatId,"The build could not resume: "+String(e?.message||e).slice(0,850));
+  }
+}
+
 async function handleText(env, message) {
   const fromId = String(message.from?.id || "");
   const chatId = message.chat?.id;
@@ -545,7 +596,8 @@ async function handleText(env, message) {
   let command = (firstSpace < 0 ? raw : raw.slice(0, firstSpace)).split("@")[0].toLowerCase();
   const argument = firstSpace < 0 ? "" : raw.slice(firstSpace + 1).trim();
   if (command === "/start" || command === "/help") return send(env, chatId, help());
-  if (command === "/new") { await resetJarvis(env, fromId); return send(env, chatId, "Jarvis Telegram conversation reset. Saved profile memories were not deleted."); }
+  if (command === "/new") { await clearPendingBuild(env,fromId).catch(()=>{}); await resetJarvis(env, fromId); return send(env, chatId, "Jarvis Telegram conversation reset. Saved profile memories were not deleted."); }
+  if (command === "/cancel") { await clearPendingBuild(env,fromId); return send(env,chatId,"Pending build choice cancelled. No build was dispatched."); }
   if (command === "/status") return send(env, chatId, await statusText(env));
   if (command === "/job") {
     const [id] = parseArgs(argument); if (!id) throw new Error("Usage: /job <GitHub Actions run-id>");
@@ -607,6 +659,14 @@ Use /status to monitor it.`);
   return send(env, chatId, await askJarvis(env, fromId, raw, "general", false));
 }
 async function processUpdate(env, update) {
+  if(update?.callback_query) {
+    try { await handleCallbackQuery(env,update.callback_query); }
+    catch(e) {
+      const chatId=update.callback_query?.message?.chat?.id;
+      if(chatId) try { await send(env,chatId,"Request failed: "+String(e?.message||e).slice(0,850)); } catch {}
+    }
+    return;
+  }
   const message = update?.message;
   if (!message || !message.text) return;
   if (String(message.from?.id || "") !== String(env.TELEGRAM_OWNER_ID) || String(message.chat?.id || "") !== String(env.TELEGRAM_OWNER_ID) || message.chat?.type !== "private") return;
@@ -632,4 +692,4 @@ export default {
   }
 };
 
-export { handleText, parseArgs, validRepo, validBranch, configName, timingSafeEqual };
+export { handleText, handleCallbackQuery, processUpdate, parseArgs, validRepo, validBranch, configName, timingSafeEqual };
