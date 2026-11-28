@@ -245,7 +245,13 @@ def main():
     parser.add_argument("--ref", default="")
     parser.add_argument("--dest", required=True)
     parser.add_argument("--metadata", required=True)
+    parser.add_argument("--raw-output", default="", help="Save a public download exactly as received instead of unpacking it.")
+    parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
     args = parser.parse_args()
+    global MAX_BYTES
+    if args.max_bytes < 1024 or args.max_bytes > 6 * 1024 * 1024 * 1024:
+        die("--max-bytes must be between 1 KiB and 6 GiB.")
+    MAX_BYTES = args.max_bytes
     original = args.url.strip()
     check_public_url(original)
     ref = args.ref.strip()
@@ -254,28 +260,50 @@ def main():
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
 
-    ok, revision = git_checkout(original, ref, dest)
-    if ok:
-        kind, label = "git", "Git repository"
-    else:
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.mkdir(parents=True, exist_ok=True)
-        download_url = normalize_download_url(original)
-        download_url = resolve_mediafire(download_url)
-        archive = Path(tempfile.mkstemp(prefix="jarvis-source-")[1])
+    if args.raw_output:
+        download_url = resolve_mediafire(normalize_download_url(original))
+        fd, temp_name = tempfile.mkstemp(prefix="jarvis-download-")
+        os.close(fd)
+        temp_file = Path(temp_name)
         try:
             if "drive.google.com" in (urllib.parse.urlsplit(download_url).hostname or ""):
-                label = google_drive_download(download_url, archive)
+                label = google_drive_download(download_url, temp_file)
             else:
                 with open_url(download_url) as response:
-                    label = stream_to_file(response, archive)
-            archive_type = safe_extract(archive, dest)
-            revision = archive_type + "-sha256:" + sha256_file(archive)
-            kind = "archive"
+                    label = stream_to_file(response, temp_file)
+            raw_output = Path(args.raw_output).resolve()
+            raw_output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(temp_file, raw_output)
+            kind = "file"
+            revision = "file-sha256:" + sha256_file(raw_output)
             if ref:
-                print("NOTE: source_ref is ignored for archive downloads; archives do not contain a selected Git branch or commit.")
+                print("NOTE: source_ref is ignored for direct file downloads.")
         finally:
-            archive.unlink(missing_ok=True)
+            temp_file.unlink(missing_ok=True)
+    else:
+        ok, revision = git_checkout(original, ref, dest)
+        if ok:
+            kind, label = "git", "Git repository"
+        else:
+            shutil.rmtree(dest, ignore_errors=True)
+            dest.mkdir(parents=True, exist_ok=True)
+            download_url = resolve_mediafire(normalize_download_url(original))
+            fd, temp_name = tempfile.mkstemp(prefix="jarvis-source-")
+            os.close(fd)
+            archive = Path(temp_name)
+            try:
+                if "drive.google.com" in (urllib.parse.urlsplit(download_url).hostname or ""):
+                    label = google_drive_download(download_url, archive)
+                else:
+                    with open_url(download_url) as response:
+                        label = stream_to_file(response, archive)
+                archive_type = safe_extract(archive, dest)
+                revision = archive_type + "-sha256:" + sha256_file(archive)
+                kind = "archive"
+                if ref:
+                    print("NOTE: source_ref is ignored for archive downloads; archives do not contain a selected Git branch or commit.")
+            finally:
+                archive.unlink(missing_ok=True)
     data = {
         "source_kind": kind,
         "source_label": label,
