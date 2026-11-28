@@ -292,6 +292,58 @@ def community_search(query: str, limit: int=8) -> list[dict]:
         return results
     except Exception as exc:
         return [{"search_url":url,"status":"unavailable","error":str(exc)}]
+def userspace_release_key(value: str) -> tuple[str, int | None]:
+    """Normalize display names and release tags such as v1.5.2+ Revision 28 / v1.5.2-r28."""
+    text=str(value or "").strip()
+    match=re.search(
+        r"v?(\\d+)\\.(\\d+)\\.(\\d+)(?:.*?(?:revision|rev|[-+_]r)[\\s._+-]*(\\d+))?",
+        text,re.I
+    )
+    if not match:
+        return "",None
+    base=".".join(match.group(i) for i in (1,2,3))
+    revision=int(match.group(4)) if match.group(4) is not None else None
+    return base,revision
+
+
+def resolve_userspace_release(repository: str, requested: str) -> tuple[dict,str]:
+    """Resolve a display-version pin against real release names and tags."""
+    api="https://api.github.com/repos/"+repository
+    pinned_key=userspace_release_key(requested)
+    if not pinned_key[0]:
+        fail("The pinned SUSFS userspace version is not recognizable: "+requested)
+    matches=[]
+    # Release display names and Git tags are not guaranteed to use identical
+    # spellings. Search bounded release pages and compare normalized versions.
+    for page in range(1,6):
+        releases=get_json(api+"/releases?per_page=100&page="+str(page),8*1024*1024)
+        if not isinstance(releases,list):
+            fail("The SUSFS userspace release list returned an unexpected response.")
+        for release in releases:
+            if not isinstance(release,dict) or release.get("draft"):
+                continue
+            tag=str(release.get("tag_name",""))
+            name=str(release.get("name","") or tag)
+            keys=[userspace_release_key(tag),userspace_release_key(name)]
+            valid=[key for key in keys if key[0]==pinned_key[0]]
+            if not valid:
+                continue
+            revision_values=[key[1] for key in valid if key[1] is not None]
+            actual_revision=max(revision_values) if revision_values else 0
+            if pinned_key[1] is not None and actual_revision!=pinned_key[1]:
+                continue
+            matches.append((actual_revision,str(release.get("published_at","") or release.get("created_at","")),release))
+        if len(releases)<100:
+            break
+    if not matches:
+        fail("The SUSFS userspace repository has no published release matching "+requested+
+             ". Jarvis will not substitute a different companion version.")
+    # A base-version pin without a revision selects the newest published
+    # revision of that base; an explicit revision must match exactly.
+    matches.sort(key=lambda item:(item[0],item[1]),reverse=True)
+    return matches[0][2], "user-pinned release display version"
+
+
 def discover_susfs_userspace(requested_version: str="latest", output: str="") -> dict:
     """Resolve the separate SUSFS userspace module release and optionally download it."""
     repository="sidex15/susfs4ksu-module"
@@ -301,14 +353,10 @@ def discover_susfs_userspace(requested_version: str="latest", output: str="") ->
         release=get_json(api+"/releases/latest",8*1024*1024)
         selection="latest published stable release"
     else:
-        tag=requested
-        if not tag.startswith("v"):
-            tag="v"+tag
-        release=get_json(api+"/releases/tags/"+urllib.parse.quote(tag,safe=""),8*1024*1024)
-        selection="user-pinned release tag"
+        release,selection=resolve_userspace_release(repository,requested)
     tag=str(release.get("tag_name",""))
     release_name=str(release.get("name","") or tag)
-    version_match=re.search(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:Revision|R)\s*\d+)?",release_name,re.I)
+    version_match=re.search(r"v?\\d+\\.\\d+\\.\\d+\\+?(?:[_ -]?(?:Revision|R)\\s*\\d+)?",release_name,re.I)
     version=version_match.group(0) if version_match else tag
     assets=[asset for asset in release.get("assets",[])
             if str(asset.get("name","")).lower().endswith(".zip")
@@ -331,7 +379,7 @@ def discover_susfs_userspace(requested_version: str="latest", output: str="") ->
         "selection_method":selection,
         "published_at":release.get("published_at",""),
         "asset":asset.get("name",""),
-        "asset_url":re.sub(r"\?.*$","?[redacted]",url),
+        "asset_url":re.sub(r"\\?.*$","?[redacted]",url),
         "published_digest":asset.get("digest",""),
         "kernel_patch_required":True,
         "compatibility_note":"This is the separate KernelSU userspace companion. It does not add kernel patches by itself and must be installed only with a compatible SUSFS-patched KernelSU kernel."
