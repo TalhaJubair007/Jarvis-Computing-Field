@@ -171,6 +171,14 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
     log_path = Path(log) if log else None
     report_file = Path(report_path) if report_path else (log_path.parent / "recovery-report.json" if log_path else None)
     report: dict[str, Any] = {"schema_version":1,"stage":context,"status":"running","attempts":0,"events":[]}
+    if report_file and report_file.is_file():
+        try:
+            prior = json.loads(report_file.read_text(encoding="utf-8"))
+            if isinstance(prior,dict) and isinstance(prior.get("events"),list):
+                report["events"].extend(prior["events"])
+                report["previous_stage_status"] = prior.get("status","unknown")
+        except (OSError,json.JSONDecodeError):
+            report["previous_report_warning"] = "An earlier report could not be parsed and was preserved only in the build log."
     attempt = 0
     last_result: subprocess.CompletedProcess | None = None
     while attempt <= max(0, retries):
@@ -210,6 +218,11 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
             if report_file:
                 report_file.parent.mkdir(parents=True,exist_ok=True)
                 report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+            if isinstance(env,dict):
+                env.clear()
+                env.update(current_env)
+            last_result.recovery_report = report
+            last_result.recovery_environment = current_env
             return last_result
 
         failure = classify_failure(command, captured, current_env, context)
@@ -230,6 +243,11 @@ def run_recoverable(command: Sequence[str], cwd: str | Path | None = None,
         if report_file:
             report_file.parent.mkdir(parents=True,exist_ok=True)
             report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        if isinstance(env,dict):
+            env.clear()
+            env.update(current_env)
+        last_result.recovery_report = report
+        last_result.recovery_environment = current_env
         if check:
             raise RuntimeError(
                 "Stage failed after " + str(attempt) + " attempt(s). Recovery diagnosis: " +
