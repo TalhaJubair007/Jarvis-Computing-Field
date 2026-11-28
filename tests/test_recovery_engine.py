@@ -10,6 +10,7 @@ from scripts import advanced_options
 from scripts import feature_discovery
 from scripts import security_lab
 from scripts import root_manager_sync
+from scripts import kernel_toolchain as toolchain_module
 from scripts.kernel_toolchain import resolve_kernel_toolchain
 
 
@@ -159,6 +160,26 @@ class KernelToolchainTests(unittest.TestCase):
             self._fixture(root)
             with self.assertRaises(RuntimeError):
                 resolve_kernel_toolchain(root,root,"auto",compiler_version="19.0.0")
+
+    def test_guided_gcc_cross_compile_prefix_is_used_before_compiler_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            gcc="/opt/toolchains/bin/aarch64-custom-linux-gnu-gcc"
+            with patch.object(toolchain_module.shutil,"which",side_effect=lambda name: gcc if name=="/opt/toolchains/bin/aarch64-custom-linux-gnu-gcc" else None):
+                with patch.object(toolchain_module,"_probe",return_value=(True,"gcc version 14.2.0")):
+                    result=resolve_kernel_toolchain(
+                        root,root,"gcc",cross_compile="/opt/toolchains/bin/aarch64-custom-linux-gnu-"
+                    )
+            self.assertEqual(result["report"]["compiler_path"],gcc)
+            self.assertEqual(result["environment"]["CC"],gcc)
+            self.assertEqual(result["environment"]["CROSS_COMPILE"],"/opt/toolchains/bin/aarch64-custom-linux-gnu-")
+            self.assertEqual(result["report"]["cross_compile_source"],"guided-override")
+
+    def test_guided_gcc_cross_compile_prefix_rejects_shell_metacharacters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with self.assertRaisesRegex(ValueError,"safe compiler prefix"):
+                resolve_kernel_toolchain(root,root,"gcc",cross_compile="aarch64-linux-gnu-; touch /tmp/pwned")
 
 
 class SusfsUserspaceDiscoveryTests(unittest.TestCase):
