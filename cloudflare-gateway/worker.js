@@ -121,6 +121,19 @@ function extractJsonObject(raw) {
   if (start < 0 || end <= start) throw new Error("Jarvis could not form a build plan. Try saying what type you want to build, or include a source link.");
   return JSON.parse(raw.slice(start, end + 1));
 }
+function redactBuildText(raw) {
+  let text = String(raw || "").slice(0, 6500);
+  text = text.replace(/https:\/\/[^\s<>"']+/g, value => {
+    const suffix = (value.match(/[),.;!?]+$/) || [""])[0];
+    const core = suffix ? value.slice(0, -suffix.length) : value;
+    try { const url = new URL(core); url.search = ""; url.hash = ""; return url.toString() + suffix; }
+    catch { return "[URL redacted]"; }
+  });
+  text = text.replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\b\s*([:=])\s*([^\s,;]+)/gi, "$1$2[REDACTED]");
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [REDACTED]");
+  text = text.replace(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g, "[PRIVATE KEY REDACTED]");
+  return text;
+}
 function sourceLinkFromText(raw) {
   const matches = raw.match(/https:\/\/[^\s<>"']+/g) || [];
   if (!matches.length) return "";
@@ -175,7 +188,7 @@ async function generateBuilderProject(env, userId, task, request) {
     "Do not create flash/install commands, raw partition writes, exploit code, persistence or destructive behavior. Source will be independently reviewed and compiled.",
     rules[task],
     "User's requested project:",
-    request.slice(0, 2200)
+    redactBuildText(request).slice(0, 2200)
   ].join("\n");
   const answer = await askJarvis(env, userId, prompt, brain, false);
   let generated;
@@ -236,7 +249,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
       source_mode: source_url ? "source" : "from-zero",
       source_url,
       source_ref,
-      project_brief: request.slice(0, 6500),
+      project_brief: redactBuildText(request).slice(0, 6500),
       mode: "auto",
       device,
       target,
@@ -277,7 +290,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
     "The current runner implements source static analysis, APK structural/signing metadata review, a low-impact single-origin web header/TLS configuration baseline, and harmless local scanner-validation fixtures. Do not claim it performs exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
     "For web mode, set authorized_scope=true only when the user explicitly says it is their site/system or explicitly states permission/authorized scope. Otherwise false.",
     "Choose the closest supported profile; do not ask the user to select scanners or tools.",
-    "User request: " + request.slice(0, 4000)
+    "User request: " + redactBuildText(request).slice(0, 4000)
   ].join("\n");
   const raw = await askJarvis(env, userId, prompt, "securityagent", false);
   let plan;
@@ -303,7 +316,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
     target_url: targetUrl,
     source_ref: sourceRef,
     authorized_scope: targetType === "web" ? "true" : "false",
-    request: request.slice(0, 1800)
+    request: redactBuildText(request).slice(0, 1800)
   };
   await dispatch(env, "jarvis-security-lab.yml", inputs, false);
   const desc = targetType === "local-lab" ? "a generated local training fixture" : (targetType + " target " + targetUrl);
