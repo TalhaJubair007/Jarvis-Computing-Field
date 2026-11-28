@@ -104,30 +104,121 @@ def branch_for(android: str, kernel: str) -> str:
 def parse_susfs_header(text: str) -> str:
     m=re.search(r'(?m)^\s*#\s*define\s+SUSFS_VERSION\s+"?v?([0-9]+(?:\.[0-9]+){1,3})"?',text)
     return "v"+m.group(1) if m else ""
-def gitlab_branch_info(branch: str) -> dict:
-    result={"source":SUSFS_GITLAB,"branch":branch,"commit":"","header_version":"","branch_url":SUSFS_GITLAB+"/-/tree/"+branch}
-    encoded=urllib.parse.quote(branch,safe="")
+def gitlab_commit_info(branch: str, commit: str) -> dict:
+    """Read SUSFS implementation from the exact commit pinned by the GKI release matrix."""
+    result={"source":SUSFS_GITLAB,"branch":branch,"commit":commit,
+            "branch_url":SUSFS_GITLAB+"/-/tree/"+branch,
+            "commit_url":SUSFS_GITLAB+"/-/commit/"+commit,
+            "header_version":"","kernel_patch_available":False}
     try:
-        data=get_json(SUSFS_GITLAB_API+"/repository/branches/"+encoded,3*1024*1024)
-        result["commit"]=str(data.get("commit",{}).get("id",""))
+        commit_info=get_json(SUSFS_GITLAB_API+"/repository/commits/"+urllib.parse.quote(commit,safe=""),4*1024*1024)
+        result["commit_date"]=str(commit_info.get("committed_date",""))
+        result["commit_title"]=str(commit_info.get("title",""))
     except Exception as exc:
-        result["branch_lookup_error"]=str(exc)
-        return result
-    file_path=urllib.parse.quote("kernel_patches/include/linux/susfs.h",safe="")
+        result["commit_lookup_error"]=str(exc)
+    raw_base=SUSFS_GITLAB+"/-/raw/"+urllib.parse.quote(commit,safe="")
     try:
-        raw,_=request(SUSFS_GITLAB+"/-/raw/"+branch+"/kernel_patches/include/linux/susfs.h",1024*1024,{"Accept":"text/plain"})
+        raw,_=request(raw_base+"/kernel_patches/include/linux/susfs.h",1024*1024,{"Accept":"text/plain"})
         result["header_version"]=parse_susfs_header(raw.decode("utf-8","replace"))
     except Exception as exc:
         result["header_lookup_error"]=str(exc)
     patch_path="kernel_patches/50_add_susfs_in_"+branch+".patch"
-    result["kernel_patch_url"]=SUSFS_GITLAB+"/-/raw/"+branch+"/"+patch_path
+    result["kernel_patch_url"]=raw_base+"/"+patch_path
     try:
-        request(SUSFS_GITLAB+"/-/raw/"+branch+"/"+patch_path,2*1024*1024,{"Accept":"text/plain"})
-        result["kernel_patch_available"]=True
+        patch_data,_=request(result["kernel_patch_url"],4*1024*1024,{"Accept":"text/plain"})
+        result["kernel_patch_available"]=bool(patch_data.strip())
+        result["kernel_patch_bytes"]=len(patch_data)
     except Exception as exc:
-        result["kernel_patch_available"]=False
         result["kernel_patch_error"]=str(exc)
     return result
+
+
+def parse_matrix_rows(body: str, branch: str) -> list[dict]:
+    """Extract exact SUSFS version and immutable GitLab commit for one GKI branch."""
+    rows=[]
+    pattern=re.compile(
+        r"(?im)^\\|\\s*"+re.escape(branch)+
+        r"\\s*\\|(?P<next>.*?)\\|(?P<ksu>.*?)\\|(?P<baka>.*?)\\|\\s*$"
+    )
+    for match in pattern.finditer(body):
+        cells=[match.group("next"),match.group("ksu"),match.group("baka")]
+        # The release matrix names the root-manager family columns separately.
+        # Pick the first non-empty cell for that branch but keep all variants.
+        variants={}
+        labels=("kernelsu-next","kernelsu","bakasu")
+        for label,cell in zip(labels,cells):
+            version_match=re.search(r"\\bv?(\\d+\\.\\d+\\.\\d+)\\b",cell)
+            commit_match=re.search(r"gitlab\\.com/simonpunk/susfs4ksu/-/commit/([0-9a-f]{40})",cell,re.I)
+            if version_match:
+                variants[label]={
+                    "version":"v"+version_match.group(1),
+                    "commit":commit_match.group(1) if commit_match else ""
+                }
+        rows.append({"branch":branch,"variants":variants})
+    return rows
+
+
+def susfs_release_matrix(branch: str, manager: str, requested_version: str="latest") -> dict:
+    """Compare the newest maintained GKI releases to find the exact branch/version pin."""
+    url="https://api.github.com/repos/"+SUSFS_MATRIX_REPO+"/releases?per_page=30"
+    releases=get_json(url,15*1024*1024)
+    if not isinstance(releases,list):
+        fail("The GKI integration matrix did not return a release list.")
+    wanted=manager if manager in {"kernelsu-next","kernelsu","bakasu"} else "kernelsu-next"
+    exact=requested_version.lower().removeprefix("v")
+    records=[]
+    for release in releases:
+        body=str(release.get("body",""))
+        rows=parse_matrix_rows(body,branch)
+        if not rows:
+            continue
+        variants=rows[0]["variants"]
+        candidate=variants.get(wanted)
+        if not candidate:
+            # A manager-specific column may be absent for a historical release.
+            continue
+        records.append({
+            "tag":str(release.get("tag_name","")),
+            "published_at":str(release.get("published_at","")),
+            "url":str(release.get("html_url","")),
+            "version":candidate["version"],
+            "commit":candidate["commit"],
+            "variants":variants,
+            "matrix_branch":branch
+        })
+    if not records:
+        fail("No maintained release matrix pins an SUSFS source commit for "+branch+" and "+wanted+".")
+    records.sort(key=lambda item:(item["published_at"],version_key(item["version"])),reverse=True)
+    if requested_version.lower() in {"latest","latest-compatible","auto",""}:
+        selected=records[0]
+        method="newest dated GKI matrix release with an exact branch commit"
+    else:
+        target="v"+exact
+        matching=[item for item in records if item["version"]==target]
+        if not matching:
+            available=sorted({item["version"] for item in records},key=version_key)
+            fail("No maintained GKI matrix release pins "+target+" for "+branch+" / "+wanted+
+                 ". Available versions: "+", ".join(available))
+        selected=matching[0]
+        method="user-pinned version, newest matching release matrix"
+    if not selected.get("commit") or not re.fullmatch(r"[0-9a-f]{40}",selected["commit"]):
+        fail("The matrix mentions "+selected["version"]+" but does not expose a full immutable GitLab commit for "+branch+".")
+    return {
+        "repository":SUSFS_MATRIX_REPO,
+        "release_tag":selected["tag"],
+        "published_at":selected["published_at"],
+        "release_url":selected["url"],
+        "branch":branch,
+        "manager":wanted,
+        "version":selected["version"],
+        "commit":selected["commit"],
+        "variants":selected["variants"],
+        "selection_method":method,
+        "source_role":"release-to-commit compatibility matrix"
+    }
+
+
+
 def github_tree_info(repo: str, branch: str="main") -> dict:
     data=get_json("https://api.github.com/repos/"+repo+"/git/trees/"+urllib.parse.quote(branch,safe="") + "?recursive=1",15*1024*1024)
     head=get_json("https://api.github.com/repos/"+repo+"/branches/"+urllib.parse.quote(branch,safe=""),4*1024*1024)
@@ -205,48 +296,45 @@ def discover_susfs(kernel_version: str, android_version: str, manager: str,
     manager="kernelsu-next" if manager in {"auto","kernelsu-next","next"} else manager
     matrix=integration_versions(manager)
     available=matrix["available_compatibility_patch_versions"]
-    if not available: fail("No versioned compatibility patch sets were found for "+manager+".")
-    if requested_version.lower() in {"latest","latest-compatible","auto",""}:
-        selected=available[-1]
-        selection_method="latest versioned compatibility set in the manager-specific patch repository"
-    else:
-        selected=requested_version if requested_version.startswith("v") else "v"+requested_version
-        if selected not in available:
-            fail("Requested SUSFS integration version "+selected+" was not found for "+manager+
-                 ". Available versions: "+", ".join(available))
-        selection_method="user-pinned exact version"
-    upstream=gitlab_branch_info(branch)
-    release_versions=matrix["latest_integration_matrix"].get("versions",[])
-    matrix_confirms=selected in release_versions
+    if not available:
+        fail("No versioned manager compatibility patch sets were found for "+manager+".")
+    matrix_pin=susfs_release_matrix(branch,manager,requested_version)
+    selected=matrix_pin["version"]
+    if selected not in available:
+        fail("The maintained GKI release matrix pins "+selected+" for "+branch+
+             " but no matching manager compatibility patch-set directory exists. No fallback version was selected.")
+    upstream=gitlab_commit_info(branch,matrix_pin["commit"])
     result={
         "feature":"SUSFS","requested_version":requested_version,"selected_version":selected,
-        "selection_method":selection_method,"manager":manager,"kernel_version":kernel_version,
-        "android_version":android_version,"susfs_branch":branch,
-        "primary_source":upstream,"compatibility_source":matrix,
+        "selection_method":matrix_pin["selection_method"],"manager":manager,
+        "kernel_version":kernel_version,"android_version":android_version,
+        "susfs_branch":branch,"primary_source":upstream,
+        "compatibility_source":matrix,
+        "release_matrix_pin":matrix_pin,
         "cross_source_evidence":{
-            "integration_matrix_confirms_selected_version":matrix_confirms,
-            "gitlab_branch_version":upstream.get("header_version",""),
-            "version_agreement":(not upstream.get("header_version") or upstream.get("header_version")==selected),
+            "matrix_source_commit":matrix_pin["commit"],
+            "gitlab_commit_matches_matrix":upstream.get("commit")==matrix_pin["commit"],
+            "gitlab_header_version":upstream.get("header_version",""),
+            "matrix_and_source_version_agree":upstream.get("header_version")==selected,
+            "exact_kernel_patch_available":upstream.get("kernel_patch_available",False),
         },
         "community_sources":community_search("SUSFS "+selected+" "+branch+" KernelSU "+manager+" XDA Telegram",8),
         "manager_sources":MANAGER_CATALOG.get(manager,{}),
         "source_policy":{
-            "gitlab_role":"Primary feature implementation and exact kernel-family patch source.",
-            "github_role":"Maintained versioned manager-specific compatibility patches and integration matrix.",
+            "gitlab_role":"Primary feature implementation and kernel patch source, pinned to the exact commit in the maintained release matrix.",
+            "github_role":"Maintained versioned manager compatibility patches and release-to-commit integration matrix.",
             "telegram_role":"Root-manager CI build and variant/source-commit evidence, not assumed SUSFS source of truth.",
             "xda_role":"Compatibility corroboration and maintainer context only; downloads are never auto-applied from forum posts."
         }
     }
-    if not upstream.get("commit"):
-        fail("Could not resolve the authoritative GitLab SUSFS branch commit for "+branch+". Community results are not a substitute.")
+    if upstream.get("header_version")!=selected:
+        fail("SUSFS source mismatch: the latest maintained GKI matrix pins "+selected+
+             " at GitLab commit "+matrix_pin["commit"]+
+             ", but the header at that exact commit reports "+(upstream.get("header_version") or "no version marker")+
+             ". The build is blocked; Jarvis will not substitute the stale branch head or a different feature version.")
     if not upstream.get("kernel_patch_available"):
-        fail("The GitLab branch "+branch+" does not expose its expected kernel integration patch. No other kernel branch will be substituted.")
-    if upstream.get("header_version") and upstream["header_version"]!=selected:
-        fail("SUSFS version disagreement: selected compatibility patch set "+selected+
-             " but the live GitLab branch header reports "+upstream["header_version"]+
-             ". No patches were applied. Reconcile the GitLab branch and integration matrix first.")
-    if not matrix_confirms:
-        result["cross_source_evidence"]["matrix_warning"]="Latest helper release did not explicitly list the selected version; exact patch folder exists but needs extra review."
+        fail("The GitLab commit pinned by the release matrix has no matching "+branch+
+             " kernel integration patch. No other branch or older patch was substituted.")
     return result
 def main():
     p=argparse.ArgumentParser()
