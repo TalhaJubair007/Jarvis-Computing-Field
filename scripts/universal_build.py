@@ -4,52 +4,24 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
 from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
+from recovery_engine import run_recoverable, validate_artifacts
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
-    """Stream build output into the log so large kernel builds do not exhaust RAM."""
+    """Run every build subprocess through Jarvis's mandatory recovery engine."""
     command = list(map(str, cmd))
-    print("+", " ".join(command), flush=True)
-    log_file = None
-    if log:
-        Path(log).parent.mkdir(parents=True, exist_ok=True)
-        log_file = open(log, "a", encoding="utf-8", errors="replace")
-        log_file.write("$ " + " ".join(command) + "\n")
-        log_file.flush()
-    tail = []
-    tail_size = 0
-    try:
-        process = subprocess.Popen(
-            command, cwd=cwd, env=env, text=True, encoding="utf-8",
-            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            bufsize=1
-        )
-        assert process.stdout is not None
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            if log_file:
-                log_file.write(line)
-            if len(line) > 120_000:
-                line = line[-120_000:]
-            tail.append(line)
-            tail_size += len(line)
-            while tail_size > 120_000 and tail:
-                tail_size -= len(tail.pop(0))
-        return_code = process.wait()
-        if log_file:
-            log_file.write("\n")
-            log_file.flush()
-    finally:
-        if log_file:
-            log_file.close()
-    output_tail = "".join(tail)
-    result = subprocess.CompletedProcess(command, return_code, stdout=output_tail)
-    if check and result.returncode:
-        raise RuntimeError(
-            "Command failed with exit code " + str(result.returncode) + ": " +
-            " ".join(command) + "\nLast build output:\n" + output_tail[-12_000:]
-        )
-    return result
+    executable = Path(command[0]).name.lower() if command else "unknown"
+    context = {
+        "make": "kernel-kbuild", "gmake": "kernel-kbuild",
+        "gradle": "android-gradle", "gradlew": "android-gradle",
+        "cmake": "native-cmake", "ninja": "native-ninja",
+        "ndk-build": "zygisk-ndk", "bash": "maintainer-script",
+        "zip": "artifact-package"
+    }.get(executable, "build-" + executable)
+    log_path = Path(log) if log else None
+    report_path = (log_path.parent / ("recovery-" + re.sub(r"[^a-z0-9-]+", "-", context) + ".json")) if log_path else None
+    return run_recoverable(command, cwd=cwd, env=env, log=log, check=check,
+                           context=context, report_path=report_path, retries=2)
 
 def files_under(root: Path, names=None, max_depth=7):
     found=[]
