@@ -30,6 +30,26 @@ jobs:
           test -x "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/service.sh"
+      - name: Validate AOSP lunch target auto-discovery
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aosp-fixture/device/xiaomi/peridot" "$RUNNER_TEMP/aosp-fixture/device/google/cuttlefish"
+          cat > "$RUNNER_TEMP/aosp-fixture/device/xiaomi/peridot/AndroidProducts.mk" <<'EOF'
+          COMMON_LUNCH_CHOICES := \
+              lineage_peridot-bp1a-userdebug \
+              lineage_peridot-bp1a-user
+          EOF
+          cat > "$RUNNER_TEMP/aosp-fixture/device/google/cuttlefish/AndroidProducts.mk" <<'EOF'
+          COMMON_LUNCH_CHOICES := \
+              aosp_cf_x86_64_only_phone-aosp_current-userdebug
+          EOF
+          python scripts/discover_aosp_lunch.py --root "$RUNNER_TEMP/aosp-fixture" --device peridot --output "$RUNNER_TEMP/aosp-match.json"
+          python - "$RUNNER_TEMP/aosp-match.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert d["state"]=="selected",d
+          assert d["target"]=="lineage_peridot-bp1a-userdebug",d
+          PY
       - name: Validate Security Lab scanner against generated local fixture
         run: |
           set -euo pipefail
