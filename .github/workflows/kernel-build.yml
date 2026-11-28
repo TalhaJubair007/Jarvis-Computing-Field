@@ -248,6 +248,7 @@ jobs:
           print(str(json.load(open(sys.argv[1])).get("susfs_enabled",False)).lower())
           PY
           )"
+          if [[ "$SUSFS" != "true" ]] && grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$GOAL"; then SUSFS=true; fi
           SWITCH_POLICY="$(python3 - "$ADV" <<'PY'
           import json,sys
           print(json.load(open(sys.argv[1])).get("root_manager_switch_policy","preserve"))
@@ -274,7 +275,7 @@ jobs:
           if [[ "$MODE" == "inspect" ]]; then
             python3 - "$RUNNER_TEMP/prep/kernel-adaptation.json" "$SUSFS" "$GOAL" <<'PY'
           import json,re,sys,pathlib
-          requested=sys.argv[2].lower()=="true" or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",sys.argv[3]))
+          requested=sys.argv[2].lower()=="true"
           pathlib.Path(sys.argv[1]).write_text(json.dumps({
               "status":"inspection-only",
               "inspection":{"requested_features":{"susfs":requested}},
