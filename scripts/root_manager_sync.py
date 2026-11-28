@@ -712,9 +712,18 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
         })
     selected=next((item for item in matches if len(item.get("commit",""))>=7),None)
     if selected is None:
+        diagnostics=[]
+        for post in all_posts[:12]:
+            message=" ".join(post.get("raw_text",[])+post.get("text",[])+post.get("documents",[])+post.get("filename_candidates",[])).split()
+            diagnostics.append({
+                "post":post.get("post",""),
+                "text":" ".join(message)[:320],
+                "links":post.get("links",[])[:5],
+                "filenames":post.get("filename_candidates",[])
+            })
         raise SystemExit("ROOT MANAGER ERROR: The public CI channel was inspected across "+str(pages+1)+
             " pages, but no "+variant+" Manager post with a verifiable source commit was found. "
-            "No other variant or stale release was substituted.")
+            "No other variant or stale release was substituted. Inspected posts: "+json.dumps(diagnostics,ensure_ascii=False))
     selected["source"]="telegram-ci"
     selected["channel_url"]=preview
     selected["pages_searched"]=pages+1
