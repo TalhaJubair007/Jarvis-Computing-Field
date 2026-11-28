@@ -144,7 +144,7 @@ def _safe_repair(command: list[str], cwd: Path | None, env: dict[str, str],
             updated["AOSP_BUILD_JOBS"]=str(next_jobs)
             return retry,updated,"Reduced AOSP parallel jobs from "+str(jobs)+" to "+str(next_jobs)+" after memory pressure."
 
-    if failure == "memory-pressure" and attempt == 1 and executable in {"make", "gmake", "ndk-build", "ninja", "gradle", "gradlew"}:
+    if failure == "memory-pressure" and attempt == 1 and executable in {"make", "gmake", "ndk-build", "ninja", "cmake", "gradle", "gradlew"}:
         jobs = 0
         for index, item in enumerate(retry):
             if item.startswith("-j") and item[2:].isdigit():
