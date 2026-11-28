@@ -119,14 +119,14 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kernel-out" "$RUNNER_TEMP/jarvis-result"
           exec > >(tee "$RUNNER_TEMP/jarvis-result/build.log") 2>&1
-          if ! make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" "$DEFCONFIG"; then
-            python3 scripts/kernel_toolchain.py --diagnose-log "$RUNNER_TEMP/jarvis-result/build.log"
-            exit 1
-          fi
-          if ! make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" -j"$BUILD_JOBS"; then
-            python3 scripts/kernel_toolchain.py --diagnose-log "$RUNNER_TEMP/jarvis-result/build.log"
-            exit 1
-          fi
+          python3 scripts/recovery_engine.py \
+            --context kernel-defconfig --log "$RUNNER_TEMP/jarvis-result/build.log" \
+            --report "$RUNNER_TEMP/jarvis-result/recovery-defconfig.json" --retries 1 -- \
+            make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" "$DEFCONFIG"
+          python3 scripts/recovery_engine.py \
+            --context kernel-compile --log "$RUNNER_TEMP/jarvis-result/build.log" \
+            --report "$RUNNER_TEMP/jarvis-result/recovery-compile.json" --retries 2 -- \
+            make -C "$KERNEL_SOURCE" O="$RUNNER_TEMP/kernel-out" -j"$BUILD_JOBS"
           mkdir -p "$RUNNER_TEMP/jarvis-result/kernel-output"
           for p in \
             arch/arm64/boot/Image arch/arm64/boot/Image.gz arch/arm64/boot/Image.lz4 \
@@ -149,6 +149,19 @@ jobs:
             echo 'No recognized kernel outputs found. This repository may need a maintainer-specific build recipe.'
             exit 4
           fi
+          python3 - "$RUNNER_TEMP/jarvis-result/kernel-output" "$RUNNER_TEMP/jarvis-result/artifact-self-check.json" <<'PY'
+          import hashlib,json,sys,pathlib
+          root=pathlib.Path(sys.argv[1])
+          items=[p for p in root.rglob("*") if p.is_file() and p.stat().st_size>0]
+          errors=[]
+          if not items: errors.append("No non-empty kernel output files were produced.")
+          if any(p.stat().st_size==0 for p in root.rglob("*") if p.is_file()): errors.append("An empty kernel output file was detected.")
+          report={"status":"passed" if not errors else "failed","file_count":len(items),"errors":errors,
+                  "files":[{"path":str(p.relative_to(root)),"size":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in items]}
+          pathlib.Path(sys.argv[2]).write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if errors: raise SystemExit(1)
+          PY
           cd "$RUNNER_TEMP/jarvis-result"
           zip -qr kernel-output.zip kernel-output
           sha256sum kernel-output.zip > kernel-output.zip.sha256
