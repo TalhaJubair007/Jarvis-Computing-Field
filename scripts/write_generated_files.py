@@ -82,13 +82,63 @@ def main() -> None:
         if root != target and root not in target.parents:
             fail(f"Generated path escapes the workspace: {name}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(encoded)
+
+        # Source overlays are additive: existing provider files are never
+        # blindly replaced. Zygisk's module metadata is merged key-by-key,
+        # and its dedicated native target is included from the existing
+        # Android.mk without replacing that upstream build recipe.
+        if args.task == "zygisk" and rel.as_posix() == "module/module.prop":
+            if target.is_file():
+                existing_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                updates = {}
+                for line in content.splitlines():
+                    if "=" in line and not line.lstrip().startswith("#"):
+                        key, value = line.split("=", 1)
+                        updates[key.strip()] = value.strip()
+                output_lines = []
+                seen_keys = set()
+                for line in existing_lines:
+                    if "=" in line and not line.lstrip().startswith("#"):
+                        key, _ = line.split("=", 1)
+                        key = key.strip()
+                        if key in updates:
+                            output_lines.append(key + "=" + updates[key])
+                            seen_keys.add(key)
+                        else:
+                            output_lines.append(line)
+                    else:
+                        output_lines.append(line)
+                for key, value in updates.items():
+                    if key not in seen_keys:
+                        output_lines.append(key + "=" + value)
+                merged = ("\n".join(output_lines).rstrip() + "\n").encode("utf-8")
+                target.write_bytes(merged)
+                encoded = merged
+            else:
+                target.write_bytes(encoded)
+        elif target.exists():
+            if not target.is_file() or target.read_bytes() != encoded:
+                fail(f"Refusing to overwrite existing provider file {name}. Generate a non-conflicting overlay or apply an explicit patch.")
+            # Identical file already exists. Keep it as-is.
+        else:
+            target.write_bytes(encoded)
+
+        if args.task == "zygisk" and rel.as_posix() == "module/jni/JarvisGenerated.mk":
+            android_mk = root / "module/jni/Android.mk"
+            if not android_mk.is_file():
+                fail("The Zygisk base project is missing module/jni/Android.mk; the generated native overlay cannot be linked without the provider build file.")
+            original = android_mk.read_text(encoding="utf-8", errors="replace")
+            include = "include $(LOCAL_PATH)/JarvisGenerated.mk"
+            if include not in original:
+                android_mk.write_text(original.rstrip() + "\n\n# Jarvis additive native target\n" + include + "\n", encoding="utf-8")
+
         if target.suffix == ".sh":
             target.chmod(target.stat().st_mode | 0o111)
         manifest.append({
             "path": rel.as_posix(),
             "bytes": len(encoded),
             "sha256": hashlib.sha256(encoded).hexdigest(),
+            "policy": "merge-provider-metadata" if args.task == "zygisk" and rel.as_posix() == "module/module.prop" else "preserve-existing",
         })
 
     if args.task == "android-app":
