@@ -63,6 +63,49 @@ on:
         required: true
         type: string
         default: "6.12"
+      root_manager:
+        description: "Root implementation to preserve or synchronize for a kernel build."
+        required: false
+        type: choice
+        options: [auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, apatch, magisk, kernelpatch, custom]
+        default: auto
+      root_manager_url:
+        description: "Optional manager Git repository, setup helper, patch or source archive. The original kernel source remains the baseline."
+        required: false
+        type: string
+        default: ""
+      root_manager_ref:
+        description: "Optional exact manager tag/branch/commit. Blank means resolve the newest compatible source."
+        required: false
+        type: string
+        default: ""
+      root_manager_mode:
+        description: "Manager source selection: latest stable release, latest development branch, or project CI build."
+        required: false
+        type: choice
+        options: [latest, latest-dev, ci-latest]
+        default: latest
+      root_manager_variant:
+        description: "Only used when the selected manager has multiple installable variants."
+        required: false
+        type: choice
+        options: [auto, normal, spoofed]
+        default: auto
+      susfs_requested:
+        description: "Discover and add SUSFS when the kernel build brief requests it."
+        required: false
+        type: boolean
+        default: false
+      susfs_version:
+        description: "SUSFS feature version, for example 2.4.0, or latest-compatible."
+        required: false
+        type: string
+        default: latest
+      susfs_android_version:
+        description: "Optional Android GKI branch, for example android15. Leave blank for compatible source discovery."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -98,6 +141,15 @@ jobs:
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
+          ROOT_MANAGER: ${{ inputs.root_manager }}
+          ROOT_MANAGER_URL: ${{ inputs.root_manager_url }}
+          ROOT_MANAGER_REF: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_MODE: ${{ inputs.root_manager_mode }}
+          ROOT_MANAGER_VARIANT: ${{ inputs.root_manager_variant }}
+          SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
+          SUSFS_VERSION: ${{ inputs.susfs_version }}
+          SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
@@ -108,7 +160,7 @@ jobs:
               echo "Paste a repository or download link, or choose From zero." >&2
               exit 2
             fi
-            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META"
+            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
           elif [[ "$SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
@@ -119,11 +171,11 @@ jobs:
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
                 python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kernel)
@@ -151,7 +203,7 @@ jobs:
                 fi
                 MAJOR="${KERNEL_VERSION%%.*}"
                 URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
-                python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META"
+                python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
@@ -170,6 +222,48 @@ jobs:
           else
             echo "Unknown source mode." >&2
             exit 2
+          fi
+
+          mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
+          if [[ "$TASK" == "kernel" ]]; then
+            SOURCE_KIND="$(python3 - "$META" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
+          except Exception: print("")
+          PY
+          )"
+            if [[ "$SOURCE_KIND" != "rom-package" ]]; then
+              ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
+                         --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
+                         --manager-ref "$ROOT_MANAGER_REF"
+                         --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
+                         --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
+              if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
+              if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
+              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+                ROOT_ARGS+=(--susfs-enabled)
+              fi
+              python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
+              mkdir -p "$RUNNER_TEMP/prep-reports"
+              printf '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}
+' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+              if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+                ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("manager",{}).get("id","kernelsu-next"))
+          except Exception: print("kernelsu-next")
+          PY
+          )"
+                python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
+                  --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
+                  --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+              fi
+            else
+              echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
+              printf '{"build_state":"needs-matching-kernel-source","changes":[]}
+' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+            fi
           fi
           if [[ ! -f "$META" ]]; then
             python3 - "$DEST" "$META" "$SOURCE_MODE" "$TASK" <<'PY'
@@ -201,6 +295,7 @@ jobs:
           path: |
             ${{ runner.temp }}/source-metadata.json
             ${{ runner.temp }}/source/**
+            ${{ runner.temp }}/prep-reports/**
           retention-days: 3
 
   compile:
@@ -299,6 +394,7 @@ jobs:
           ABIS: ${{ inputs.abis }}
           RUNNER_TEMP: ${{ runner.temp }}
           SOURCE_REVISION: generated-or-pinned
+          PROJECT_BRIEF: ${{ inputs.project_brief }}
         run: |
           set -euo pipefail
           python3 scripts/universal_build.py \
@@ -310,7 +406,13 @@ jobs:
             --abis "$ABIS" \
             --jobs 2 \
             --run-tests false \
+            --brief "$PROJECT_BRIEF" \
+            --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
+            --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
             --output "$RUNNER_TEMP/result"
+          if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
+            cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
+          fi
 
       - name: Preserve run metadata
         if: always()
