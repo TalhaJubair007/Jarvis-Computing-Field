@@ -109,12 +109,12 @@ jobs:
           case "$MODE" in
             source)
               if [[ -z "$TARGET_URL" ]]; then echo "Source mode needs a repository or downloadable archive link." >&2; exit 2; fi
-              python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json"
-              python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-source-fetch --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json"
+              python3 scripts/recovery_engine.py --context security-source-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-review.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json"
               ;;
             apk)
               if [[ -z "$TARGET_URL" ]]; then echo "APK mode needs a direct public APK download link." >&2; exit 2; fi
-              python3 scripts/fetch_source.py --url "$TARGET_URL" --dest "$RUNNER_TEMP/security-target/apk-download-unused" --metadata "$RUNNER_TEMP/security-report/apk-source-metadata.json" --raw-output "$RUNNER_TEMP/security-target/target.apk" --max-bytes 262144000
+              python3 scripts/recovery_engine.py --context security-apk-fetch --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-apk-fetch.json" --retries 2 -- python3 scripts/fetch_source.py --url "$TARGET_URL" --dest "$RUNNER_TEMP/security-target/apk-download-unused" --metadata "$RUNNER_TEMP/security-report/apk-source-metadata.json" --raw-output "$RUNNER_TEMP/security-target/target.apk" --max-bytes 262144000
               python3 - "$RUNNER_TEMP/security-target/target.apk" <<'PY'
           import sys,zipfile
           from pathlib import Path
@@ -123,20 +123,51 @@ jobs:
           with zipfile.ZipFile(p) as z:
               if "AndroidManifest.xml" not in z.namelist(): raise SystemExit("ZIP is valid, but AndroidManifest.xml is missing; this is not an APK.")
           PY
-              python3 scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-target/target.apk" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-apk-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-apk-review.json" --retries 1 -- python3 scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-target/target.apk" --output "$RUNNER_TEMP/security-report/security-report.json"
               ;;
             web)
               if [[ "$AUTHORIZED_SCOPE" != "true" ]]; then echo "Web mode requires explicit ownership/authorization confirmation." >&2; exit 3; fi
               if [[ -z "$TARGET_URL" ]]; then echo "Web mode needs an HTTPS origin URL." >&2; exit 2; fi
-              python3 scripts/security_lab.py --mode web --url "$TARGET_URL" --authorized "$AUTHORIZED_SCOPE" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-web-baseline --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-web.json" --retries 1 -- python3 scripts/security_lab.py --mode web --url "$TARGET_URL" --authorized "$AUTHORIZED_SCOPE" --output "$RUNNER_TEMP/security-report/security-report.json"
               ;;
             local-lab)
-              python3 scripts/create_security_fixture.py --output "$RUNNER_TEMP/security-target/training-fixture"
-              python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/training-fixture" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-fixture-generation --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-fixture.json" --retries 1 -- python3 scripts/create_security_fixture.py --output "$RUNNER_TEMP/security-target/training-fixture"
+              python3 scripts/recovery_engine.py --context security-local-lab-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-local-lab.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/training-fixture" --output "$RUNNER_TEMP/security-report/security-report.json"
               ;;
             *)
               echo "Unknown security target type." >&2; exit 2 ;;
           esac
+
+      - name: Mandatory recovery and output integrity audit
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/security-report" <<'PY'
+          import json,hashlib,sys,pathlib
+          root=pathlib.Path(sys.argv[1])
+          result={"status":"passed","reports":[],"findings":[]}
+          report=root/"security-report.json"
+          if not report.is_file():
+              result["status"]="failed"
+              result["findings"].append("Security Lab did not produce its primary report.")
+          else:
+              data=json.loads(report.read_text(encoding="utf-8"))
+              if data.get("tool")!="Jarvis Security Lab" or not isinstance(data.get("summary"),dict) or not isinstance(data.get("findings"),list):
+                  result["status"]="failed"
+                  result["findings"].append("Primary Security Lab report failed schema validation.")
+              else:
+                  result["primary_report_sha256"]=hashlib.sha256(report.read_bytes()).hexdigest()
+          for p in sorted(root.glob("recovery-*.json")):
+              try:
+                  item=json.loads(p.read_text(encoding="utf-8"))
+                  result["reports"].append({"file":p.name,"status":item.get("status"),"attempts":item.get("attempts"),"recovery_events":len(item.get("events",[]))})
+              except Exception as exc:
+                  result["findings"].append(p.name+": "+str(exc)[:180])
+                  result["status"]="failed"
+          (root/"recovery-integrity-report.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+          print(json.dumps(result,indent=2))
+          if result["status"]!="passed": raise SystemExit("Mandatory Security Lab recovery/output validation failed.")
+          PY
 
       - name: Verify report structure and retain checksums
         if: always()
