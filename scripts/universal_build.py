@@ -3,8 +3,12 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
-from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
-from recovery_engine import run_recoverable, validate_artifacts
+try:
+    from kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
+    from recovery_engine import run_recoverable, validate_artifacts
+except ModuleNotFoundError:
+    from scripts.kernel_toolchain import resolve_kernel_toolchain, diagnose_failure
+    from scripts.recovery_engine import run_recoverable, validate_artifacts
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 def run(cmd, cwd=None, env=None, log=None, check=True):
