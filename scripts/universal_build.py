@@ -518,11 +518,58 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "A provider AnyKernel3 template was found and preserved, but there was no filename-matched image to replace. No flashable ZIP was asserted.\n",
                 encoding="utf-8")
     return metadata
+def has_test_files(root: Path) -> bool:
+    return root.is_dir() and any(p.is_file() for p in root.rglob("*"))
+
+
+def connected_android_device() -> str:
+    adb=shutil.which("adb")
+    if not adb:
+        return ""
+    try:
+        result=subprocess.run([adb,"devices"],capture_output=True,text=True,timeout=15,check=False)
+        if result.returncode:
+            return ""
+        for line in result.stdout.splitlines()[1:]:
+            fields=line.strip().split()
+            if len(fields)>=2 and fields[1]=="device" and not fields[0].startswith("emulator-"):
+                return fields[0]
+        return ""
+    except (OSError,subprocess.SubprocessError):
+        return ""
+
+
+def android_test_plan(src: Path, test_profile: str="auto", explicit_test_request: bool=False,
+                      connected_device: str="") -> dict:
+    unit_roots=[src/"src/test",src/"app/src/test",src/"library/src/test"]
+    instrumentation_roots=[src/"src/androidTest",src/"app/src/androidTest",src/"library/src/androidTest"]
+    has_unit=any(has_test_files(root) for root in unit_roots)
+    has_instrumentation=any(has_test_files(root) for root in instrumentation_roots)
+    profile=str(test_profile or "auto").lower()
+    profile_requests=profile in {"smoke","unit","integration","full"}
+    run_unit=bool(explicit_test_request or has_unit or profile_requests)
+    run_instrumentation=bool(has_instrumentation and connected_device)
+    if not run_unit and not has_instrumentation:
+        status="not-configured"
+    elif has_instrumentation and not run_instrumentation:
+        status="pending-incomplete"
+    else:
+        status="pending"
+    return {
+        "has_unit_test_sources":has_unit,
+        "has_instrumentation_test_sources":has_instrumentation,
+        "run_unit_tests":run_unit,
+        "run_instrumentation_tests":run_instrumentation,
+        "connected_device":connected_device or "",
+        "instrumentation_skip_reason":"no-connected-android-device" if has_instrumentation and not connected_device else "",
+        "automated_tests_initial_status":status,
+    }
+
+
 def android_build(src: Path, out: Path, args, log: Path, metadata):
     wrapper=src/"gradlew"
     gradle="gradle"
     if wrapper.is_file():
-        wrapper.chmod(wrapper.stat().st_mode | 0o111)
         gradle="./gradlew"
     elif shutil.which("gradle"):
         gradle="gradle"
@@ -535,19 +582,27 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
             if f.exists(): info.append(p+": "+f.read_text(encoding="utf-8",errors="ignore")[:1200])
         (out/"android-project-inspection.txt").write_text("\n\n".join(info),encoding="utf-8")
         return {"build_state":"inspection-only","gradle_entry":gradle}
+    if wrapper.is_file():
+        wrapper.chmod(wrapper.stat().st_mode | 0o111)
     advanced = getattr(args, "advanced_options_data", {}) or {}
     explicit_test_request = bool(advanced.get("run_tests",str(args.run_tests).lower() in {"true","1","yes"}))
     test_profile = advanced.get("test_profile","auto")
-    test_roots = [
-        src/"src/test",src/"app/src/test",src/"library/src/test",
-        src/"src/androidTest",src/"app/src/androidTest",
-    ]
-    has_project_tests = any(root.is_dir() and any(p.is_file() for p in root.rglob("*")) for root in test_roots)
-    should_test = explicit_test_request or has_project_tests or test_profile in {"smoke","unit","integration","full"}
-    test_result = "not-configured"
-    if should_test:
+    device=connected_android_device()
+    plan=android_test_plan(src,test_profile,explicit_test_request,device)
+    unit_test_result="not-requested"
+    instrumentation_test_result="not-present" if not plan["has_instrumentation_test_sources"] else "not-run-no-connected-device"
+    if plan["run_unit_tests"]:
         run([gradle,"test","--no-daemon","--stacktrace"],cwd=src,log=log)
-        test_result = "passed"
+        unit_test_result="passed"
+    if plan["run_instrumentation_tests"]:
+        run([gradle,"connectedAndroidTest","--no-daemon","--stacktrace"],cwd=src,log=log)
+        instrumentation_test_result="passed"
+    if plan["has_instrumentation_test_sources"] and instrumentation_test_result!="passed":
+        automated_tests="partially-passed" if unit_test_result=="passed" else "not-run"
+    elif unit_test_result=="passed" or instrumentation_test_result=="passed":
+        automated_tests="passed"
+    else:
+        automated_tests="not-configured"
     run([gradle,"assembleDebug","--no-daemon","--stacktrace"],cwd=src,log=log)
     apks=list(src.rglob("*.apk"))
     apks=[p for p in apks if "build" in p.parts]
@@ -557,12 +612,24 @@ def android_build(src: Path, out: Path, args, log: Path, metadata):
     dest.mkdir(parents=True,exist_ok=True)
     for apk in apks:
         shutil.copy2(apk,dest/apk.name)
-    metadata.update({"build_state":"compiled","apk_count":len(apks),"apk_files":[p.name for p in apks],
-                     "automated_tests":"passed" if should_test else test_result,
-                     "test_profile_requested":test_profile,
-                     "project_test_sources_detected":has_project_tests})
+    metadata.update({
+        "build_state":"compiled",
+        "apk_count":len(apks),
+        "apk_files":[p.name for p in apks],
+        "automated_tests":automated_tests,
+        "unit_tests":unit_test_result,
+        "instrumentation_tests":instrumentation_test_result,
+        "test_profile_requested":test_profile,
+        "project_unit_test_sources_detected":plan["has_unit_test_sources"],
+        "project_instrumentation_test_sources_detected":plan["has_instrumentation_test_sources"],
+        "instrumentation_skip_reason":plan["instrumentation_skip_reason"],
+        "connected_android_device":device or None
+    })
+    if plan["has_instrumentation_test_sources"] and instrumentation_test_result!="passed":
+        metadata.setdefault("build_warnings",[]).append(
+            "Android instrumentation tests were discovered but not executed because no connected Android device/emulator was available. automated_tests is not reported as fully passed."
+        )
     return metadata
-
 def zygisk_build(src: Path, out: Path, args, log: Path, metadata):
     ndk=os.environ.get("ANDROID_NDK_HOME","")
     if not ndk or not Path(ndk).exists():
