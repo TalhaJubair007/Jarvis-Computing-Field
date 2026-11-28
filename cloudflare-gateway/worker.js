@@ -132,6 +132,57 @@ function sourceLinkFromText(raw) {
   }
   return u.toString();
 }
+function brainNameForTask(task) { return task === "android-app" ? "Android App Builder" : task === "module-zip" ? "Root Module Builder" : task === "zygisk" ? "Zygisk Builder" : "KPM Builder"; }
+function validateGeneratedProject(payload, task) {
+  const files = Array.isArray(payload?.files) ? payload.files : [];
+  if (!files.length || files.length > 12) throw new Error("Jarvis's builder brain returned no usable project files or too many files. No build was started.");
+  let total = 0;
+  const seen = new Set();
+  const clean = [];
+  for (const item of files) {
+    const path = String(item?.path || "").trim().replace(/\\/g, "/");
+    const content = item?.content;
+    if (!path || typeof content !== "string" || path.startsWith("/") || path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("Generated source contains an unsafe file path.");
+    if (path.length > 220 || path.split("/").length > 12 || seen.has(path)) throw new Error("Generated source contains duplicate or overly long paths.");
+    if (/^(?:\.env(?:\.|$)|\.git(?:\/|$)|\.github(?:\/|$)|.*(?:id_rsa|id_ed25519|service-account\.json|secrets\.json)$)/i.test(path)) throw new Error("Generated source attempted to include a secret or repository-control file.");
+    const size = new TextEncoder().encode(content).length;
+    if (size > 6000) throw new Error("One generated source file exceeded the 6 KB limit.");
+    total += size;
+    if (total > 14000) throw new Error("Generated source exceeded 14 KB. The project brief needs to be split into smaller buildable increments.");
+    seen.add(path);
+    clean.push({ path, content });
+  }
+  const has = (pattern) => clean.some(x => pattern.test(x.path));
+  if (task === "android-app" && (!has(/(^|\/)settings\.gradle\.kts?$/) || !has(/(^|\/)app\/build\.gradle\.kts?$/) || !has(/AndroidManifest\.xml$/))) throw new Error("Generated Android project is missing required Gradle or manifest files.");
+  if (task === "module-zip" && !has(/(^|\/)module\.prop$/)) throw new Error("Generated module is missing module.prop.");
+  if (task === "zygisk" && (!has(/^module\/module\.prop$/) || !has(/^module\/jni\/Android\.mk$/) || !has(/^module\/jni\/example\.cpp$/))) throw new Error("Generated Zygisk project is missing required native project files.");
+  if (task === "kpm" && (!has(/^kpms\/demo-hello\/Makefile$/) || !has(/^kpms\/demo-hello\/hello\.c$/) || !has(/^kpms\/demo-hello\/hello\.lds$/))) throw new Error("Generated KPM project is missing the KernelPatch module files.");
+  return clean;
+}
+async function generateBuilderProject(env, userId, task, request) {
+  const brain = task === "android-app" ? "appbuilder" : "modulebuilder";
+  const rules = {
+    "android-app": "Generate a real, compact Android application implementing the user's requested MVP, not a hello-world placeholder. Use Java, Gradle Kotlin DSL, Android Gradle Plugin 8.9.1, Gradle 8.13, JDK 17, compileSdk 36 and minSdk 23. No third-party libraries unless required. Include settings.gradle.kts, root build.gradle.kts, app/build.gradle.kts, AndroidManifest.xml, Activity source and any resources. The app must compile.",
+    "module-zip": "Generate a functional Magisk/KernelSU/APatch script module matching the brief. Include module.prop, customize.sh, service.sh, post-fs-data.sh, uninstall.sh and supporting scripts as needed. Scripts must be syntactically valid, narrowly scoped, idempotent and reversible. Never write raw partitions, alter boot images, disable SELinux, remove user data or silently weaken device security.",
+    "zygisk": "Generate a Zygisk native module overlay for the official topjohnwu sample base fetched by the workflow. Return module/module.prop, module/jni/Android.mk and module/jni/example.cpp. Do not regenerate zygisk.hpp, libcxx, Gradle wrapper or other upstream framework files. Use the official Zygisk API and REGISTER_ZYGISK_MODULE. Keep native behavior explicit and limited to the user's request.",
+    "kpm": "Generate a KernelPatch KPM overlay for the official bmax121/KernelPatch base fetched by the workflow. Return kpms/demo-hello/Makefile, kpms/demo-hello/hello.c and kpms/demo-hello/hello.lds. Follow the upstream demo-hello Makefile convention using TARGET_COMPILE, KP_DIR, kernel headers, aarch64-none-elf-gcc and output hello.kpm. Keep callbacks minimal and do not assume a particular device kernel."
+  };
+  const prompt = [
+    "You are Jarvis's " + brain + " engineering brain. Generate complete source code files, not a plan.",
+    "Return ONLY valid JSON, without Markdown fences, in this exact form:",
+    '{"files":[{"path":"relative/path","content":"complete file contents"}],"summary":"short summary"}',
+    "Maximum 12 files and 14 KB total UTF-8 source. No secrets, credentials, tokens, private keys, .env files, workflow files or binaries.",
+    "Do not create flash/install commands, raw partition writes, exploit code, persistence or destructive behavior. Source will be independently reviewed and compiled.",
+    rules[task],
+    "User's requested project:",
+    request.slice(0, 2200)
+  ].join("\n");
+  const answer = await askJarvis(env, userId, prompt, brain, false);
+  let generated;
+  try { generated = extractJsonObject(answer); }
+  catch { throw new Error("Jarvis's " + brain + " did not return a valid source-file package. No build was started."); }
+  return { files: validateGeneratedProject(generated, task), summary: String(generated.summary || "").slice(0, 400) };
+}
 async function buildFromNaturalLanguage(env, userId, chatId, request) {
   const planningPrompt = [
     "You are the Jarvis build-lab router. Classify the user's build request.",
@@ -152,7 +203,18 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
   const task = String(plan.task || "").toLowerCase();
   if (!allowed.has(task)) throw new Error("Jarvis couldn't identify the build type. Say Android app, kernel, Zygisk, KPM, module ZIP or AOSP in your request.");
   const source_url = sourceLinkFromText(request);
-  const source_mode = source_url ? "source" : "from-zero";
+  let source_mode = source_url ? "source" : "from-zero";
+  let generated_files_json = "";
+  let generationSummary = "";
+  if (!source_url && ["android-app", "module-zip", "zygisk", "kpm"].includes(task)) {
+    const generated = await generateBuilderProject(env, userId, task, request);
+    generated_files_json = JSON.stringify({ files: generated.files, summary: generated.summary });
+    source_mode = "generated";
+    generationSummary = generated.summary;
+  }
+  if (!source_url && task === "kernel" && device) {
+    return send(env, chatId, "This is a device-specific kernel request for " + device + ". A new kernel cannot be compiled from an LLM prompt alone: it needs the correct device kernel tree, configuration and vendor integration. Send any public archive or download link; you do not need to know its branch or defconfig.");
+  }
   const source_ref = String(plan.source_ref || "").trim();
   if (source_ref && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(source_ref) || source_ref.includes(".."))) {
     throw new Error("The detected branch/tag is not valid. Leave it out to use the source default.");
@@ -173,6 +235,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     source_mode,
     source_url,
     source_ref,
+    generated_files_json,
     project_brief: request.slice(0, 6500),
     mode: "auto",
     device,
@@ -181,12 +244,13 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     kernel_version
   };
   await dispatch(env, "jarvis-universal-builder.yml", inputs, false);
-  const sourceDescription = source_url ? "the supplied public source link" : "a generated starter/upstream foundation";
+  const sourceDescription = source_url ? "the supplied public repository/archive/download link" : (source_mode === "generated" ? "source files generated by Jarvis's " + brainNameForTask(task) : "the official upstream starter foundation");
   const targetDescription = target ? "Target: " + target : "Device/target discovery will be automatic where possible.";
+  const generationNote = generationSummary ? "\\nGenerated project: " + generationSummary : "";
   const note = task === "kernel" && !source_url
     ? "\nThis is a generic upstream ARM64 starter build, not a POCO/F-series boot-ready kernel."
     : "";
-  return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription + "\n" + targetDescription + "\nNo branch or commit is required when the source default is suitable." + note + "\nUse /status to follow the build and /job <run-id> for details.");
+  return send(env, chatId, "Jarvis understood your request and queued the " + task + " builder.\nSource: " + sourceDescription + "\n" + targetDescription + generationNote + "\nNo branch or commit is required when the source default is suitable." + note + "\nUse /status to follow the build and /job <run-id> for details.");
 }
 async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
   const prompt = [
