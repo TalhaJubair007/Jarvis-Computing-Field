@@ -273,8 +273,8 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
   const targetUrl = sourceLinkFromText(request);
   let sourceRef = String(plan.source_ref || "").trim();
   if (sourceRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(sourceRef) || sourceRef.includes(".."))) sourceRef = "";
-  const explicitScope = /\b(my|our|owned|i own|we own|authorized|have permission|permission to test|approved to test)\b/i.test(request);
-  if (targetType === "web" && (!targetUrl || !explicitScope || plan.authorized_scope !== true)) {
+  const explicitScope = /\b(?:my|our)\s+(?:website|site|domain|server|api|application|app|system|infrastructure)\b|\b(?:I|we)\s+own\s+(?:this\s+)?(?:website|site|domain|server|api|application|system)\b|\b(?:I|we)\s+have\s+(?:explicit\s+)?permission\s+to\s+(?:test|assess|scan)\b|\b(?:authorized|authorised|approved)\s+to\s+(?:test|assess|scan)\b/i.test(request);
+  if (targetType === "web" && (!targetUrl || !explicitScope)) {
     return send(env, chatId, targetUrl
       ? "Jarvis identified a website security baseline test, but I need one detail before contacting it: do you own this website or have permission to test it?"
       : "Jarvis identified a website security baseline test, but no HTTPS origin URL was supplied. Send the URL and state that it is yours or you have permission to test it.");
@@ -325,24 +325,20 @@ function help() {
     "Shortcuts: /code /study /math /write /think /data /translate /summarize /plan /creative /travel /shop /present /security /health /legal /finance.",
     "Conversation: /new resets Telegram chat history in Jarvis.",
     "",
-    "Simple build: /build <describe what you want, and paste a source/download link if you have one>",
-    "Examples: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
-    "/build create a basic Android app from zero",
-    "/build create a simple module ZIP from zero",
-    "Jarvis identifies the lab, accepts public Git or archive links, uses defaults, and discovers kernel defconfigs when possible.",
+    "Builder: /build <describe the project; include any source or download link you have>",
+    "Examples: /build compile this ARM64 kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
+    "/build create a small Android app from zero",
+    "/build create a Zygisk module from zero",
+    "Jarvis selects the engineering brain, accepts public repositories and download links, discovers build settings and compiles when the required foundations exist.",
     "",
-    "Simple build: /build <describe what you want; paste a source or download link if you have one>",
-    "Examples: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip",
-    "/build create an Android app from zero",
-    "/build create a module ZIP from zero",
-    "Security Lab: /securitylab <describe the audit/test and include a source, APK or website URL when relevant>",
-    "It selects source audit, APK review, authorized web baseline, or a generated local training lab automatically.",
-    "Shortcut builders: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
+    "Security Lab: /securitylab <describe what to audit or test; include a source, APK or website link when relevant>",
+    "It selects source review, APK review, authorized website baseline or a generated local practice lab automatically.",
+    "Shortcuts: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
     "Build status: /status. Details: /job <run-id>.",
     "",
     "AOSP: /aosp needs AOSP_SELF_HOSTED_ENABLED=true and a registered 64 GB / 400 GB self-hosted x86-64 runner; it is disabled by default. Current AOSP baseline: 64 GB RAM + 400 GB free disk. Use university HPC or an authorized self-hosted runner.",
     "",
-    "Only public repositories are accepted. Build commands immediately dispatch a workflow on your owner-only bot request. Review source code before running it."
+    "Public Git repositories and public downloadable source/archive links are accepted. Private or login-only sources need a separately configured source token. Builds run through your owner-only bot request; review source and results before installing anything."
   ].join("\n");
 }
 async function statusText(env) {
