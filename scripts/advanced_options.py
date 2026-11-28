@@ -22,6 +22,7 @@ ENUMS = {
     "source_provider": {"auto","github","gitlab","googlesource","sourceforge","telegram","xda","official","direct"},
     "source_ref_type": {"auto","branch","tag","commit"},
     "kernel_build_system": {"auto","kbuild","kleaf","bazel","custom"},
+    "kernel_config_policy": {"auto","preserve","defconfig","fragment","merge"},
     "kernel_toolchain": {"auto","llvm","gcc"},
     "kernel_lto": {"auto","none","thin","full"},
     "kernel_llvm_ias": {"auto","true","false"},
@@ -58,7 +59,7 @@ STRINGS = {
     "susfs_userspace_repo","app_min_sdk","app_target_sdk","app_gradle_version","app_ndk_version",
     "custom_artifact_name","report_format",
 }
-LISTS = {"source_provider_order","kernel_config_fragments","kernel_make_args","kernel_extra_env"}
+LISTS = {"source_provider_order","kernel_config_fragments","kernel_make_args","kernel_extra_env","zygisk_abis"}
 MAX_JSON = 24000
 
 
@@ -144,6 +145,8 @@ def normalize(raw: str) -> dict:
                     fail(key + " contains an empty, oversized or multiline entry.")
                 if key == "kernel_config_fragments":
                     text = safe_relpath(text, key)
+                if key == "zygisk_abis" and text not in {"arm64-v8a","armeabi-v7a","x86","x86_64"}:
+                    fail("zygisk_abis contains an unsupported Android ABI.")
                 if key == "kernel_make_args" and (text.startswith(("-C","O=","-j")) or "\\x00" in text):
                     fail("kernel_make_args must not override the builder's output directory, working directory or parallel job count.")
                 if key == "kernel_extra_env" and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}=[^\\r\\n]{0,300}", text):
