@@ -41,10 +41,13 @@ def main():
         ordered=sorted(candidates)
         device=a.device.strip().lower()
         hits=[x for x in ordered if device and device in x.lower()]
-        if len(hits)==1:
+        preferred=[x for x in hits if x.endswith("-userdebug")]
+        if len(preferred)==1:
+            result={"state":"selected","target":preferred[0],"reason":"Unique userdebug lunch target matched the device codename; userdebug is preferred for device development."}
+        elif len(hits)==1:
             result={"state":"selected","target":hits[0],"reason":"Unique lunch target matched the device codename."}
         elif len(hits)>1:
-            result={"state":"needs-target","target":"","reason":"More than one lunch target matched the device codename.","candidates":hits[:80]}
+            result={"state":"needs-target","target":"","reason":"More than one compatible lunch target matched the device codename after userdebug preference.","candidates":hits[:80]}
         elif not device and "aosp_cf_x86_64_only_phone-aosp_current-userdebug" in ordered:
             result={"state":"selected","target":"aosp_cf_x86_64_only_phone-aosp_current-userdebug","reason":"Default generic Cuttlefish phone target from the current AOSP release tree."}
         elif not device:
