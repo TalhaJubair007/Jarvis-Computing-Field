@@ -3785,6 +3785,163 @@ function inferCloudBuilderTask(goal, requested = "auto") {
   if (/\b(android app|android application|apk|aab|gradle app|mobile app)\b/.test(text)) return "android-app";
   return "auto";
 }
+function normalizeCloudManager(value) {
+  const raw=String(value||"auto").trim().toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+  const aliases={
+    "next":"kernelsu-next","ksun":"kernelsu-next","kernel-su-next":"kernelsu-next",
+    "ksu":"kernelsu","kernel-su":"kernelsu","baka-su":"bakasu",
+    "sukisu":"sukisu-nova","sukisu-ultra":"sukisu-nova","kow-su":"kowsu",
+    "kpatch":"kernelpatch","ap":"apatch"
+  };
+  const manager=aliases[raw]||raw;
+  const allowed=new Set(["auto","none","kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu","apatch","magisk","kernelpatch","custom"]);
+  if(!allowed.has(manager))throw new Error("Unsupported root-manager integration: "+String(value).slice(0,80));
+  return manager;
+}
+function inferCloudManagerFromGoal(goal) {
+  const text=String(goal||"").toLowerCase();
+  if(/\b(kernel\s*su[\s_-]*next|kernelsu[\s_-]*next|ksu[\s_-]*next)\b/.test(text))return "kernelsu-next";
+  if(/\b(sukisu[\s_-]*nova|sukisu[\s_-]*ultra)\b/.test(text))return "sukisu-nova";
+  if(/\b(baka[\s_-]*su)\b/.test(text))return "bakasu";
+  if(/\b(kow[\s_-]*su)\b/.test(text))return "kowsu";
+  if(/\b(fina[\s_-]*su)\b/.test(text))return "finasu";
+  if(/\b(kernel\s*su|kernelsu|\bksu\b)\b/.test(text))return "kernelsu";
+  if(/\b(apatch)\b/.test(text))return "apatch";
+  if(/\b(magisk)\b/.test(text))return "magisk";
+  if(/\b(kernelpatch|kernel\s*patch|kpm engine)\b/.test(text))return "kernelpatch";
+  return "auto";
+}
+function cloudManagerIntegrationCapabilities(manager) {
+  const selected=normalizeCloudManager(manager);
+  const KSU=new Set(["kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu"]);
+  if(selected==="auto")return {
+    id:selected,kind:"auto-detect",susfs:"source-and-manager-preflight",
+    userspace:"only-when-upstream-support-is-verified",
+    description:"Autopilot detects an existing provider manager and preserves it. With SUSFS and no existing KSU manager, the synchronizer selects a compatible KSU-family baseline. Every manager/source pairing is checked before mutation."
+  };
+  if(selected==="none")return {
+    id:selected,kind:"no-manager",susfs:"unsupported",userspace:"unsupported",
+    description:"No new manager is added. Existing provider integrations are preserved. SUSFS cannot be applied without a supported kernel-side manager."
+  };
+  if(KSU.has(selected)) {
+    const susfs=selected==="kowsu"?"incompatible":selected==="finasu"?"required":"versioned-kernel-compatibility";
+    const userspace=["kernelsu","kernelsu-next"].includes(selected)?"verified-kernelsu-companion":"not-assumed-for-this-manager";
+    return {
+      id:selected,kind:"ksu-kernel-driver",susfs,userspace,
+      description:selected==="kowsu"
+        ?"KOWSU is wired as a KSU-family kernel driver, but the maintained helper marks its SUSFS combination incompatible."
+        :selected==="finasu"
+          ?"FinaSU is a KSU-family kernel driver and requires SUSFS. Jarvis also verifies its manager APK certificate before pinning it."
+          :"This manager uses a kernel-side KSU-family integration. Jarvis checks the source layout and manager-specific SUSFS compatibility before changing the provider tree. The userspace companion is packaged only for verified manager support."
+    };
+  }
+  if(["apatch","magisk"].includes(selected))return {
+    id:selected,kind:"boot-image-manager",susfs:"not-a-kernel-driver",userspace:"not-verified",
+    description:selected==="apatch"
+      ?"APatch is handled as boot-image manager tooling and a verified companion APK, not as CONFIG_KSU. A provider KSU driver is preserved; SUSFS cannot be attached through APatch alone."
+      :"Magisk is handled as boot-image manager tooling and a verified release APK, not as CONFIG_KSU. A provider KSU driver is preserved; SUSFS cannot be attached through Magisk alone."
+  };
+  if(selected==="kernelpatch")return {
+    id:selected,kind:"kpm-engine",susfs:"not-a-root-manager-driver",userspace:"not-applicable",
+    description:"KernelPatch is synchronized as the KPM engine. It is not a CONFIG_KSU root-manager driver and cannot provide the SUSFS manager integration by itself."
+  };
+  return {
+    id:selected,kind:"custom-kernel-integration",susfs:"requires-source-preflight",
+    userspace:"not-assumed-for-custom-manager",
+    description:"Custom manager source is inspected for a unique KSU-compatible kernel Kconfig/Makefile layout. Jarvis will not execute remote setup scripts or assume an unverified integration."
+  };
+}
+function validatePublicManagerHelperUrl(raw,label="Manager helper URL") {
+  const value=String(raw||"").trim();
+  if(!value)return "";
+  let url;try{url=new URL(value)}catch{throw new Error(label+" must be a valid public HTTPS URL.");}
+  const host=url.hostname.toLowerCase();
+  if(url.protocol!=="https:"||!host||url.username||url.password||url.hash||(url.port&&url.port!=="443")||url.search) {
+    throw new Error(label+" must use HTTPS without credentials, query parameters, fragments or custom ports.");
+  }
+  if(host==="localhost"||host.endsWith(".localhost")||host.endsWith(".local")||host.endsWith(".internal")||
+     /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)||host.includes(":")) {
+    throw new Error(label+" cannot point to a private, local or literal-IP destination.");
+  }
+  return url.toString();
+}
+function resolveCloudIntegrationOptions(goal, advancedOptions = {}) {
+  const advanced=advancedOptions&&typeof advancedOptions==="object"&&!Array.isArray(advancedOptions)?advancedOptions:{};
+  const managerOptions=advanced.manager&&typeof advanced.manager==="object"&&!Array.isArray(advanced.manager)?advanced.manager:{};
+  const susfsOptions=advanced.susfs&&typeof advanced.susfs==="object"&&!Array.isArray(advanced.susfs)?advanced.susfs:{};
+  const requested=normalizeCloudManager(managerOptions.implementation ?? advanced.root_manager ?? "auto");
+  const manager=requested==="auto"?inferCloudManagerFromGoal(goal):requested;
+  const rawMode=String(managerOptions.mode ?? advanced.root_manager_mode ?? "latest").toLowerCase();
+  const managerMode=["latest","latest-dev","ci-latest"].includes(rawMode)?rawMode:"latest";
+  let managerVariant=String(managerOptions.variant ?? advanced.root_manager_variant ?? "auto").toLowerCase();
+  if(!["auto","normal","spoofed"].includes(managerVariant))throw new Error("KernelSU Next variant must be Auto, Normal or Spoofed.");
+  const switchPolicy=String(managerOptions.switch_policy ?? advanced.root_manager_switch_policy ?? "preserve").toLowerCase();
+  if(!["preserve","additive","replace","never-switch"].includes(switchPolicy))throw new Error("Manager switch policy must be preserve, additive, replace or never-switch.");
+  const managerRef=String(managerOptions.ref ?? advanced.root_manager_ref ?? "").trim();
+  if(managerRef&&(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(managerRef)||managerRef.split("/").some(x=>x==="."||x===".."))) {
+    throw new Error("Manager branch, tag or commit contains unsupported characters or path traversal.");
+  }
+  const managerSourceUrl=validatePublicManagerHelperUrl(managerOptions.source_url ?? advanced.root_manager_source_url ?? "","Custom manager source URL");
+  const managerCiChannel=validatePublicManagerHelperUrl(managerOptions.ci_channel ?? advanced.root_manager_ci_channel ?? "","Manager CI channel URL");
+  if(manager==="custom"&&!managerSourceUrl)throw new Error("Custom manager integration needs a public HTTPS source or maintainer helper URL. No guessed repository will be used.");
+  if(managerMode==="ci-latest"&&manager!=="kernelsu-next")throw new Error("Verified Normal/Spoofed CI artifact resolution is currently implemented for KernelSU Next. Use Latest development branch for other managers.");
+  if(managerVariant!=="auto"&&manager!=="kernelsu-next")throw new Error("Normal/Spoofed variants are specific to KernelSU Next CI Manager builds.");
+  if(manager==="kernelsu-next"&&managerMode==="ci-latest"&&managerVariant==="auto")managerVariant="spoofed";
+  const explicitSusfs=susfsOptions.enabled===true||advanced.susfs_enabled===true;
+  let susfsEnabled=explicitSusfs||/\bsus[\s_-]*fs\b/i.test(String(goal||""));
+  if(manager==="finasu"&&!susfsEnabled)susfsEnabled=true;
+  const capability=cloudManagerIntegrationCapabilities(manager);
+  if(susfsEnabled&&["unsupported","incompatible","not-a-kernel-driver","not-a-root-manager-driver"].includes(capability.susfs)) {
+    throw new Error("SUSFS cannot be combined with "+manager+". "+capability.description);
+  }
+  if(manager==="finasu"&&!susfsEnabled)throw new Error("FinaSU requires SUSFS.");
+  const versionPattern=/^[A-Za-z0-9][A-Za-z0-9._+ -]{0,39}$/;
+  const susfsKernelVersion=String(susfsOptions.kernel_version ?? advanced.susfs_kernel_version ?? "latest").trim()||"latest";
+  const susfsUserspaceVersion=String(susfsOptions.userspace_version ?? advanced.susfs_userspace_version ?? "latest").trim()||"latest";
+  const susfsAndroidVersion=String(susfsOptions.android_version ?? advanced.susfs_android_version ?? "").trim();
+  if(!versionPattern.test(susfsKernelVersion)||!versionPattern.test(susfsUserspaceVersion))throw new Error("SUSFS kernel/userspace version must be a short version label such as latest or 2.4.0.");
+  if(susfsAndroidVersion&&!/^[A-Za-z0-9._-]{1,40}$/.test(susfsAndroidVersion))throw new Error("Android GKI branch hint is invalid.");
+  const rawPackage=susfsOptions.package_userspace_module ?? advanced.package_susfs_userspace_module;
+  const packageUserspace=rawPackage===undefined?true:rawPackage===true||rawPackage==="true"||rawPackage===1;
+  const normalizedAdvanced={...advanced,
+    manager:{
+      ...managerOptions,
+      implementation:manager,
+      mode:managerMode,
+      variant:managerVariant,
+      switch_policy:switchPolicy,
+      allow_switch:managerOptions.allow_switch===true||advanced.allow_manager_switch===true||["replace","additive"].includes(switchPolicy),
+      ...(managerRef?{ref:managerRef}:{}),
+      ...(managerSourceUrl?{source_url:managerSourceUrl}:{}),
+      ...(managerCiChannel?{ci_channel:managerCiChannel}:{})
+    },
+    susfs:{
+      ...susfsOptions,
+      enabled:susfsEnabled,
+      kernel_version:susfsKernelVersion,
+      userspace_version:susfsUserspaceVersion,
+      android_version:susfsAndroidVersion,
+      package_userspace_module:packageUserspace
+    }
+  };
+  return {
+    manager,
+    managerMode,
+    managerVariant,
+    managerRef,
+    managerSourceUrl,
+    managerCiChannel,
+    managerSwitchPolicy:switchPolicy,
+    allowManagerSwitch:normalizedAdvanced.manager.allow_switch,
+    susfsEnabled,
+    susfsKernelVersion,
+    susfsUserspaceVersion,
+    susfsAndroidVersion,
+    packageUserspace,
+    capability,
+    advancedOptions:normalizedAdvanced
+  };
+}
 function validateUniversalBuilderDispatch(input) {
   const b = input && typeof input === "object" ? input : {};
   const goal = String(b.goal || "").trim();
@@ -3809,9 +3966,12 @@ function validateUniversalBuilderDispatch(input) {
     try { advancedOptions = JSON.parse(advancedOptions || "{}"); } catch { throw new Error("Advanced options must be valid JSON."); }
   }
   if (!advancedOptions || typeof advancedOptions !== "object" || Array.isArray(advancedOptions)) throw new Error("Advanced options must be a JSON object.");
-  const advancedJson = JSON.stringify(advancedOptions);
-  if (advancedJson.length > 16000) throw new Error("Advanced options exceed 16 KB.");
-  return { goal, task, sourceUrl: validatedSourceUrl, sourceRef, device, target, advancedOptions, advancedOptionsJson: advancedJson };
+  const integration = task === "kernel" ? resolveCloudIntegrationOptions(goal, advancedOptions) : null;
+  const effectiveAdvancedOptions = integration ? integration.advancedOptions : advancedOptions;
+  const advancedJson = JSON.stringify(effectiveAdvancedOptions);
+  if (advancedJson.length > 16000) throw new Error("Advanced options exceed 16 KB after manager/SUSFS normalization.");
+  return { goal, task, sourceUrl: validatedSourceUrl, sourceRef, device, target,
+    advancedOptions:effectiveAdvancedOptions, advancedOptionsJson:advancedJson, integration };
 }
 async function githubBuilderApi(env, apiPath, init = {}) {
   const config = cloudBuilderConfig(env);
@@ -3867,17 +4027,12 @@ async function dispatchCloudBuild(env, input) {
     (Boolean(job.device) || /\b(poco|xiaomi|redmi|oneplus|pixel|samsung|onyx|peridot|device-specific|phone kernel|android kernel)\b/.test(lowerGoal)) &&
     !explicitlyGenericKernel;
   if (deviceKernel) mode = "inspect";
-  const rootManager = /\b(kernelsu[\s_-]*next|ksu[\s_-]*next)\b/i.test(job.goal) ? "kernelsu-next" :
-    /\b(kernelsu|ksu)\b/i.test(job.goal) ? "kernelsu" :
-    /\b(bakasu)\b/i.test(job.goal) ? "bakasu" :
-    /\b(sukisu[\s_-]*nova)\b/i.test(job.goal) ? "sukisu-nova" :
-    /\b(kowsu)\b/i.test(job.goal) ? "kowsu" :
-    /\b(finasu)\b/i.test(job.goal) ? "finasu" :
-    /\b(apatch)\b/i.test(job.goal) ? "apatch" : "auto";
-  const susfs = job.task === "kernel" && /\bsus[\s_-]*fs\b/i.test(job.goal);
+  const integration = job.integration || resolveCloudIntegrationOptions(job.goal,job.advancedOptions);
+  const rootManager = integration.manager;
+  const susfs = integration.susfsEnabled;
   const kernelVersionMatch = job.goal.match(/\b(?:linux|kernel)(?:\s+version)?\s*(\d+\.\d+(?:\.\d+)?)\b/i);
   const kernelVersion = kernelVersionMatch ? kernelVersionMatch[1] : "6.12";
-  const advanced = { ...job.advancedOptions };
+  const advanced = { ...integration.advancedOptions };
   if (advanced.source && typeof advanced.source === "object" && !Array.isArray(advanced.source)) {
     advanced.source = { ...advanced.source };
   }
@@ -3898,14 +4053,14 @@ async function dispatchCloudBuild(env, input) {
     kernel_build_system: "auto",
     kernel_compiler_version: "",
     root_manager: rootManager,
-    root_manager_url: "",
-    root_manager_ref: "",
-    root_manager_mode: rootManager === "kernelsu-next" && /\b(latest|newest|current|up-to-date|update)\b/i.test(job.goal) ? "ci-latest" : "latest",
-    root_manager_variant: "auto",
+    root_manager_url: integration.managerSourceUrl,
+    root_manager_ref: integration.managerRef,
+    root_manager_mode: integration.managerMode==="latest" && rootManager==="kernelsu-next" && /\b(latest|newest|current|up-to-date|update)\b/i.test(job.goal) ? "ci-latest" : integration.managerMode,
+    root_manager_variant: integration.managerVariant,
     susfs_requested: susfs ? "true" : "false",
-    susfs_version: "latest",
-    susfs_android_version: "",
-    susfs_userspace_version: "latest",
+    susfs_version: integration.susfsKernelVersion,
+    susfs_android_version: integration.susfsAndroidVersion,
+    susfs_userspace_version: integration.susfsUserspaceVersion,
     advanced_options_json: JSON.stringify(advanced)
   };
   const path = "/repos/" + encodeURIComponent(config.owner) + "/" + encodeURIComponent(config.repo)
@@ -3920,7 +4075,9 @@ async function dispatchCloudBuild(env, input) {
     dispatched: true,
     build: { task: job.task, sourceProvided: Boolean(job.sourceUrl), device: job.device || null, mode, safety: "mandatory-recovery-and-artifact-validation" },
     workflowUrl,
-    message: "Universal builder dispatch accepted. Jarvis will inspect inputs, resolve compatible settings, validate every eligible stage and run bounded recovery automatically." + note
+    message: "Universal builder dispatch accepted. Jarvis will inspect inputs, preserve or synchronize the selected manager through its dedicated helper, resolve SUSFS kernel and userspace versions independently, validate each compatible stage and run bounded recovery automatically." +
+      (susfs ? " SUSFS: "+integration.susfsKernelVersion+" kernel patch; "+integration.susfsUserspaceVersion+" separate userspace companion." : "") +
+      (rootManager==="finasu" ? " FinaSU's SUSFS requirement was enabled automatically." : "") + note
   };
 }
 function jarvisIsQuickTurn(message, task) {
@@ -4540,4 +4697,4 @@ export default {
 };
 
 // Named exports are intentionally small pure helpers used by the package's Node test suite.
-export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild };
+export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild };
