@@ -101,7 +101,11 @@ jobs:
         env:
           TARGET_TYPE: ${{ inputs.target_type }}
           TARGET_URL: ${{ inputs.target_url }}
+          GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          GUIDED_SOURCE_REF: ${{ env.JARVIS_SOURCE_REF }}
+          SOURCE_STRATEGY: ${{ env.JARVIS_SOURCE_STRATEGY }}
+          SECURITY_PROFILE: ${{ env.JARVIS_SECURITY_PROFILE }}
           AUTHORIZED_SCOPE: ${{ inputs.authorized_scope }}
           REQUEST: ${{ inputs.request }}
           SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
@@ -127,7 +131,15 @@ jobs:
           printf '%s\n' "$REQUEST" > "$RUNNER_TEMP/security-report/request.txt"
           printf 'Target type: %s\nSource ref: %s\n' "$TARGET_TYPE" "$SOURCE_REF" > "$RUNNER_TEMP/security-report/run-context.txt"
 
+          TARGET_URL="${GUIDED_SOURCE_URL:-$TARGET_URL}"
+          SOURCE_REF="${GUIDED_SOURCE_REF:-$SOURCE_REF}"
           MODE="$TARGET_TYPE"
+          if [[ "$SOURCE_STRATEGY" == "from-zero" ]]; then MODE=local-lab; TARGET_URL=""; fi
+          if [[ "$SOURCE_STRATEGY" == "preserve" && -z "$TARGET_URL" ]]; then
+            echo "Guided source_strategy=preserve requires an existing target." >&2
+            exit 2
+          fi
+          if [[ -n "$SECURITY_PROFILE" ]]; then MODE="$SECURITY_PROFILE"; fi
           if [[ "$MODE" == "auto" ]]; then
             case "$TARGET_URL" in
               *.apk|*.apk\?*) MODE=apk ;;
