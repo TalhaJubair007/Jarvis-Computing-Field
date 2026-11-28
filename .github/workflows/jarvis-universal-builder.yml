@@ -233,6 +233,15 @@ jobs:
           MAX_GB="${SOURCE_MAX_GB:-6}"
           MAX_BYTES="$((MAX_GB * 1024 * 1024 * 1024))"
           EFFECTIVE_SOURCE_MODE="$SOURCE_MODE"
+          SOURCE_STRATEGY="${JARVIS_SOURCE_STRATEGY:-auto}"
+          case "$SOURCE_STRATEGY" in
+            from-zero) EFFECTIVE_SOURCE_MODE=from-zero ;;
+            preserve)
+              if [[ -z "$SOURCE_URL" ]]; then echo "Guided source_strategy=preserve requires an existing source URL/upload. No blank project was substituted." >&2; exit 2; fi
+              EFFECTIVE_SOURCE_MODE=source ;;
+            search|upload-first|link-first)
+              if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source; else EFFECTIVE_SOURCE_MODE=from-zero; fi ;;
+          esac
           if [[ "$EFFECTIVE_SOURCE_MODE" == "auto" ]]; then
             if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source
             elif [[ -n "$GENERATED_FILES_JSON" ]]; then EFFECTIVE_SOURCE_MODE=generated
@@ -315,6 +324,21 @@ jobs:
           ROOT_MANAGER_REF="${JARVIS_ROOT_MANAGER_REF:-$ROOT_MANAGER_REF}"
           ROOT_MANAGER_MODE="${JARVIS_ROOT_MANAGER_MODE:-$ROOT_MANAGER_MODE}"
           ROOT_MANAGER_VARIANT="${JARVIS_ROOT_MANAGER_VARIANT:-$ROOT_MANAGER_VARIANT}"
+          ROOT_MANAGER_CI_CHANNEL="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_ci_channel",""))
+          PY
+          )"
+          PACKAGE_MANAGER_APK="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_manager_apk",True)).lower())
+          PY
+          )"
+          PACKAGE_SUSFS_USERSPACE="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("package_susfs_userspace_module",True)).lower())
+          PY
+          )"
           SWITCH_POLICY="$(python3 - "$RUNNER_TEMP/prep-reports/advanced-options.json" <<'PY'
           import json,sys
           print(json.load(open(sys.argv[1])).get("root_manager_switch_policy","preserve"))
@@ -329,6 +353,7 @@ jobs:
           SUSFS_VERSION="${JARVIS_SUSFS_VERSION:-$SUSFS_VERSION}"
           SUSFS_ANDROID_VERSION="${JARVIS_SUSFS_ANDROID_VERSION:-$SUSFS_ANDROID_VERSION}"
           SUSFS_USERSPACE_VERSION="${JARVIS_SUSFS_USERSPACE_VERSION:-$SUSFS_USERSPACE_VERSION}"
+          [[ "$PACKAGE_SUSFS_USERSPACE" != "false" ]] || SUSFS_USERSPACE_VERSION="none"
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
             SOURCE_KIND="$(python3 - "$META" <<'PY'
@@ -344,6 +369,8 @@ jobs:
                          --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
                          --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
               if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
+              [[ -z "$ROOT_MANAGER_CI_CHANNEL" ]] || ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL")
+              [[ "$PACKAGE_MANAGER_APK" != "false" ]] || ROOT_ARGS+=(--skip-manager-apk)
               if [[ "$SWITCH_POLICY" == "replace" || "$SWITCH_POLICY" == "additive" || "$ALLOW_MANAGER_SWITCH" == "true" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
               if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ROOT_ARGS+=(--susfs-enabled)
