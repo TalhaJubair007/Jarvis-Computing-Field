@@ -190,7 +190,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/source-snapshot/.jarvis-root-managers/provider/kernel"
           printf 'provider-manager\n' > "$RUNNER_TEMP/source-snapshot/.jarvis-root-managers/provider/kernel/Kconfig"
           printf 'provider-config\n' > "$RUNNER_TEMP/source-snapshot/.config"
-          ln -s ../.jarvis-root-managers/provider/kernel "$RUNNER_TEMP/source-snapshot/drivers-kernelsu"
+          ln -s .jarvis-root-managers/provider/kernel "$RUNNER_TEMP/source-snapshot/drivers-kernelsu"
           tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source-snapshot
           mkdir -p "$RUNNER_TEMP/source-restore"
           tar -xpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP/source-restore"
