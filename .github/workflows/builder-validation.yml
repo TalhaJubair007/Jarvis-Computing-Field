@@ -6,7 +6,9 @@ on:
       - "scripts/*.py"
       - ".github/workflows/*.yml"
       - "cloudflare-gateway/worker.js"
+      - "cloudflare-workspace/worker.js"
       - "tests.mjs"
+      - "tests/cloud-builder-workspace.mjs"
       - "tests/*.py"
   pull_request:
     branches: [main]
@@ -244,3 +246,7 @@ jobs:
         run: |
           node --check cloudflare-gateway/worker.js
           node --test tests.mjs
+      - name: Validate goal-first Cloud Workspace syntax and dispatch contract
+        run: |
+          node --check cloudflare-workspace/worker.js
+          node --test tests/cloud-builder-workspace.mjs
