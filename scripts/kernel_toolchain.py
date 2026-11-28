@@ -279,6 +279,9 @@ def main() -> None:
                 if "\n" in str(value) or "\r" in str(value):
                     raise SystemExit("Refusing a newline in a toolchain environment value.")
                 output.write(f"{key}={value}\n")
+            output.write("JARVIS_TOOLCHAIN_MODE_AUTO=" + ("true" if args.mode == "auto" else "false") + "\n")
+            pinned_ias = result["report"].get("source_config_values", {}).get("LLVM_IAS") not in (None, "")
+            output.write("JARVIS_LLVM_IAS_PINNED=" + ("true" if pinned_ias else "false") + "\n")
     if args.report:
         report_path = Path(args.report)
         report_path.parent.mkdir(parents=True, exist_ok=True)
