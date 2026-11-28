@@ -65,6 +65,36 @@ class ManagerIntegrationHelperTests(unittest.TestCase):
         self.assertEqual(capability["susfs"], "unsupported")
 
 
+    def test_root_manager_switch_policy_preserves_provider_by_default(self):
+        existing={"manager":"kernelsu-next"}
+        with self.assertRaisesRegex(ValueError,"preserve"):
+            root_manager_sync.manager_switch_decision(existing,"kernelsu","preserve")
+        with self.assertRaisesRegex(ValueError,"never-switch"):
+            root_manager_sync.manager_switch_decision(existing,"kernelsu","never-switch")
+
+    def test_additive_policy_rejects_two_conflicting_ksu_kernel_drivers(self):
+        with self.assertRaisesRegex(ValueError,"same CONFIG_KSU integration slot"):
+            root_manager_sync.manager_switch_decision({"manager":"kernelsu-next"},"sukisu-nova","additive")
+
+    def test_replace_policy_authorizes_a_backed_up_ksu_driver_switch(self):
+        result=root_manager_sync.manager_switch_decision({"manager":"kernelsu-next"},"kernelsu","replace")
+        self.assertTrue(result["allowed"])
+        self.assertTrue(result["switch_required"])
+        self.assertEqual(result["operation"],"replace-with-provider-backup")
+
+    def test_additive_policy_keeps_boot_image_manager_as_separate_companion(self):
+        result=root_manager_sync.manager_switch_decision({"manager":"kernelsu-next"},"apatch","additive")
+        self.assertTrue(result["allowed"])
+        self.assertFalse(result["switch_required"])
+        self.assertEqual(result["operation"],"add-separate-companion")
+
+    def test_same_manager_does_not_trigger_switch_under_any_safe_policy(self):
+        for policy in ("preserve","additive","replace","never-switch"):
+            with self.subTest(policy=policy):
+                result=root_manager_sync.manager_switch_decision({"manager":"kernelsu-next"},"kernelsu-next",policy)
+                self.assertTrue(result["allowed"])
+                self.assertFalse(result["switch_required"])
+
     def test_root_manager_inspect_only_never_downloads_or_changes_provider_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"kernel"
