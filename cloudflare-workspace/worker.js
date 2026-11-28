@@ -3684,8 +3684,8 @@ function inferCloudBuilderTask(goal, requested = "auto") {
   if (/\b(zygisk|zygisk module|ndk native module)\b/.test(text)) return "zygisk";
   if (/\b(kpm|kernelpatch|kernel patch module)\b/.test(text)) return "kpm";
   if (/\b(rom|aosp|lineageos|lineage os|custom rom|pixelos|crdroid|evolution x|resurrection remix)\b/.test(text)) return "aosp";
+  if (/\b(module|flashable|module zip|module-zip)\b/.test(text) && /\b(magisk|kernelsu|ksu|apatch|root)\b/.test(text)) return "module-zip";
   if (/\b(kernel|kbuild|kleaf|defconfig|susfs|kernelsu|apatch kernel|boot image kernel)\b/.test(text)) return "kernel";
-  if (/\b(magisk module|kernelsu module|ksu module|apatch module|flashable module|module zip|module-zip)\b/.test(text)) return "module-zip";
   if (/\b(android app|android application|apk|aab|gradle app|mobile app)\b/.test(text)) return "android-app";
   return "auto";
 }
@@ -3779,7 +3779,7 @@ async function dispatchCloudBuild(env, input) {
     /\b(finasu)\b/i.test(job.goal) ? "finasu" :
     /\b(apatch)\b/i.test(job.goal) ? "apatch" : "auto";
   const susfs = job.task === "kernel" && /\bsus[\s_-]*fs\b/i.test(job.goal);
-  const kernelVersionMatch = job.goal.match(/\b(?:linux\s*)?(\d+\.\d+(?:\.\d+)?)\b/i);
+  const kernelVersionMatch = job.goal.match(/\b(?:linux|kernel)(?:\s+version)?\s*(\d+\.\d+(?:\.\d+)?)\b/i);
   const kernelVersion = kernelVersionMatch ? kernelVersionMatch[1] : "6.12";
   const advanced = { ...job.advancedOptions };
   if (advanced.source && typeof advanced.source === "object" && !Array.isArray(advanced.source)) {
