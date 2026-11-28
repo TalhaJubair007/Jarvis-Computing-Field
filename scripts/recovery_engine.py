@@ -288,6 +288,16 @@ def validate_artifacts(task: str, output_root: str | Path) -> dict:
                         findings.append({"severity":"warning","file":str(item.relative_to(root)),"issue":"apk-dex-missing"})
             except Exception as exc:
                 findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"apk-unreadable","detail":str(exc)[:300]})
+        if task == "module-zip" and item.name == "module-install.zip":
+            try:
+                import zipfile
+                with zipfile.ZipFile(item) as archive:
+                    if not any(Path(name).name=="module.prop" for name in archive.namelist()):
+                        findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"module-prop-missing-from-package"})
+            except Exception:
+                pass
+        if task == "kpm" and item.name.endswith(".kpm") and item.stat().st_size < 16:
+            findings.append({"severity":"error","file":str(item.relative_to(root)),"issue":"kpm-output-too-small"})
         if task == "zygisk" and item.suffix.lower() == ".so":
             try:
                 data=item.read_bytes()[:20]
