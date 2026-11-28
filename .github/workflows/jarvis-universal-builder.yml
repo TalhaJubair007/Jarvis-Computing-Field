@@ -109,6 +109,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: jarvis-universal-${{ github.run_id }}
@@ -151,6 +152,7 @@ jobs:
           SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           DEST="$RUNNER_TEMP/source"
@@ -207,11 +209,11 @@ jobs:
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META"
+                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               *)
@@ -245,8 +247,7 @@ jobs:
               fi
               python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"
               mkdir -p "$RUNNER_TEMP/prep-reports"
-              printf '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}
-' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+              printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ACTUAL_MANAGER="$(python3 - "$RUNNER_TEMP/prep-reports/root-manager-report.json" <<'PY'
           import json,sys
@@ -261,8 +262,7 @@ jobs:
               fi
             else
               echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
-              printf '{"build_state":"needs-matching-kernel-source","changes":[]}
-' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+              printf '%s\n' '{"build_state":"needs-matching-kernel-source","changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
             fi
           fi
           if [[ ! -f "$META" ]]; then
@@ -424,11 +424,25 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/result"
           python3 - <<'PY'
-          import json,os,pathlib
+          import json,os,pathlib,re
           from urllib.parse import urlsplit,urlunsplit
+          def redact(value):
+              text=str(value or "")
+              def clean(match):
+                  raw=match.group(0).rstrip("),.;!?")
+                  suffix=match.group(0)[len(raw):]
+                  try:
+                      u=urlsplit(raw)
+                      return urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "",""))+suffix
+                  except Exception:
+                      return "[URL redacted]"+suffix
+              text=re.sub(r"https://[^\\s<>\\\"']+",clean,text)
+              text=re.sub(r"(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\\b\\s*([:=])\\s*([^\\s,;]+)",r"\\1\\2[REDACTED]",text)
+              text=re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*","Bearer [REDACTED]",text)
+              return text
           u=urlsplit(os.environ.get("SOURCE_URL",""))
           safe=urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "","")) if u.scheme else "Jarvis-generated starter"
-          info={"source_mode":os.environ.get("SOURCE_MODE"),"task":os.environ.get("TASK"),"source":safe,"project_brief":os.environ.get("BRIEF",""),"run_url":os.environ.get("GITHUB_SERVER_URL","")+"/"+os.environ.get("GITHUB_REPOSITORY","")+"/actions/runs/"+os.environ.get("GITHUB_RUN_ID","")}
+          info={"source_mode":os.environ.get("SOURCE_MODE"),"task":os.environ.get("TASK"),"source":safe,"project_brief":redact(os.environ.get("BRIEF","")),"run_url":os.environ.get("GITHUB_SERVER_URL","")+"/"+os.environ.get("GITHUB_REPOSITORY","")+"/actions/runs/"+os.environ.get("GITHUB_RUN_ID","")}
           pathlib.Path(os.environ["RUNNER_TEMP"]+"/result/run-info.json").write_text(json.dumps(info,indent=2),encoding="utf-8")
           PY
           if [ -f "$RUNNER_TEMP/prepared/source-metadata.json" ]; then cp "$RUNNER_TEMP/prepared/source-metadata.json" "$RUNNER_TEMP/result/"; fi
