@@ -177,7 +177,7 @@ def normalize(raw: str) -> dict:
             selected = str(item).strip()
             if len(selected) > 600:
                 fail(key + " exceeds the 600 character limit.")
-            if key in {"source_url","kernel_compiler_url","root_manager_source_url","root_manager_apk_url","susfs_source_url"} and selected:
+            if key in {"source_url","kernel_compiler_url","root_manager_source_url","root_manager_apk_url","root_manager_ci_channel","susfs_source_url"} and selected:
                 safe_url(selected, key)
             if key == "kernel_compiler_sha256" and selected and not re.fullmatch(r"[a-fA-F0-9]{64}", selected):
                 fail("kernel_compiler_sha256 must be 64 hexadecimal characters.")
@@ -194,7 +194,7 @@ def normalize(raw: str) -> dict:
                 fail("kernel_compiler_version contains unsupported characters.")
             if key == "susfs_kernel_version" and selected and selected.lower() not in {"auto","latest","latest-compatible"} and not re.fullmatch(r"v?\d+\.\d+\.\d+", selected):
                 fail("susfs_kernel_version must be latest-compatible or a semantic version.")
-            if key == "susfs_userspace_version" and selected and selected.lower() not in {"auto","latest"} and not re.fullmatch(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:revision|r)\s*\d+)?", selected, re.I):
+            if key == "susfs_userspace_version" and selected and selected.lower() not in {"auto","latest","none","skip","disabled"} and not re.fullmatch(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:revision|r)\s*\d+)?", selected, re.I):
                 fail("susfs_userspace_version must be latest or a version such as v1.5.2+ Revision 28.")
             if key == "root_manager_variant_id" and selected and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", selected):
                 fail("root_manager_variant_id contains unsupported characters.")
