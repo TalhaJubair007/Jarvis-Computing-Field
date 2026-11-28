@@ -209,6 +209,7 @@ jobs:
           SOURCE_MODE: ${{ inputs.source_mode }}
           SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
           TASK: ${{ inputs.task }}
+          MODE: ${{ inputs.mode }}
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
           GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
@@ -360,7 +361,17 @@ jobs:
           [[ "$PACKAGE_SUSFS_USERSPACE" != "false" ]] || SUSFS_USERSPACE_VERSION="none"
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
-            SOURCE_KIND="$(python3 - "$META" <<'PY'
+            if [[ "$MODE" == "inspect" ]]; then
+              echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
+              python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py --source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER" --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE" --manager-variant "$ROOT_MANAGER_VARIANT" --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL" --susfs-enabled --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json"
+              python3 - "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" "$SUSFS_ENABLED" "$PROJECT_BRIEF" <<'PY'
+          import json,re,sys,pathlib
+          requested=str(sys.argv[2]).lower()=="true" or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",sys.argv[3]))
+          payload={"status":"inspection-only","inspection":{"requested_features":{"susfs":requested}},"changes":[{"status":"planned-not-applied","feature":"SUSFS","reason":"Inspect mode never patches or downloads manager/SUSFS components."}] if requested else [],"mutations_performed":False}
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(payload,indent=2),encoding="utf-8")
+          PY
+            else
+              SOURCE_KIND="$(python3 - "$META" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
           except Exception: print("")
@@ -397,6 +408,7 @@ jobs:
             else
               echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
               printf '%s\n' '{"build_state":"needs-matching-kernel-source","changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+            fi
             fi
           fi
           if [[ ! -f "$META" ]]; then
