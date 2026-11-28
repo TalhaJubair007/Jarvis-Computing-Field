@@ -30,6 +30,11 @@ on:
         required: false
         type: string
         default: ""
+      advanced_options_json:
+        description: "Optional guided Security Lab settings. Autopilot chooses safe defaults when empty."
+        required: false
+        type: string
+        default: "{}"
 
 permissions:
   contents: read
@@ -48,8 +53,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve guided scan settings
+        env:
+          ADVANCED_OPTIONS_JSON: ${{ inputs.advanced_options_json }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-report"
+          python3 scripts/advanced_options.py --json "$ADVANCED_OPTIONS_JSON" \
+            --output "$RUNNER_TEMP/security-report/advanced-options.json" \
+            --github-env "$GITHUB_ENV"
+
       - name: Install Java for APK decompilers
-        if: inputs.target_type == 'apk'
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && endsWith(inputs.target_url, '.apk'))
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -89,6 +104,18 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
           AUTHORIZED_SCOPE: ${{ inputs.authorized_scope }}
           REQUEST: ${{ inputs.request }}
+          SECURITY_DEPTH: ${{ env.JARVIS_SECURITY_DEPTH }}
+          SECURITY_MAX_FILES: ${{ env.JARVIS_SECURITY_MAX_FILES }}
+          SECURITY_MAX_FILE_MB: ${{ env.JARVIS_SECURITY_MAX_FILE_MB }}
+          SECURITY_DECOMPILE: ${{ env.JARVIS_SECURITY_DECOMPILE }}
+          SECURITY_DEPENDENCY_SCAN: ${{ env.JARVIS_SECURITY_DEPENDENCY_SCAN }}
+          SECURITY_SECRET_SCAN: ${{ env.JARVIS_SECURITY_SECRET_SCAN }}
+          SECURITY_ANDROID_MANIFEST: ${{ env.JARVIS_SECURITY_ANDROID_MANIFEST }}
+          SECURITY_WEB_HEADERS: ${{ env.JARVIS_SECURITY_WEB_HEADERS }}
+          SECURITY_TLS_CHECK: ${{ env.JARVIS_SECURITY_TLS_CHECK }}
+          SECURITY_INCLUDE_EVIDENCE: ${{ env.JARVIS_SECURITY_INCLUDE_EVIDENCE }}
+          SECURITY_NETWORK_POLICY: ${{ env.JARVIS_SECURITY_NETWORK_POLICY }}
+          SECURITY_WEB_TIMEOUT: ${{ env.JARVIS_SECURITY_WEB_TIMEOUT }}
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -105,12 +132,35 @@ jobs:
               *) MODE=local-lab ;;
             esac
           fi
+          DEPTH="${SECURITY_DEPTH:-standard}"
+          case "$DEPTH" in
+            quick) DEFAULT_FILES=5000; DEFAULT_FILE_MB=2 ;;
+            deep) DEFAULT_FILES=50000; DEFAULT_FILE_MB=10 ;;
+            forensic) DEFAULT_FILES=50000; DEFAULT_FILE_MB=20 ;;
+            *) DEFAULT_FILES=20000; DEFAULT_FILE_MB=5 ;;
+          esac
+          MAX_FILES="${SECURITY_MAX_FILES:-$DEFAULT_FILES}"
+          MAX_FILE_MB="${SECURITY_MAX_FILE_MB:-$DEFAULT_FILE_MB}"
+          DECOMPILE="${SECURITY_DECOMPILE:-true}"
+          DEPENDENCY_SCAN="${SECURITY_DEPENDENCY_SCAN:-true}"
+          SECRET_SCAN="${SECURITY_SECRET_SCAN:-true}"
+          ANDROID_MANIFEST="${SECURITY_ANDROID_MANIFEST:-true}"
+          WEB_HEADERS="${SECURITY_WEB_HEADERS:-true}"
+          TLS_CHECK="${SECURITY_TLS_CHECK:-true}"
+          INCLUDE_EVIDENCE="${SECURITY_INCLUDE_EVIDENCE:-true}"
+          NETWORK_POLICY="${SECURITY_NETWORK_POLICY:-low-impact-authorized}"
+          WEB_TIMEOUT="${SECURITY_WEB_TIMEOUT:-20}"
+          SCAN_ARGS=(--max-files "$MAX_FILES" --max-file-mb "$MAX_FILE_MB"
+            --secret-scan "$SECRET_SCAN" --dependency-scan "$DEPENDENCY_SCAN"
+            --android-manifest "$ANDROID_MANIFEST" --decompile "$DECOMPILE"
+            --web-headers "$WEB_HEADERS" --tls-check "$TLS_CHECK"
+            --include-evidence "$INCLUDE_EVIDENCE" --web-timeout "$WEB_TIMEOUT")
 
           case "$MODE" in
             source)
               if [[ -z "$TARGET_URL" ]]; then echo "Source mode needs a repository or downloadable archive link." >&2; exit 2; fi
               python3 scripts/recovery_engine.py --context security-source-fetch --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json"
-              python3 scripts/recovery_engine.py --context security-source-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-review.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-source-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-review.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json" "${SCAN_ARGS[@]}"
               ;;
             apk)
               if [[ -z "$TARGET_URL" ]]; then echo "APK mode needs a direct public APK download link." >&2; exit 2; fi
@@ -123,16 +173,17 @@ jobs:
           with zipfile.ZipFile(p) as z:
               if "AndroidManifest.xml" not in z.namelist(): raise SystemExit("ZIP is valid, but AndroidManifest.xml is missing; this is not an APK.")
           PY
-              python3 scripts/recovery_engine.py --context security-apk-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-apk-review.json" --retries 1 -- python3 scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-target/target.apk" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-apk-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-apk-review.json" --retries 1 -- python3 scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-target/target.apk" --output "$RUNNER_TEMP/security-report/security-report.json" "${SCAN_ARGS[@]}"
               ;;
             web)
               if [[ "$AUTHORIZED_SCOPE" != "true" ]]; then echo "Web mode requires explicit ownership/authorization confirmation." >&2; exit 3; fi
               if [[ -z "$TARGET_URL" ]]; then echo "Web mode needs an HTTPS origin URL." >&2; exit 2; fi
-              python3 scripts/recovery_engine.py --context security-web-baseline --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-web.json" --retries 1 -- python3 scripts/security_lab.py --mode web --url "$TARGET_URL" --authorized "$AUTHORIZED_SCOPE" --output "$RUNNER_TEMP/security-report/security-report.json"
+              if [[ "$NETWORK_POLICY" == "offline" || "$NETWORK_POLICY" == "disabled" ]]; then echo "Guided network policy blocks web requests; no target was contacted." >&2; exit 3; fi
+              python3 scripts/recovery_engine.py --context security-web-baseline --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-web.json" --retries 1 -- python3 scripts/security_lab.py --mode web --url "$TARGET_URL" --authorized "$AUTHORIZED_SCOPE" --output "$RUNNER_TEMP/security-report/security-report.json" "${SCAN_ARGS[@]}"
               ;;
             local-lab)
               python3 scripts/recovery_engine.py --context security-fixture-generation --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-fixture.json" --retries 1 -- python3 scripts/create_security_fixture.py --output "$RUNNER_TEMP/security-target/training-fixture"
-              python3 scripts/recovery_engine.py --context security-local-lab-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-local-lab.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/training-fixture" --output "$RUNNER_TEMP/security-report/security-report.json"
+              python3 scripts/recovery_engine.py --context security-local-lab-review --log "$RUNNER_TEMP/security-report/recovery.log" --report "$RUNNER_TEMP/security-report/recovery-local-lab.json" --retries 1 -- python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/training-fixture" --output "$RUNNER_TEMP/security-report/security-report.json" "${SCAN_ARGS[@]}"
               ;;
             *)
               echo "Unknown security target type." >&2; exit 2 ;;
