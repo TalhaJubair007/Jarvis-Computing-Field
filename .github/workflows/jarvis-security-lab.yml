@@ -1,0 +1,135 @@
+name: Jarvis Security Lab
+run-name: Jarvis Security Lab · \${{ inputs.target_type }} · \${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_type:
+        description: "Jarvis normally chooses this. Pick source, APK, web baseline, or a local training lab."
+        required: true
+        type: choice
+        options: [auto, source, apk, web, local-lab]
+        default: auto
+      target_url:
+        description: "Optional public source/archive/APK/HTTPS origin. Leave blank for a local training lab."
+        required: false
+        type: string
+        default: ""
+      source_ref:
+        description: "Optional Git branch or tag. Leave blank to use the source default."
+        required: false
+        type: string
+        default: ""
+      authorized_scope:
+        description: "Confirm that you own or are authorized to test the web origin. Required only for web mode."
+        required: true
+        type: boolean
+        default: false
+      request:
+        description: "Describe the security question or intended outcome in plain language."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-security-lab-\${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  security-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Jarvis Security Lab
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated review workspace
+        env:
+          TARGET_TYPE: \${{ inputs.target_type }}
+          TARGET_URL: \${{ inputs.target_url }}
+          SOURCE_REF: \${{ inputs.source_ref }}
+          AUTHORIZED_SCOPE: \${{ inputs.authorized_scope }}
+          REQUEST: \${{ inputs.request }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3 git git-lfs curl unzip file
+          mkdir -p "$RUNNER_TEMP/security-target" "$RUNNER_TEMP/security-report"
+          printf '%s\n' "$REQUEST" > "$RUNNER_TEMP/security-report/request.txt"
+          printf 'Target type: %s\nSource ref: %s\n' "$TARGET_TYPE" "$SOURCE_REF" > "$RUNNER_TEMP/security-report/run-context.txt"
+
+          MODE="$TARGET_TYPE"
+          if [[ "$MODE" == "auto" ]]; then
+            case "$TARGET_URL" in
+              *.apk|*.apk\?*) MODE=apk ;;
+              https://*) MODE=source ;;
+              *) MODE=local-lab ;;
+            esac
+          fi
+
+          case "$MODE" in
+            source)
+              if [[ -z "$TARGET_URL" ]]; then echo "Source mode needs a repository or downloadable archive link." >&2; exit 2; fi
+              python3 scripts/fetch_source.py --url "$TARGET_URL" --ref "$SOURCE_REF" --dest "$RUNNER_TEMP/security-target/source" --metadata "$RUNNER_TEMP/security-report/source-metadata.json"
+              python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/source" --output "$RUNNER_TEMP/security-report/security-report.json"
+              ;;
+            apk)
+              if [[ -z "$TARGET_URL" ]]; then echo "APK mode needs a direct public APK download link." >&2; exit 2; fi
+              curl --fail --location --retry 3 --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 240 "$TARGET_URL" -o "$RUNNER_TEMP/security-target/target.apk"
+              python3 - "$RUNNER_TEMP/security-target/target.apk" <<'PY'
+          import sys,zipfile
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          if not zipfile.is_zipfile(p): raise SystemExit("The supplied file is not a valid APK/ZIP container.")
+          with zipfile.ZipFile(p) as z:
+              if "AndroidManifest.xml" not in z.namelist(): raise SystemExit("ZIP is valid, but AndroidManifest.xml is missing; this is not an APK.")
+          PY
+              python3 scripts/security_lab.py --mode apk --apk "$RUNNER_TEMP/security-target/target.apk" --output "$RUNNER_TEMP/security-report/security-report.json"
+              ;;
+            web)
+              if [[ "$AUTHORIZED_SCOPE" != "true" ]]; then echo "Web mode requires explicit ownership/authorization confirmation." >&2; exit 3; fi
+              if [[ -z "$TARGET_URL" ]]; then echo "Web mode needs an HTTPS origin URL." >&2; exit 2; fi
+              python3 scripts/security_lab.py --mode web --url "$TARGET_URL" --authorized "$AUTHORIZED_SCOPE" --output "$RUNNER_TEMP/security-report/security-report.json"
+              ;;
+            local-lab)
+              python3 scripts/create_security_fixture.py --output "$RUNNER_TEMP/security-target/training-fixture"
+              python3 scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-target/training-fixture" --output "$RUNNER_TEMP/security-report/security-report.json"
+              ;;
+            *)
+              echo "Unknown security target type." >&2; exit 2 ;;
+          esac
+
+      - name: Verify report structure and retain checksums
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/security-report/security-report.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          if p.exists():
+              d=json.loads(p.read_text(encoding="utf-8"))
+              if d.get("tool")!="Jarvis Security Lab": raise SystemExit("Unexpected report format.")
+              print("Findings:",d.get("summary",{}).get("total_findings",0))
+          else:
+              print("No report generated; inspect the workflow log for the failure reason.")
+          PY
+          if [[ -f "$RUNNER_TEMP/security-report/security-report.json" ]]; then
+            sha256sum "$RUNNER_TEMP/security-report/security-report.json" > "$RUNNER_TEMP/security-report/security-report.json.sha256"
+          fi
+
+      - name: Upload security report and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-security-report-\${{ github.run_number }}
+          path: |
+            \${{ runner.temp }}/security-report/**
+            \${{ runner.temp }}/security-target/**
+          if-no-files-found: warn
+          retention-days: 30
