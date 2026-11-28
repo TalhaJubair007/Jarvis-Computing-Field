@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, managerIntegrationCapabilities, validateManagerFeatureRequest } from './cloudflare-gateway/worker.js';
+import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, managerIntegrationCapabilities, validateManagerFeatureRequest, relevantUpload } from './cloudflare-gateway/worker.js';
 
 test('manager helper capability map distinguishes KSU, boot-image and KPM paths', () => {
   assert.equal(managerIntegrationCapabilities('kernelsu-next').kind, 'ksu-kernel-driver');
@@ -23,6 +23,29 @@ test('Telegram preflight blocks unsupported SUSFS manager combinations before di
   assert.throws(() => validateManagerFeatureRequest('finasu',false,'','latest','auto'), /requires SUSFS/);
   assert.equal(validateManagerFeatureRequest('kernelsu-next',true,'','ci-latest','spoofed').id,'kernelsu-next');
   assert.equal(validateManagerFeatureRequest('finasu',true,'','latest','auto').id,'finasu');
+});
+
+test('an unrelated saved archive is not selected for a request to create a local security lab', () => {
+  const files=[{id:'old',filename:'old-kernel-backup.zip',mime_type:'application/zip',created_at:'2026-11-28'}];
+  assert.equal(relevantUpload(files,'/securitylab create a local lab'),null);
+});
+
+test('a saved artifact is selected when its name positively matches the build goal', () => {
+  const files=[
+    {id:'other',filename:'photos-backup.zip',mime_type:'application/zip'},
+    {id:'kernel',filename:'onyx-kernel-source.zip',mime_type:'application/zip'}
+  ];
+  assert.equal(relevantUpload(files,'/build inspect the onyx kernel source').id,'kernel');
+});
+
+test('an explicit reference can select the one saved upload even without a filename match', () => {
+  const files=[{id:'latest',filename:'artifact.zip',mime_type:'application/zip'}];
+  assert.equal(relevantUpload(files,'/securitylab audit my latest upload').id,'latest');
+});
+
+test('a planner-selected upload ID cannot override an unrelated goal', () => {
+  const files=[{id:'old',filename:'old-kernel-backup.zip',mime_type:'application/zip'}];
+  assert.equal(relevantUpload(files,'/securitylab create a local lab','old'),null);
 });
 
 test('argument parser preserves quoted workspace names', () => {
