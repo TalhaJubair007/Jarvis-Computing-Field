@@ -332,13 +332,16 @@ jobs:
           GOAL: ${{ inputs.goal }}
         run: |
           set -euo pipefail
-          python3 scripts/universal_build.py --source "$RUNNER_TEMP/source" --task kernel \
-            --mode "$MODE" --device "$DEVICE" --target "$TARGET" --jobs "$JOBS" \
-            --toolchain "$TOOLCHAIN" --brief "$GOAL" \
-            --advanced-options "$RUNNER_TEMP/prep/advanced-options.json" \
-            --source-metadata "$RUNNER_TEMP/prep/source-metadata.json" \
-            --adaptation-report "$RUNNER_TEMP/prep/kernel-adaptation.json" \
-            --output "$RUNNER_TEMP/result"
+          python3 scripts/recovery_engine.py --context kernel-builder-controller \
+            --log "$RUNNER_TEMP/result/builder-controller.log" \
+            --report "$RUNNER_TEMP/result/recovery-controller.json" --retries 0 -- \
+            python3 scripts/universal_build.py --source "$RUNNER_TEMP/source" --task kernel \
+              --mode "$MODE" --device "$DEVICE" --target "$TARGET" --jobs "$JOBS" \
+              --toolchain "$TOOLCHAIN" --brief "$GOAL" \
+              --advanced-options "$RUNNER_TEMP/prep/advanced-options.json" \
+              --source-metadata "$RUNNER_TEMP/prep/source-metadata.json" \
+              --adaptation-report "$RUNNER_TEMP/prep/kernel-adaptation.json" \
+              --output "$RUNNER_TEMP/result"
           cp -a "$RUNNER_TEMP/prep" "$RUNNER_TEMP/result/preparation"
 
       - name: Preserve diagnosis, recovery and checksums on success or failure
