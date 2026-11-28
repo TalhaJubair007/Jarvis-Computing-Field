@@ -426,7 +426,7 @@ def compute_manager_version(repo_path: Path, manager: str, branch: str, remote: 
             "upstream_branch":branch,"version_history_remote":remote,"history_commit":history["commit"]}
 
 class TelegramChannelParser(html.parser.HTMLParser):
-    """Read Telegram channel preview cards and their commit/workflow links."""
+    """Parse Telegram's real nested public channel-message structure."""
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.posts=[]
@@ -434,29 +434,50 @@ class TelegramChannelParser(html.parser.HTMLParser):
         self.div_stack=[]
         self.text_depth=0
         self.doc_depth=0
+        self._content_tags=[]
 
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs)
         classes=attrs.get("class","")
-        if tag=="div" and "tgme_widget_message_wrap" in classes and attrs.get("data-post"):
+        # Telegram places data-post on the inner tgme_widget_message element,
+        # not on its outer tgme_widget_message_wrap container.
+        is_message_root=(
+            tag=="div" and attrs.get("data-post") and
+            ("tgme_widget_message" in classes or "tgme_widget_message_wrap" in classes)
+        )
+        if is_message_root:
             if self.current is not None:
                 self.posts.append(self.current)
-            self.current={"post":attrs.get("data-post",""),"text":[],"documents":[],"links":[],"date":""}
-            self.div_stack=["wrap"]
+            self.current={
+                "post":attrs.get("data-post",""),
+                "text":[],"documents":[],"links":[],"date":"",
+                "filename_candidates":[]
+            }
+            self.div_stack=["message"]
             self.text_depth=0
             self.doc_depth=0
+            self._content_tags=[]
             return
         if self.current is None:
             return
         if tag=="div":
-            marker="text" if "tgme_widget_message_text" in classes else "document" if "tgme_widget_message_document_name" in classes else ""
-            self.div_stack.append(marker)
-            if marker=="text": self.text_depth+=1
-            if marker=="document": self.doc_depth+=1
+            self.div_stack.append("")
+        if tag in {"div","span","a"}:
+            if "tgme_widget_message_text" in classes or "js-message_text" in classes or "tgme_widget_message_caption" in classes:
+                self.text_depth+=1
+                self._content_tags.append((tag,"text"))
+            elif "tgme_widget_message_document_name" in classes:
+                self.doc_depth+=1
+                self._content_tags.append((tag,"document"))
         if tag=="time" and attrs.get("datetime"):
             self.current["date"]=attrs["datetime"]
         if tag=="a" and attrs.get("href"):
-            self.current["links"].append(attrs["href"])
+            href=attrs["href"]
+            self.current["links"].append(href)
+            decoded=urllib.parse.unquote(href)
+            file_name=decoded.rsplit("/",1)[-1].split("?",1)[0]
+            if file_name.lower().endswith(".apk"):
+                self.current["filename_candidates"].append(file_name)
 
     def handle_data(self,data):
         if self.current is None:
@@ -467,17 +488,24 @@ class TelegramChannelParser(html.parser.HTMLParser):
             self.current["documents"].append(data)
 
     def handle_endtag(self,tag):
-        if self.current is None or tag!="div":
+        if self.current is None:
             return
-        marker=self.div_stack.pop() if self.div_stack else ""
-        if marker=="text": self.text_depth=max(0,self.text_depth-1)
-        if marker=="document": self.doc_depth=max(0,self.doc_depth-1)
-        if marker=="wrap":
-            self.posts.append(self.current)
-            self.current=None
-            self.div_stack=[]
-            self.text_depth=0
-            self.doc_depth=0
+        for index in range(len(self._content_tags)-1,-1,-1):
+            content_tag,kind=self._content_tags[index]
+            if content_tag==tag:
+                self._content_tags.pop(index)
+                if kind=="text": self.text_depth=max(0,self.text_depth-1)
+                elif kind=="document": self.doc_depth=max(0,self.doc_depth-1)
+                break
+        if tag=="div" and self.div_stack:
+            marker=self.div_stack.pop()
+            if marker=="message" or not self.div_stack:
+                self.posts.append(self.current)
+                self.current=None
+                self.div_stack=[]
+                self.text_depth=0
+                self.doc_depth=0
+                self._content_tags=[]
 
     def close(self):
         super().close()
@@ -612,7 +640,7 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     parser.close()
     matches=[]
     for post in parser.posts:
-        text_value=" ".join(" ".join(post["text"]+post["documents"]).split())
+        text_value=" ".join(" ".join(post["text"]+post["documents"]+post.get("filename_candidates",[])).split())
         apk_match=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\.apk)",text_value)
         if not apk_match and not re.search(r"(?i)CI Manager|Release Manager Build|Manager Build",text_value):
             continue
