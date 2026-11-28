@@ -57,10 +57,10 @@ MANAGERS = {
     },
     "kazesu": {
         "repo":"https://github.com/KazeSU/KazeSU.git","api":"https://api.github.com/repos/KazeSU/KazeSU",
-        "branch":"main","kernel":"kernel","kind":"ksu",
-        "ci_sources":["https://github.com/KazeSU/KazeSU/actions"],
+        "branch":"main","kernel":"kernel","kind":"ksu","susfs":"source-preflight",
+        "ci_sources":["https://github.com/KazeSU/KazeSU/actions","https://t.me/KazeKSU"],
         "release_sources":["https://github.com/KazeSU/KazeSU/releases"],
-        "community_queries":["KazeSU Android root manager kernel source XDA"]
+        "community_queries":["KazeSU Android root manager kernel source XDA","KazeSU SUSFS kernel integration"]
     },
     "apatch": {
         "repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch",
@@ -312,11 +312,12 @@ def find_existing(root: Path) -> dict:
         gitroot=git_root_for(resolved)
         remote=repo_remote(gitroot) if gitroot else ""
         identity=(str(resolved)+" "+remote).lower()
-        manager="kernelsu-next" if "kernelsu-next" in identity else (
+        manager="kazesu" if "kazesu" in identity else (
+            "kernelsu-next" if "kernelsu-next" in identity else (
             "sukisu-nova" if ("sukisu" in identity or "sukisu-nova" in identity) else (
             "bakasu" if "bakasu" in identity else (
             "kowsu" if "kowsu" in identity else (
-            "finasu" if "finasu" in identity else "kernelsu"))))
+            "finasu" if "finasu" in identity else "kernelsu")))))
         return {"path":str(link),"resolved":str(resolved),"is_symlink":link.is_symlink(),"git_root":str(gitroot) if gitroot else "",
                 "remote":remote,"manager":manager,"manager_commit":run(["git","-C",str(gitroot),"rev-parse","HEAD"]).stdout.strip() if gitroot else ""}
     return {"path":"","resolved":"","is_symlink":False,"git_root":"","remote":"","manager":"none","manager_commit":""}
@@ -832,6 +833,14 @@ def download_release_apk(repo_api: str, artifact_dir: Path, manager: str, varian
                 and "symbols" not in str(a.get("name","")).lower()]
     if not candidates: return {"status":"no-apk-asset","release":release.get("tag_name","")}
     requested=str(variant or "").strip()
+    if manager=="kazesu" and not requested:
+        # KazeSU publishes separate ABI assets; use the official arm64 release APK
+        # for the ARM64 Android kernel build instead of an arbitrary/universal asset.
+        arm64=[a for a in candidates if re.search(r"arm64-v8a-release\.apk$",str(a.get("name","")),re.I)]
+        if len(arm64)==1:
+            candidates=arm64
+        else:
+            die("KazeSU latest release did not expose exactly one official arm64-v8a release APK. Available release APKs: "+", ".join(str(a.get("name","")) for a in candidates))
     if requested in {"normal","spoofed"}:
         tagged=[a for a in candidates if requested in str(a.get("name","")).lower()]
         opposite="spoofed" if requested=="normal" else "normal"
@@ -1219,7 +1228,7 @@ def main():
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
         if selected=="kazesu" and a.susfs_enabled:
-            die("KazeSU has been discovered as a KSU-family implementation, but Jarvis has not verified a version-matched SUSFS manager compatibility patch for it. Choose a supported SUSFS-enabled KSU family or build KazeSU without SUSFS; no guessed compatibility patch was applied.")
+            die("KazeSU includes its own SUSFS management/ABI and offers built-in or LKM implementations, but it uses a manager-specific feature set and mount engine. Jarvis has not yet verified a matching KazeSU kernel-side SUSFS integration for this supplied kernel tree. The generic classic-KSU SUSFS patch/profile must not be applied to it. Build KazeSU without additional SUSFS mutation, or choose a classic KSU manager with a version-matched SUSFS patch set.")
         if selected=="finasu" and not a.susfs_enabled:
             die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
         if selected=="finasu":
