@@ -132,11 +132,19 @@ A generic upstream Linux build is a generic kernel baseline, not a phone-ready k
 | `susfs.userspace_version` | Separate userspace companion version or `latest` |
 | `susfs.android_version` | Android GKI branch hint such as `android15` |
 
-The default manager policy preserves a different provider manager. Replacing it requires an explicit switch policy/permission. Kernel-side manager integration, boot-image patch managers, KPM engines and manager APKs are different things; they are not all inserted as `CONFIG_KSU`.
+The Cloud Workspace exposes these as guided controls instead of requiring a JSON edit: manager family, release channel, KernelSU Next variant, existing-manager policy, optional manager source/CI URL, SUSFS enablement, kernel patch version, Android GKI branch hint, userspace module version and companion packaging. Blank version hints mean latest compatible; no path or defconfig is needed.
 
-For KernelSU Next CI, the default evidence source is `https://t.me/ksunext_ci`. If multiple current variants are present, Jarvis asks for the variant instead of guessing. The synchronizer supports verified `normal` and `spoofed` variants.
+The default manager policy preserves a different provider manager. Replacing it requires an explicit switch policy/permission. Jarvis reports the integration family before applying changes:
+- **KernelSU Next, KernelSU, BakaSU, SukiSU Nova, KOWSU and FinaSU** use KSU-family kernel integration helpers. The source and exact manager-specific compatibility are checked before the provider tree is mutated.
+- **APatch and Magisk** are boot-image manager/tooling paths. They are synchronized and their verified companion APK may be packaged, but they are not inserted as `CONFIG_KSU` kernel drivers.
+- **KernelPatch** is handled as the KPM engine, not as a KSU root-manager driver.
+- **Custom** manager sources must expose a unique, verifiable KSU kernel Kconfig/Makefile integration. Jarvis does not execute arbitrary remote setup scripts.
 
-SUSFS kernel patch and userspace module versions are tracked separately. The kernel patch is selected through the maintained GKI release matrix, exact SUSFS implementation commit and manager-specific compatibility patch set. The userspace companion is resolved from its own release source and is packaged, never installed or flashed by the builder. A userspace ZIP does not make a kernel SUSFS-enabled.
+The helper rejects known unsupported combinations before source mutation: KOWSU with SUSFS, SUSFS with APatch/Magisk/KernelPatch/none, and FinaSU without SUSFS. The selected source is still checked against the live kernel and versioned compatibility matrix; a UI selection is not treated as proof of compatibility.
+
+For KernelSU Next CI, the default evidence source is `https://t.me/ksunext_ci`. The Cloud Workspace defaults to the recommended Spoofed variant when CI-latest is selected and the variant remains automatic; Normal is available as an explicit helper selection. The synchronizer verifies the CI post, run and source commit before downloading a matching APK.
+
+SUSFS kernel patch and userspace module versions are tracked separately. The kernel patch is selected through the maintained GKI release matrix, exact SUSFS implementation commit and manager-specific compatibility patch set. The userspace companion is resolved from its own release source and is packaged only for verified KernelSU/KernelSU Next support, never installed or flashed by the builder. A userspace ZIP does not make a kernel SUSFS-enabled.
 
 ## Android, Zygisk, KPM and module options
 
