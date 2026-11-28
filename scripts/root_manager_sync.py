@@ -6,7 +6,7 @@ APatch and Magisk are boot-image manager/tooling paths, not CONFIG_KSU drivers.
 Custom setup scripts are parsed for source URLs; remote shell code is never run.
 """
 from __future__ import annotations
-import argparse, hashlib, ipaddress, io, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, hashlib, html.parser, ipaddress, io, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 MANAGERS = {
@@ -304,6 +304,112 @@ def compute_manager_version(repo_path: Path, manager: str, branch: str) -> dict:
         kbuild.write_text(contents,encoding="utf-8")
     return {"status":"pinned","version_code":version_code,"base_commit":base_commit,"tag":tag,"upstream_branch":branch}
 
+class TelegramChannelParser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.posts=[]; self.current=None; self.depth=0; self.text_depth=0; self.doc_depth=0
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs); classes=a.get("class","")
+        if tag=="div" and "tgme_widget_message_wrap" in classes and a.get("data-post"):
+            if self.current is not None:self.posts.append(self.current)
+            self.current={"post":a.get("data-post",""),"text":[],"documents":[],"links":[],"date":""}
+            self.depth=1;return
+        if self.current is None:return
+        if tag=="div":
+            self.depth+=1
+            if "tgme_widget_message_text" in classes:self.text_depth+=1
+            if "tgme_widget_message_document_name" in classes:self.doc_depth+=1
+        if tag=="time" and a.get("datetime"):self.current["date"]=a["datetime"]
+        if tag=="a" and a.get("href"):self.current["links"].append(a["href"])
+    def handle_data(self,data):
+        if self.current is None:return
+        if self.text_depth:self.current["text"].append(data)
+        if self.doc_depth:self.current["documents"].append(data)
+    def handle_endtag(self,tag):
+        if self.current is None:return
+        if tag=="div":
+            if self.text_depth:self.text_depth-=1
+            elif self.doc_depth:self.doc_depth-=1
+            self.depth-=1
+            if self.depth<=0:self.posts.append(self.current);self.current=None;self.depth=0
+    def close(self):
+        super().close()
+        if self.current is not None:self.posts.append(self.current);self.current=None
+
+
+def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
+    variant=variant.lower().strip()
+    if variant not in {"normal","spoofed"}:
+        die("KernelSU Next has Normal and Spoofed builds. Choose one before syncing the manager.")
+    channel_name=urllib.parse.urlsplit(channel_url).path.strip("/").split("/")[0]
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,64}",channel_name):
+        die("Invalid KernelSU Next CI channel URL.")
+    preview="https://t.me/s/"+channel_name
+    req=urllib.request.Request(preview,headers={"User-Agent":"Mozilla/5.0 (compatible; JarvisBuilder/1.0)","Accept":"text/html"})
+    try:
+        with urllib.request.urlopen(req,timeout=45) as response: body=response.read(12*1024*1024+1)
+    except (urllib.error.URLError,TimeoutError,OSError) as exc:
+        die("Could not inspect KernelSU Next CI channel "+preview+": "+str(exc))
+    if len(body)>12*1024*1024:die("Telegram CI channel preview exceeded the 12 MiB inspection limit.")
+    parser=TelegramChannelParser();parser.feed(body.decode("utf-8","replace"));parser.close()
+    matches=[]
+    for post in parser.posts:
+        text_value=" ".join(" ".join(post["text"]+post["documents"]).split())
+        apk=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\\.apk)",text_value)
+        if not apk and not re.search(r"(?i)CI Manager|Release Manager Build|Manager Build",text_value):continue
+        low=text_value.lower()
+        post_variant="spoofed" if "spoofed" in low else "normal" if ("normal" in low or "release manager build" in low or apk) else ""
+        if post_variant!=variant:continue
+        links=post["links"]
+        commit_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/commit/[0-9a-f]{7,40}",x,re.I)),"")
+        run_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/actions/runs/\\d+",x,re.I)),"")
+        commit_match=re.search(r"/commit/([0-9a-f]{7,40})",commit_url,re.I)
+        run_match=re.search(r"/actions/runs/(\\d+)",run_url)
+        run_id=run_match.group(1) if run_match else ""
+        commit=commit_match.group(1) if commit_match else ""
+        if run_id and len(commit)<40:
+            try:
+                run_info=read_json_url("https://api.github.com/repos/KernelSU-Next/KernelSU-Next/actions/runs/"+run_id,4*1024*1024)
+                commit=str(run_info.get("head_sha") or commit)
+            except Exception:pass
+        filename=apk.group(1) if apk else ""
+        build_match=re.search(r"_(\\d+)-release\\.apk",filename,re.I)
+        matches.append({"post":post["post"],"date":post["date"],"variant":variant,"filename":filename,
+            "manager_build_number":build_match.group(1) if build_match else "",
+            "ci_id":(re.search(r"#ci[_\\s-]?(\\d+)",text_value,re.I) or [None,""])[1],
+            "commit":commit,"commit_url":commit_url,"workflow_run_id":run_id,"workflow_url":run_url,
+            "text":text_value[:2400]})
+    if not matches:die("No recent "+variant+" manager build was found in "+preview+". No different variant was substituted.")
+    # Telegram preview is newest-first; take the first matching manager build.
+    selected=matches[0]
+    if len(selected["commit"])<7:
+        die("The latest selected CI post did not expose a source commit. Jarvis will not guess the manager revision.")
+    selected["source"]="telegram-ci"
+    selected["channel_url"]=preview
+    selected["upgrade_warning"]="Spoofed builds use a different package identity; switching/updating spoofed releases may require uninstalling the previous spoofed manager first."
+    return selected
+
+
+def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) -> dict:
+    if not run_id:return {"status":"not-available","reason":"The channel post did not expose a GitHub Actions run ID."}
+    try:data=read_json_url("https://api.github.com/repos/KernelSU-Next/KernelSU-Next/actions/runs/"+run_id+"/artifacts",4*1024*1024)
+    except Exception as exc:return {"status":"unavailable","reason":str(exc)}
+    expected="manager-spoofed" if variant=="spoofed" else "manager"
+    artifacts=[x for x in data.get("artifacts",[]) if x.get("name")==expected and not x.get("expired")]
+    if not artifacts:return {"status":"not-available","reason":"The selected "+variant+" CI artifact is no longer retained upstream."}
+    try:
+        archive_data,_=request_download(artifacts[0]["archive_download_url"],160*1024*1024)
+        temp=Path(tempfile.mkdtemp(prefix="jarvis-ksunext-artifact-"))
+        extract_archive(archive_data,temp)
+        apks=list(temp.rglob("*.apk"))
+        if not apks:return {"status":"empty-artifact","reason":"The selected CI artifact contained no APK."}
+        dest=artifact_dir/"KernelSU-Next";dest.mkdir(parents=True,exist_ok=True)
+        target=dest/apks[0].name;shutil.copy2(apks[0],target)
+        return {"status":"downloaded","variant":variant,"artifact":expected,"apk":target.name,
+                "sha256":hashlib.sha256(target.read_bytes()).hexdigest(),"path":str(target),"upstream_run_id":run_id}
+    except Exception as exc:return {"status":"unavailable","reason":str(exc)}
+
+
 def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dict:
     if not repo_api: return {"status":"no-release-api"}
     try: release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
@@ -363,7 +469,9 @@ def main():
     p.add_argument("--manager",default="auto",choices=["auto","none",*MANAGERS.keys(),"custom"])
     p.add_argument("--manager-url",default="")
     p.add_argument("--manager-ref",default="")
-    p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev"])
+    p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
+    p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
+    p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
     p.add_argument("--output",required=True)
@@ -528,7 +636,16 @@ def main():
             repo_path=Path(existing["git_root"])
         else:
             repo_path=source/".jarvis-root-managers"/selected
-        sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
+        ci_metadata={}
+        effective_ref=a.manager_ref
+        effective_mode=a.manager_mode
+        if selected=="kernelsu-next" and a.manager_mode=="ci-latest":
+            if not a.manager_variant:
+                die("KernelSU Next has Normal and Spoofed builds. Ask the user which variant they prefer before building.")
+            ci_metadata=resolve_ksunext_ci(a.ksunext_ci_channel,a.manager_variant)
+            if not effective_ref:effective_ref=ci_metadata["commit"]
+            effective_mode="latest-dev"
+        sync=sync_git_repo(repo_url,repo_api,branch,effective_ref,effective_mode,repo_path)
         manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
         if selected=="kernelsu-next":
             tweak=stabilize_next_kbuild(manager_kernel)
@@ -556,7 +673,11 @@ def main():
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
                            "version_metadata":version,"susfs_support":"detected-by-feature-adapter"}
-        report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+        if ci_metadata:
+            report["manager"]["ci_channel"]=ci_metadata
+            report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
+        else:
+            report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
         if selected=="finasu" and not a.susfs_enabled:
