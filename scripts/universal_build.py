@@ -277,7 +277,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
         changes = adaptation.get("changes", [])
         integrated = ksu_report.get("has_susfs") or any(
-            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel"}
+            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel", "integrated-into-provider-kernel"}
             for item in changes
         )
         if not integrated:
