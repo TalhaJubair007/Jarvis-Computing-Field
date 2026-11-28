@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Validate and normalize Jarvis's optional guided-build settings.
+
+Autopilot remains the default. Unknown options are preserved and reported as
+unapplied instead of being silently discarded. This file never executes a
+user-supplied command or maintainer script.
+"""
+from __future__ import annotations
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MANAGERS = {"auto","none","kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu","apatch","magisk","kernelpatch","custom"}
+ENUMS = {
+    "builder_mode": {"autopilot","guided","hybrid"},
+    "profile": {"auto","compatibility","performance","features-first","debug","reproducible"},
+    "source_strategy": {"auto","search","upload-first","link-first","preserve","from-zero"},
+    "source_provider": {"auto","github","gitlab","googlesource","sourceforge","telegram","xda","official","direct"},
+    "source_ref_type": {"auto","branch","tag","commit"},
+    "kernel_build_system": {"auto","kbuild","kleaf","bazel","custom"},
+    "kernel_toolchain": {"auto","llvm","gcc"},
+    "kernel_lto": {"auto","none","thin","full"},
+    "kernel_llvm_ias": {"auto","true","false"},
+    "root_manager": MANAGERS,
+    "root_manager_mode": {"latest","latest-dev","ci-latest","pinned"},
+    "root_manager_variant": {"auto","normal","spoofed","release","debug","custom"},
+    "root_manager_switch_policy": {"preserve","additive","replace","never-switch"},
+    "susfs_method": {"auto","native","patch","overlay"},
+    "app_framework": {"auto","gradle","cmake","ndk","maven"},
+    "app_language": {"auto","kotlin","java","c","cpp","rust"},
+    "dependency_policy": {"auto","locked","refresh","update"},
+    "test_profile": {"auto","smoke","unit","integration","full","skip"},
+    "security_profile": {"auto","source","apk","web","local-lab"},
+    "security_depth": {"quick","standard","deep","forensic"},
+    "security_network_policy": {"offline","low-impact-authorized","disabled"},
+    "artifact_format": {"auto","zip","tar.gz","raw"},
+}
+BOOLS = {
+    "preserve_provider_source","preserve_provider_config","preserve_existing_integration",
+    "allow_manager_switch","prefer_uploaded_files","search_all_relevant_sources",
+    "kernel_ccache","run_tests","security_review","security_decompile",
+    "security_dependency_scan","security_secret_scan","security_android_manifest",
+    "security_web_headers","security_tls_check","security_include_evidence",
+    "generate_checksums","reproducible_build","clean_build","package_manager_apk",
+    "package_susfs_userspace_module",
+}
+STRINGS = {
+    "device","source_subdirectory","source_digest","source_url","source_ref",
+    "kernel_defconfig","kernel_bazel_target","kernel_build_script","kernel_compiler_version",
+    "kernel_compiler_url","kernel_compiler_sha256","kernel_cross_compile","kernel_cross_compile_arm32",
+    "root_manager_ref","root_manager_variant_id","root_manager_source_url","root_manager_apk_url",
+    "root_manager_ci_channel","susfs_kernel_version","susfs_userspace_version","susfs_android_version",
+    "susfs_branch","susfs_source_url","susfs_source_ref","susfs_compatibility_repo",
+    "susfs_userspace_repo","app_min_sdk","app_target_sdk","app_gradle_version","app_ndk_version",
+    "custom_artifact_name","report_format",
+}
+LISTS = {"source_provider_order","kernel_config_fragments","kernel_make_args","kernel_extra_env"}
+MAX_JSON = 24000
+
+
+def fail(message: str) -> None:
+    raise SystemExit("ADVANCED OPTIONS ERROR: " + message)
+
+
+def safe_relpath(value: str, label: str) -> str:
+    value = value.replace("\\", "/").strip()
+    if not value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        fail(label + " must be a non-empty relative path.")
+    if any(part in {"", ".", ".."} for part in value.split("/")):
+        fail(label + " contains an unsafe path segment.")
+    if len(value) > 240:
+        fail(label + " is too long.")
+    return value
+
+
+def safe_url(value: str, label: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None, 443):
+        fail(label + " must be an HTTPS URL without embedded credentials.")
+    return value
+
+
+def normalize(raw: str) -> dict:
+    if len(raw.encode("utf-8")) > MAX_JSON:
+        fail("The advanced options JSON exceeds 24 KB.")
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        fail("Invalid JSON at line " + str(exc.lineno) + ", column " + str(exc.colno) + ".")
+    if not isinstance(value, dict):
+        fail("The root value must be a JSON object.")
+    normalized = {}
+    unapplied = {}
+
+    for key, item in value.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", str(key)):
+            fail("Option names must use lowercase snake_case.")
+        if key in ENUMS:
+            selected = str(item).strip().lower()
+            if selected not in ENUMS[key]:
+                fail(key + " must be one of: " + ", ".join(sorted(ENUMS[key])) + ".")
+            normalized[key] = selected
+        elif key in BOOLS:
+            if not isinstance(item, bool):
+                fail(key + " must be true or false.")
+            normalized[key] = item
+        elif key in STRINGS:
+            selected = str(item).strip()
+            if len(selected) > 600:
+                fail(key + " exceeds the 600 character limit.")
+            if key in {"source_url","kernel_compiler_url","root_manager_source_url","root_manager_apk_url","susfs_source_url"} and selected:
+                safe_url(selected, key)
+            if key == "kernel_compiler_sha256" and selected and not re.fullmatch(r"[a-fA-F0-9]{64}", selected):
+                fail("kernel_compiler_sha256 must be 64 hexadecimal characters.")
+            if key in {"source_subdirectory","kernel_build_script"} and selected:
+                selected = safe_relpath(selected, key)
+            if key == "kernel_defconfig" and selected:
+                selected = safe_relpath(selected, key)
+                if not (selected.endswith("_defconfig") or selected == "defconfig"):
+                    fail("kernel_defconfig must end in _defconfig or be defconfig.")
+            if key == "kernel_bazel_target" and selected:
+                if not re.fullmatch(r"//[A-Za-z0-9_./:+-]{1,220}", selected) or ".." in selected.split("/"):
+                    fail("kernel_bazel_target must be a safe Bazel label beginning with //.")
+            if key == "kernel_compiler_version" and selected and not re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", selected):
+                fail("kernel_compiler_version contains unsupported characters.")
+            if key == "susfs_kernel_version" and selected and selected.lower() not in {"auto","latest","latest-compatible"} and not re.fullmatch(r"v?\d+\.\d+\.\d+", selected):
+                fail("susfs_kernel_version must be latest-compatible or a semantic version.")
+            if key == "susfs_userspace_version" and selected and selected.lower() not in {"auto","latest"} and not re.fullmatch(r"v?\d+\.\d+\.\d+\+?(?:[_ -]?(?:revision|r)\s*\d+)?", selected, re.I):
+                fail("susfs_userspace_version must be latest or a version such as v1.5.2+ Revision 28.")
+            if key == "root_manager_variant_id" and selected and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", selected):
+                fail("root_manager_variant_id contains unsupported characters.")
+            normalized[key] = selected
+        elif key in LISTS:
+            if not isinstance(item, list) or len(item) > 32:
+                fail(key + " must be an array with at most 32 entries.")
+            result = []
+            for entry in item:
+                text = str(entry).strip()
+                if not text or len(text) > 300 or "\\n" in text or "\\r" in text:
+                    fail(key + " contains an empty, oversized or multiline entry.")
+                if key == "kernel_config_fragments":
+                    text = safe_relpath(text, key)
+                if key == "kernel_make_args" and (text.startswith(("-C","O=","-j")) or "\\x00" in text):
+                    fail("kernel_make_args must not override the builder's output directory, working directory or parallel job count.")
+                if key == "kernel_extra_env" and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}=[^\\r\\n]{0,300}", text):
+                    fail("kernel_extra_env entries must use KEY=value with uppercase keys.")
+                result.append(text)
+            normalized[key] = result
+        elif key in {"kernel_jobs","source_max_gb","security_max_files","security_max_file_mb","web_timeout_seconds"}:
+            try:
+                number = int(item)
+            except (TypeError, ValueError):
+                fail(key + " must be an integer.")
+            limits = {
+                "kernel_jobs":(1,4),"source_max_gb":(1,6),"security_max_files":(100,50000),
+                "security_max_file_mb":(1,20),"web_timeout_seconds":(3,15)
+            }
+            low, high = limits[key]
+            if number < low or number > high:
+                fail(key + " must be between " + str(low) + " and " + str(high) + ".")
+            normalized[key] = number
+        elif key in {"config_overrides"}:
+            if not isinstance(item, dict) or len(item) > 160:
+                fail("config_overrides must be an object with at most 160 Kconfig symbols.")
+            cleaned = {}
+            for symbol, setting in item.items():
+                name = str(symbol).removeprefix("CONFIG_")
+                value_text = str(setting).lower()
+                if not re.fullmatch(r"[A-Z0-9_]{1,100}", name) or value_text not in {"y","m","n"} and not re.fullmatch(r"-?\d{1,12}", value_text):
+                    fail("Invalid Kconfig override: " + str(symbol))
+                cleaned[name] = value_text
+            normalized[key] = cleaned
+        else:
+            # Preserve for future specialists and report that the current build
+            # adapter did not consume it. This avoids silent loss of user choices.
+            unapplied[key] = item
+
+    if "root_manager" in normalized and normalized["root_manager"] not in MANAGERS:
+        fail("Unsupported root_manager.")
+    normalized["_unapplied_options"] = unapplied
+    normalized["_schema_version"] = 1
+    return normalized
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--json", default=os.environ.get("ADVANCED_OPTIONS_JSON","{}"))
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--github-env", default="")
+    args = parser.parse_args()
+    result = normalize(args.json)
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if args.github_env:
+        with Path(args.github_env).open("a",encoding="utf-8") as env:
+            env.write("JARVIS_ADVANCED_OPTIONS_FILE=" + str(out) + "\\n")
+    print(json.dumps({
+        "schema_version":result["_schema_version"],
+        "recognized_options":sorted(k for k in result if not k.startswith("_")),
+        "unapplied_options":sorted(result["_unapplied_options"]),
+        "mode":result.get("builder_mode","autopilot"),
+        "profile":result.get("profile","auto")
+    },indent=2))
+
+
+if __name__ == "__main__":
+    main()
