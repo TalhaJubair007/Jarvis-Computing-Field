@@ -118,9 +118,11 @@ def validate_public_url(value: str) -> str:
             die("Manager hostname could not be resolved: "+str(exc))
     return u.geturl()
 
-def request_download(url: str, limit: int=256*1024*1024) -> tuple[bytes,str]:
+def request_download(url: str, limit: int=256*1024*1024, extra_headers: dict|None=None) -> tuple[bytes,str]:
     url=validate_public_url(url)
-    req=urllib.request.Request(url,headers={"User-Agent":"Jarvis-Builder/1.0"})
+    headers={"User-Agent":"Jarvis-Builder/1.0"}
+    if extra_headers: headers.update(extra_headers)
+    req=urllib.request.Request(url,headers=headers)
     try:
         with urllib.request.urlopen(req,timeout=90) as response:
             final=validate_public_url(response.geturl())
@@ -507,7 +509,11 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
     if not artifacts:
         return {"status":"not-available","reason":"The selected "+variant+" CI artifact is no longer retained upstream."}
     try:
-        archive_data,_=request_download(artifacts[0]["archive_download_url"],160*1024*1024)
+        auth_headers={}
+        if os.environ.get("GITHUB_TOKEN"):
+            auth_headers["Authorization"]="Bearer "+os.environ["GITHUB_TOKEN"]
+            auth_headers["Accept"]="application/vnd.github+json"
+        archive_data,_=request_download(artifacts[0]["archive_download_url"],160*1024*1024,auth_headers)
         temp=Path(tempfile.mkdtemp(prefix="jarvis-ksunext-artifact-"))
         extract_archive(archive_data,temp)
         apks=list(temp.rglob("*.apk"))
@@ -750,25 +756,56 @@ def main():
         ci_metadata={}
         effective_ref=a.manager_ref
         effective_mode=a.manager_mode
+        sync_repo_url=repo_url
+        sync_repo_api=repo_api
+        sync_branch=branch
+        manager_source_role="official-upstream"
+        susfs_fork_comparison={}
         if selected=="kernelsu-next" and a.manager_mode=="ci-latest":
             if not a.manager_variant:
-                die("KernelSU Next has Normal and Spoofed builds. Ask the user which variant they prefer before building.")
+                die("KernelSU Next has Normal and Spoofed manager builds. Ask the user which variant they prefer before building.")
             ci_metadata=resolve_ksunext_ci(a.ksunext_ci_channel,a.manager_variant)
-            if not effective_ref:effective_ref=ci_metadata["commit"]
             effective_mode="latest-dev"
-        preferred_path=source/".jarvis-root-managers"/selected
-        if existing["manager"]==selected and existing.get("git_root"):
+            if not (a.susfs_enabled and not a.manager_url and not a.manager_ref):
+                effective_ref=ci_metadata["commit"]
+        if selected=="kernelsu-next" and a.susfs_enabled and not a.manager_url and not a.manager_ref:
+            sync_repo_url=definition.get("susfs_repo",sync_repo_url)
+            sync_repo_api=definition.get("susfs_api",sync_repo_api)
+            sync_branch=definition.get("susfs_branch","dev-susfs")
+            manager_source_role="SUSFS-enabled KernelSU Next fork, checked against current upstream dev"
+            compare_url="https://api.github.com/repos/KernelSU-Next/KernelSU-Next/compare/dev...pershoot:dev-susfs"
+            try:
+                comparison=read_json_url(compare_url,5*1024*1024)
+                susfs_fork_comparison={
+                    "upstream":"https://github.com/KernelSU-Next/KernelSU-Next/tree/dev",
+                    "fork":"https://github.com/pershoot/KernelSU-Next/tree/dev-susfs",
+                    "status":comparison.get("status",""),
+                    "ahead_by":comparison.get("ahead_by",0),
+                    "behind_by":comparison.get("behind_by",0),
+                    "merge_base":comparison.get("merge_base",{}).get("sha",""),
+                    "latest_upstream_head":comparison.get("base_commit",{}).get("sha",""),
+                    "fork_head":comparison.get("head_commit",{}).get("sha","")
+                }
+            except Exception as exc:
+                die("Could not compare the SUSFS-enabled KernelSU Next fork with the official current dev branch: "+str(exc))
+            if susfs_fork_comparison["behind_by"]!=0 or not susfs_fork_comparison["merge_base"]:
+                die("The SUSFS-enabled KernelSU Next fork is behind or cannot be compared with official dev. No older manager source was substituted.")
+            report["notes"].append("Kernel source uses the SUSFS-enabled KernelSU Next fork because official dev does not expose CONFIG_KSU_SUSFS. The fork is "+str(susfs_fork_comparison["ahead_by"])+" commits ahead and zero commits behind current official dev; the Normal/Spoofed manager APK is still resolved independently from the user's Telegram CI channel.")
+        if sync_repo_url!=repo_url:
+            repo_path=source/".jarvis-root-managers"/(selected+"-susfs")
+        elif existing["manager"]==selected and existing.get("git_root"):
             current_checkout=Path(existing["git_root"])
             status=run(["git","-C",str(current_checkout),"status","--porcelain"],timeout=30)
-            if status.returncode==0 and not status.stdout.strip():
+            current_remote=repo_remote(current_checkout)
+            if status.returncode==0 and not status.stdout.strip() and re.sub(r"\.git$","",current_remote.rstrip("/"))==re.sub(r"\.git$","",sync_repo_url.rstrip("/")):
                 repo_path=current_checkout
             else:
-                suffix=(effective_ref[:10] if effective_ref else "latest")
+                suffix=(effective_ref[:10] if effective_ref else sync_branch)
                 repo_path=source/".jarvis-root-managers"/(selected+"-synced-"+suffix)
-                report["notes"].append("The existing provider manager checkout contains local compatibility changes. It was preserved at "+str(current_checkout)+", and the requested manager revision is synchronized into a separate checkout.")
+                report["notes"].append("The existing provider manager checkout was preserved. The requested manager source was synchronized into a separate checkout.")
         else:
-            repo_path=preferred_path
-        sync=sync_git_repo(repo_url,repo_api,branch,effective_ref,effective_mode,repo_path)
+            repo_path=source/".jarvis-root-managers"/selected
+        sync=sync_git_repo(sync_repo_url,sync_repo_api,sync_branch,effective_ref,effective_mode,repo_path)
         manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
         if selected=="kernelsu-next":
             tweak=stabilize_next_kbuild(manager_kernel)
@@ -794,8 +831,10 @@ def main():
         driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch or existing["manager"]==selected)
         version=compute_manager_version(repo_path,selected,branch)
         report["integration"]=driver
-        report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
-                           "version_metadata":version,"susfs_support":"detected-by-feature-adapter"}
+        report["manager"]={"id":selected,"kind":"KSU-family","repository":sync_repo_url,
+                           "source_role":manager_source_role,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
+                           "version_metadata":version,"susfs_support":"detected-by-feature-adapter",
+                           "upstream_comparison":susfs_fork_comparison}
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
             report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
