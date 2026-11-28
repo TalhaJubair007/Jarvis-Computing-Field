@@ -226,9 +226,25 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
   if (!/^\d+\.\d+(?:\.\d+)?$/.test(kernel_version)) kernel_version = "6.12";
   if (task === "aosp") {
     if (!env.AOSP_SELF_HOSTED_ENABLED || env.AOSP_SELF_HOSTED_ENABLED !== "true") {
-      return send(env, chatId, "Jarvis identified an AOSP/ROM build. That lab needs its dedicated Linux x86-64 runner (at least 64 GB RAM and 400 GB free disk) and a device manifest/target. It cannot safely invent the device tree or vendor blobs. Send /aosp help or provide the manifest and exact lunch target.");
+      return send(env, chatId, "Jarvis identified an AOSP/ROM build. Its dedicated 64 GB RAM / 400 GB free-disk Linux runner is not enabled yet, so no job was queued. Once that runner is configured, /build can sync the official AOSP manifest, discover matching lunch targets and build without you supplying a branch or target. A device-specific ROM still needs its device/ROM manifest or source tree.");
     }
-    return send(env, chatId, "AOSP is available through the dedicated /aosp workflow. It still needs a manifest and exact lunch target; use /aosp <manifest-url> <branch> <lunch-target> [workspace] [goal].");
+    if (!source_url && device) {
+      return send(env, chatId, "For a device-specific ROM, the model name alone is not enough to reconstruct its device tree, vendor blobs and manifest. Send any public ROM manifest/source link; you do not need to know its branch or lunch target.");
+    }
+    const aospInputs = {
+      task: "aosp",
+      source_mode: source_url ? "source" : "from-zero",
+      source_url,
+      source_ref,
+      project_brief: request.slice(0, 6500),
+      mode: "auto",
+      device,
+      target,
+      abis: "arm64-v8a",
+      kernel_version
+    };
+    await dispatch(env, "jarvis-universal-builder.yml", aospInputs, false);
+    return send(env, chatId, "Jarvis queued the unified AOSP builder.\nSource: " + (source_url || "Google's android-latest-release manifest") + "\n" + (device ? "Device: " + device : "Generic AOSP target discovery") + "\nBranch and lunch target are optional; Jarvis will discover them from the manifest when possible. Use /status to monitor the job.");
   }
   const inputs = {
     task,
