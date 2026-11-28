@@ -82,6 +82,7 @@ ALIASES = {
     "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-nova","sukisu-u":"sukisu-nova","sukisu-ultra":"sukisu-nova","sukisu-nova":"sukisu-nova",
     "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
 }
+KSUNEXT_CI = "https://t.me/ksunext_ci"
 KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
 
 def die(message: str) -> None:
@@ -855,7 +856,7 @@ def main():
     p.add_argument("--manager-ref",default="")
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
     p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
-    p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
+    p.add_argument("--ksunext-ci-channel",default=KSUNEXT_CI)
     p.add_argument("--skip-manager-apk",action="store_true")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
