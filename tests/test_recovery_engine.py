@@ -138,6 +138,120 @@ class ManagerIntegrationHelperTests(unittest.TestCase):
             sync.assert_not_called()
 
 
+    def test_kernelsu_next_telegram_resolver_paginates_for_the_requested_variant(self):
+        class FakeResponse:
+            def __init__(self, body):
+                self.body = body.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return self.body
+
+        commit = "a" * 40
+        spoofed = f"""
+        <div class="tgme_widget_message_wrap" data-post="ksunext_ci/200">
+          <div class="tgme_widget_message_text js-message_text">
+            KernelSU Next CI Manager (SPOOFED BUILD)
+            <a href="https://github.com/KernelSU-Next/KernelSU-Next/commit/{commit}">Commit</a>
+            <a href="https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/900">Workflow run</a>
+            KernelSU_Next_v1.1.1-spoofed_12800-release.apk
+          </div>
+        </div>
+        """
+        normal = f"""
+        <div class="tgme_widget_message_wrap" data-post="ksunext_ci/199">
+          <div class="tgme_widget_message_text js-message_text">
+            KernelSU Next CI Manager (NORMAL BUILD) #ci_12801
+            <a href="https://github.com/KernelSU-Next/KernelSU-Next/commit/{commit}">Commit</a>
+            <a href="https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/901">Workflow run</a>
+            KernelSU_Next_v1.1.1-28-g{commit[:8]}_12801-release.apk
+          </div>
+        </div>
+        """
+        with patch.object(
+            root_manager_sync.urllib.request,
+            "urlopen",
+            side_effect=[FakeResponse(spoofed), FakeResponse(normal)],
+        ) as opened:
+            result = root_manager_sync.resolve_ksunext_ci("https://t.me/ksunext_ci", "normal")
+
+        self.assertEqual(result["variant"], "normal")
+        self.assertEqual(result["source"], "telegram-ci")
+        self.assertEqual(result["workflow_run_id"], "901")
+        self.assertEqual(result["commit"], commit)
+        self.assertEqual(result["pages_inspected"], 2)
+        self.assertIn("before=200", opened.call_args_list[1].args[0].full_url)
+
+    def test_kernelsu_next_actions_fallback_preserves_the_requested_variant(self):
+        commit_new = "b" * 40
+        commit_old = "c" * 40
+        runs = {
+            "workflow_runs": [
+                {
+                    "id": 111,
+                    "name": "Build Manager CI",
+                    "head_branch": "dev",
+                    "head_sha": commit_new,
+                    "event": "push",
+                    "conclusion": "success",
+                    "created_at": "2026-11-27T17:00:00Z",
+                    "run_number": 500,
+                    "html_url": "https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/111",
+                },
+                {
+                    "id": 112,
+                    "name": "Build Manager CI",
+                    "head_branch": "dev",
+                    "head_sha": commit_old,
+                    "event": "push",
+                    "conclusion": "success",
+                    "created_at": "2026-11-27T16:00:00Z",
+                    "run_number": 499,
+                    "html_url": "https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/112",
+                },
+                {
+                    "id": 113,
+                    "name": "Build Manager CI",
+                    "head_branch": "dev1",
+                    "head_sha": "d" * 40,
+                    "event": "pull_request",
+                    "conclusion": "success",
+                    "created_at": "2026-11-27T18:00:00Z",
+                    "run_number": 501,
+                    "html_url": "https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/113",
+                },
+            ]
+        }
+
+        def fake_json(url, _limit=5 * 1024 * 1024):
+            if "/actions/runs?" in url:
+                return runs
+            if url.endswith("/111/artifacts"):
+                return {"artifacts": [{"name": "manager-spoofed", "expired": False}]}
+            if url.endswith("/112/artifacts"):
+                return {"artifacts": [{"name": "manager", "expired": False}, {"name": "manager-spoofed", "expired": False}]}
+            raise AssertionError("Unexpected metadata request: " + url)
+
+        with patch.object(root_manager_sync, "read_json_url", side_effect=fake_json):
+            normal = root_manager_sync._ksunext_actions_api_fallback(
+                "normal", "https://t.me/s/ksunext_ci", "no matching Telegram post"
+            )
+            spoofed = root_manager_sync._ksunext_actions_api_fallback(
+                "spoofed", "https://t.me/s/ksunext_ci", "no matching Telegram post"
+            )
+
+        self.assertEqual(normal["workflow_run_id"], "112")
+        self.assertEqual(normal["selected_artifact"], "manager")
+        self.assertEqual(normal["commit"], commit_old)
+        self.assertEqual(spoofed["workflow_run_id"], "111")
+        self.assertEqual(spoofed["selected_artifact"], "manager-spoofed")
+        self.assertEqual(spoofed["commit"], commit_new)
+
 class RecoveryClassificationTests(unittest.TestCase):
     def test_network_failures_are_recognized_for_python_wrapped_downloads(self):
         self.assertEqual(
