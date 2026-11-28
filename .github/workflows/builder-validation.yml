@@ -30,6 +30,20 @@ jobs:
           test -x "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/service.sh"
+      - name: Validate Security Lab scanner against generated local fixture
+        run: |
+          set -euo pipefail
+          python scripts/create_security_fixture.py --output "$RUNNER_TEMP/security-fixture"
+          python scripts/security_lab.py --mode source --root "$RUNNER_TEMP/security-fixture" --output "$RUNNER_TEMP/security-report.json"
+          python - "$RUNNER_TEMP/security-report.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          rules={x["rule"] for x in d["findings"]}
+          required={"dynamic-code-execution","unsafe-deserialization","tls-verification-disabled","debug-mode-enabled","android-debuggable"}
+          missing=required-rules
+          if missing: raise SystemExit("Security Lab missed expected fixture checks: "+", ".join(sorted(missing)))
+          print("Security Lab fixture checks passed:",len(required),"expected rules detected")
+          PY
       - name: Validate Telegram gateway syntax and tests
         run: |
           node --check cloudflare-gateway/worker.js
