@@ -803,16 +803,15 @@ def main():
         }
         manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
         if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
-        recovery_reports = sorted(out.glob("recovery-*.json"))
-    metadata["recovery_reports"] = [p.name for p in recovery_reports]
-    metadata["recovery_mode"] = "mandatory"
-    (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
+        metadata["recovery_reports"] = [p.name for p in sorted(out.glob("recovery-*.json"))]
+        metadata["recovery_mode"] = "mandatory"
+        (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
         archive=out.parent/"jarvis-build-output.zip"
         with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for p in out.rglob("*"):
                 if p.is_file() and p != archive: z.write(p,p.relative_to(out.parent))
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
-        (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\n",encoding="utf-8")
+        (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\\n",encoding="utf-8")
         print("ROM baseline inspected and preserved. Kernel compilation is blocked until matching source is supplied.")
         print(json.dumps(metadata,indent=2))
         return
@@ -826,6 +825,8 @@ def main():
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
+    metadata["recovery_reports"] = [p.name for p in sorted(out.glob("recovery-*.json"))]
+    metadata["recovery_mode"] = "mandatory"
     recovery_checks = validate_artifacts(task,out)
     archive_recovery = repair_generated_archives(task,out,recovery_checks)
     if archive_recovery["attempted"]:
