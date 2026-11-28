@@ -137,7 +137,8 @@ def _probe(command: list[str]) -> tuple[bool, str]:
 
 
 def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "auto",
-                             compiler_version: str = "", llvm_ias: str = "auto") -> dict:
+                             compiler_version: str = "", llvm_ias: str = "auto",
+                             cross_compile: str = "") -> dict:
     source_root = source_root.resolve()
     kbuild_root = kbuild_root.resolve()
     if mode not in {"auto", "llvm", "gcc"}:
@@ -158,10 +159,13 @@ def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "
         else:
             selected_mode = "gcc"
 
+    requested_cross_compile=str(cross_compile or "").strip()
+    if requested_cross_compile and not re.fullmatch(r"[A-Za-z0-9_./+-]{1,180}",requested_cross_compile):
+        raise ValueError("Guided CROSS_COMPILE must be a compiler prefix using letters, numbers, slash, dot, underscore, plus or hyphen.")
     environment = {
         "ARCH": "arm64",
         "SUBARCH": "arm64",
-        "CROSS_COMPILE": config.get("CROSS_COMPILE") or "aarch64-linux-gnu-",
+        "CROSS_COMPILE": requested_cross_compile or config.get("CROSS_COMPILE") or "aarch64-linux-gnu-",
         "CROSS_COMPILE_ARM32": config.get("CROSS_COMPILE_ARM32") or "arm-linux-gnueabihf-",
     }
     report = {
@@ -169,6 +173,8 @@ def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "
         "requested_compiler_version": requested_version or "source-compatible-auto",
         "requested_llvm_ias": llvm_ias,
         "selected_mode": selected_mode,
+        "guided_cross_compile": requested_cross_compile or "",
+        "cross_compile_source": "guided-override" if requested_cross_compile else ("build.config" if config.get("CROSS_COMPILE") else "default"),
         "source_build_configs": config_files,
         "source_config_values": {key: value for key, value in config.items() if key in CONFIG_KEYS},
         "compiler_path": "",
