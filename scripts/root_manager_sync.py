@@ -225,6 +225,10 @@ def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str,
             die("The existing manager checkout contains provider changes. They were preserved; automatic hard-reset is forbidden. Commit or provide a clean upstream manager source before syncing.")
         fetch=run(["git","-C",str(destination),"fetch","--tags","--prune","origin"],timeout=300)
         if fetch.returncode: die("Manager fetch failed: "+(fetch.stderr or fetch.stdout)[-1200:])
+        branch_fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",
+                          "refs/heads/"+branch+":refs/remotes/origin/"+branch],timeout=240)
+        if branch_fetch.returncode:
+            die("Could not pin the manager's upstream branch ref "+branch+": "+(branch_fetch.stderr or branch_fetch.stdout)[-1000:])
         checkout=run(["git","-C",str(destination),"checkout","--detach",selected],timeout=120)
         if checkout.returncode: die("Could not check out manager ref "+selected+": "+(checkout.stderr or checkout.stdout)[-1200:])
         commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
@@ -236,6 +240,10 @@ def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str,
     if fetch.returncode:
         fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin","refs/heads/"+selected+":refs/remotes/origin/"+selected],timeout=240)
     if fetch.returncode: die("Could not fetch selected manager ref "+selected+": "+(fetch.stderr or fetch.stdout)[-1400:])
+    branch_fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",
+                      "refs/heads/"+branch+":refs/remotes/origin/"+branch],timeout=240)
+    if branch_fetch.returncode:
+        die("Could not pin the selected manager branch ref "+branch+": "+(branch_fetch.stderr or branch_fetch.stdout)[-1000:])
     checkout=run(["git","-C",str(destination),"checkout","--detach","FETCH_HEAD"],timeout=120)
     if checkout.returncode: die("Could not check out selected manager ref: "+(checkout.stderr or checkout.stdout)[-1200:])
     commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
@@ -995,7 +1003,7 @@ def main():
                         compat.write_text("\n".join(lines[:index]).rstrip()+"\n",encoding="utf-8")
                         report["manager"]["bakasu_susfs_compatibility"]="Removed obsolete post-compatibility hard stop while preserving the earlier feature-detection logic."
         driver=wire_kernel_manager(root,manager_kernel,selected,a.allow_manager_switch or existing["manager"]==selected)
-        version=compute_manager_version(repo_path,selected,branch)
+        version=compute_manager_version(repo_path,selected,sync_branch)
         report["integration"]=driver
         report["manager"]={"id":selected,"kind":"KSU-family","repository":sync_repo_url,
                            "source_role":manager_source_role,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
