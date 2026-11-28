@@ -282,7 +282,16 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         kbuild_root / "out/.config",
         src / "out/.config",
     ]
+    config_policy = advanced.get("kernel_config_policy","auto")
+    fragment_files = advanced.get("kernel_config_fragments",[])
+    config_overrides = dict(advanced.get("config_overrides",{}))
     original_config = next((p for p in source_configs if p.is_file() and p.stat().st_size > 0), None)
+    if config_policy == "defconfig":
+        original_config = None
+    elif config_policy == "fragment" and not fragment_files:
+        raise RuntimeError("kernel_config_policy=fragment requires at least one kernel_config_fragments entry.")
+    elif config_policy == "merge" and not (fragment_files or config_overrides):
+        raise RuntimeError("kernel_config_policy=merge requires at least one Kconfig override or config fragment.")
     if not original_config and not selected and not built_in_defconfig:
         (out / "DISCOVERY-ONLY.txt").write_text(
             "Source inspection completed. No provider .config and no unique ARM64 defconfig could be selected.\n"
@@ -352,7 +361,6 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
 
     # Guided Kconfig choices are applied through scripts/config, never by text replacement.
-    config_overrides = dict(advanced.get("config_overrides", {}))
     for symbol, value in config_overrides.items():
         action = "--enable" if value=="y" else "--module" if value=="m" else "--disable" if value=="n" else "--set-val"
         command = [str(config_script), "--file", str(config_file), action, symbol.removeprefix("CONFIG_")]
@@ -370,7 +378,6 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             action = "--enable" if value=="y" else "--disable"
             run([str(config_script),"--file",str(config_file),action,symbol],env=build_env,log=log)
 
-    fragment_files = advanced.get("kernel_config_fragments",[])
     for rel in fragment_files:
         fragment = (src/rel).resolve()
         if src.resolve() not in fragment.parents or not fragment.is_file():
@@ -474,6 +481,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "kernel_jobs":jobs,
         "kernel_lto":lto,
         "kernel_ccache":bool(advanced.get("kernel_ccache")),
+        "kernel_config_policy":config_policy,
         "kernel_config_fragments":fragment_files,
         "config_overrides":config_overrides,
     }
