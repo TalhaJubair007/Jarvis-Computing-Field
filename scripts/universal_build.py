@@ -779,6 +779,17 @@ def repair_generated_archives(task: str, out: Path, checks: dict) -> dict:
     return {"attempted":bool(repaired),"repairs":repaired}
 
 
+def record_unapplied_guided_options(metadata: dict, advanced_options: dict) -> dict:
+    unapplied=advanced_options.get("_unapplied_options",{}) if isinstance(advanced_options,dict) else {}
+    if unapplied:
+        metadata["guided_options_not_applied"]=unapplied
+        metadata.setdefault("build_warnings",[]).append(
+            "One or more guided settings were retained but not applied. See guided_options_not_applied for each value and reason; no unsupported override was silently assumed."
+        )
+        print("GUIDED OPTIONS NOT APPLIED:",json.dumps(unapplied,sort_keys=True))
+    return metadata
+
+
 def static_security_review(src: Path, out: Path):
     findings=[]
     patterns=[
@@ -869,6 +880,7 @@ def main():
             "message":"The provider ROM was preserved as the baseline reference. It contains compiled boot/kernel images, not the complete Linux kernel source required to apply source patches and rebuild. No fresh generic kernel was substituted.",
             "source_revision":source_meta.get("source_revision_or_digest","unknown")
         }
+        record_unapplied_guided_options(metadata,args.advanced_options_data)
         manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
         if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
         metadata["recovery_reports"] = [p.name for p in sorted(out.glob("recovery-*.json"))]
@@ -887,6 +899,7 @@ def main():
     print("Detected build type:",task)
     print("Project root:",project)
     metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown"),"advanced_options":args.advanced_options_data}
+    record_unapplied_guided_options(metadata,args.advanced_options_data)
     log=out/"build.log"
     if task=="kernel": metadata=kernel_build(project,out,args,log,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
