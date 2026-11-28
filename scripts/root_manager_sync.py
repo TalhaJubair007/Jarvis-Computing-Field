@@ -815,14 +815,34 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
         return {"status":"unavailable","reason":"Could not download selected CI artifact: "+str(exc)}
 
 
-def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dict:
+def download_release_apk(repo_api: str, artifact_dir: Path, manager: str, variant: str="") -> dict:
     if not repo_api: return {"status":"no-release-api"}
     try: release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
     except Exception as exc: return {"status":"release-unavailable","reason":str(exc)}
     assets=release.get("assets",[])
-    candidates=[a for a in assets if str(a.get("name","")).lower().endswith(".apk") and "debug" not in str(a.get("name","")).lower()]
+    candidates=[a for a in assets if str(a.get("name","")).lower().endswith(".apk")
+                and "debug" not in str(a.get("name","")).lower()
+                and "symbols" not in str(a.get("name","")).lower()]
     if not candidates: return {"status":"no-apk-asset","release":release.get("tag_name","")}
-    candidates.sort(key=lambda a:(("manager" not in a.get("name","").lower()),len(a.get("name",""))))
+    requested=str(variant or "").strip()
+    if requested in {"normal","spoofed"}:
+        tagged=[a for a in candidates if requested in str(a.get("name","")).lower()]
+        opposite="spoofed" if requested=="normal" else "normal"
+        if tagged:
+            candidates=tagged
+        elif any(opposite in str(a.get("name","")).lower() for a in candidates):
+            die("The requested "+requested+" manager variant is not present in the latest "+manager+" release. Available APKs: "+", ".join(str(a.get("name","")) for a in candidates))
+    elif requested:
+        exact=[a for a in candidates if str(a.get("name",""))==requested or str(a.get("name",""))==requested.removeprefix("asset:")]
+        if not exact:
+            die("The requested manager APK variant was not found. Available APKs: "+", ".join(str(a.get("name","")) for a in candidates))
+        candidates=exact
+    if len(candidates)>1:
+        named=[a for a in candidates if "manager" in str(a.get("name","")).lower()]
+        if len(named)==1: candidates=named
+        else:
+            names=", ".join(str(a.get("name","")) for a in candidates[:20])
+            die("Multiple installable manager APK variants were detected for "+manager+". Ask the user to choose one before building. Available variants: "+names)
     asset=candidates[0]
     digest=str(asset.get("digest",""))
     if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}",digest):
@@ -833,7 +853,7 @@ def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dic
     artifact_dir.mkdir(parents=True,exist_ok=True)
     target=artifact_dir/Path(asset["name"]).name
     target.write_bytes(data)
-    return {"status":"verified","release":release.get("tag_name",""),"asset":target.name,"sha256":actual,"path":str(target)}
+    return {"status":"verified","release":release.get("tag_name",""),"asset":target.name,"sha256":actual,"path":str(target),"variant":requested or "single-upstream-asset"}
 
 def extract_archive(data: bytes, destination: Path) -> None:
     destination.mkdir(parents=True,exist_ok=True)
@@ -876,7 +896,7 @@ def main():
     p.add_argument("--manager-url",default="")
     p.add_argument("--manager-ref",default="")
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
-    p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
+    p.add_argument("--manager-variant",default="",help="normal, spoofed, or exact published APK asset name when a manager offers multiple variants")
     p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
@@ -1056,6 +1076,10 @@ def main():
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2));return
 
+    if selected=="kernelsu-next" and a.manager_mode=="latest" and not a.manager_ref:
+        # The Jarvis KSU Next "latest" channel follows the maintainer CI stream;
+        # users may still pin an exact ref or choose latest-dev explicitly.
+        a.manager_mode="ci-latest"
     definition=MANAGERS.get(selected)
     if definition and custom_channel_override:
         definition=dict(definition)
@@ -1076,7 +1100,7 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
             if supplied_apk is None:
-                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected,a.manager_variant)
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
