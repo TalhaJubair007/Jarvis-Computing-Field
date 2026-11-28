@@ -463,7 +463,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
   const inventory = attachedFile ? [attachedFile] : uploadInventoryForPrompt(availableUploads);
   const prompt = [
     "You are Jarvis's autonomous Security Lab lead. One command is the whole brief: inspect available files, select the supported analysis and execute it.",
-    "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), source_file_id (string or empty), target_url (string or empty), focus (short string), authorized_scope (boolean).",
+    "Return ONLY one JSON object with keys: target_type (source, apk, web, local-lab), source_ref (string or empty), source_file_id (string or empty), target_url (string or empty), focus (short string), authorized_scope (boolean), advanced_options (optional object).",
     "Use apk for a validated Android APK; source for a repository or source archive; web for one HTTPS website/origin; local-lab when no accessible target exists or the user requests a local training lab.",
     "You may choose target_url only from the user request or verified search references in this turn. Never invent targets, URLs or authorization.",
     "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. An explicitly attached file is the primary target. Otherwise select a file only when its name/type/context clearly matches the user's goal or the user says uploaded/latest/this file.",
@@ -471,6 +471,7 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
     "Supported tests: source static review, APK structure/manifest/permission/signing plus JADX/Apktool decompilation, low-impact single-origin website header/TLS baseline, and harmless generated local training fixtures. Never claim exploitation, fuzzing, authenticated testing, crawling or penetration testing.",
     "For web mode, authorized_scope=true only when the user explicitly establishes ownership or permission. If unclear, ask one scope confirmation; never scan by assumption.",
     "Do not ask for tool selection or paths. Choose the closest safe profile.",
+    "advanced_options may contain a security object with depth (quick, standard, deep, forensic), max_files (100-50000), max_file_mb (1-20), decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence, web_timeout_seconds (3-15), and network_policy (offline, low-impact-authorized, disabled). Omit fields not explicitly requested; Autopilot keeps all supported baseline checks on. Recovery, report-schema validation and checksum verification cannot be disabled.",
     "Execution is not complete when a scanner exits. Validate the report schema, checksums and evidence; inspect tool failures; use the bounded recovery stage when a safe retry exists; rerun the affected analysis and revalidate. Report unresolved errors precisely rather than claiming success.",
     "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(inventory).slice(0,4500),
     "User request: " + redactBuildText(request).slice(0,4000)
@@ -481,6 +482,10 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request, a
   let plan;
   try { plan=extractJsonObject(raw); }
   catch { throw new Error("Jarvis's Security Lab brain could not create a valid plan. State the security goal in one sentence; paths and scanner choices are not needed."); }
+  const advancedOptions = plan.advanced_options && typeof plan.advanced_options === "object" && !Array.isArray(plan.advanced_options)
+    ? plan.advanced_options : {};
+  const advancedOptionsJson = JSON.stringify(advancedOptions);
+  if (advancedOptionsJson.length > 22000) throw new Error("Jarvis's guided Security Lab settings exceeded the safe size limit. No assessment was dispatched.");
 
   const allowed=new Set(["source","apk","web","local-lab"]);
   let targetType=String(plan.target_type||"local-lab").toLowerCase();
