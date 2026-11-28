@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
+from susfs_feature_options import resolve_feature_selection
+
 SKIP_DIRS = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 KSU_REPO = "https://github.com/pershoot/KernelSU-Next.git"
 KSU_BRANCH = "dev-susfs"
@@ -355,7 +357,7 @@ def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_
 def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
                                 android_version: str, requested_susfs_version: str,
                                 manager: str, report_root: Path,
-                                feature_report_path: Path) -> dict:
+                                feature_report_path: Path, requested_features: str = "recommended") -> dict:
     discovery_script=Path(__file__).with_name("feature_discovery.py")
     if not discovery_script.is_file():
         die("The cross-source feature discovery helper is missing. SUSFS will not fall back to an unversioned patch.")
@@ -428,6 +430,10 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     refreshed_kconfig=read_small(ksu_kconfig)
     if not re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",refreshed_kconfig):
         die("The final manager source still does not declare CONFIG_KSU_SUSFS. The build was blocked.")
+    try:
+        feature_selection=resolve_feature_selection(refreshed_kconfig,requested_features)
+    except ValueError as exc:
+        die(str(exc)+" The feature-selection request was not accepted.")
     susfs_header=read_small(kbuild/"include/linux/susfs.h")
     actual_version=parse_susfs_header(susfs_header)
     if actual_version and actual_version!=discovery["selected_version"]:
@@ -448,13 +454,15 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
         "manager_source_path":str(ksu_path),
         "manager_compatibility":compat,
         "config_symbols":sorted(set(re.findall(r"(?m)^\s*config\s+(KSU_SUSFS[A-Z0-9_]*)\s*$",refreshed_kconfig))),
+        "susfs_feature_selection":feature_selection,
         "installed_header_version":actual_version or "version macro not found",
         "discovery_report":str(feature_report_path),
         "message":"The supplied kernel tree and active root manager were preserved. The exact SUSFS kernel branch and manager-specific compatibility patch set were applied additively after version and source checks."
     }
 
 def apply_susfs(root: Path, version: str, android_version: str,
-                requested_susfs_version: str, manager: str, feature_report_path: Path) -> dict:
+                requested_susfs_version: str, manager: str, feature_report_path: Path,
+                requested_features: str = "recommended") -> dict:
     current=find_kernelsu(root)
     if not current["path"]:
         die("SUSFS was requested, but no root-manager kernel source is integrated. The manager sync stage must run first; no separate or stale manager was silently injected.")
@@ -462,7 +470,7 @@ def apply_susfs(root: Path, version: str, android_version: str,
     try:
         return apply_susfs_to_existing_ksu(
             root,current,version,android_version,requested_susfs_version,
-            manager,workspace,feature_report_path
+            manager,workspace,feature_report_path,requested_features
         )
     finally:
         shutil.rmtree(workspace,ignore_errors=True)
@@ -497,6 +505,7 @@ def main() -> None:
     parser.add_argument("--kernel-version", default="")
     parser.add_argument("--android-version", default="")
     parser.add_argument("--susfs-version", default="latest")
+    parser.add_argument("--susfs-features", default="recommended", help="recommended, all, none, or comma-separated detected KSU_SUSFS_* options")
     parser.add_argument("--manager", default="kernelsu-next")
     parser.add_argument("--output", required=True)
     parser.add_argument("--apply", action="store_true")
@@ -519,7 +528,7 @@ def main() -> None:
             report["changes"].append(apply_susfs(
                 Path(plan["source_root"]), plan["kernel_version_detected"],
                 args.android_version, args.susfs_version, manager,
-                out.parent/"susfs-feature-discovery.json"
+                out.parent/"susfs-feature-discovery.json", args.susfs_features
             ))
         else:
             report["changes"].append({"status": "planned", "feature": "SUSFS"})
