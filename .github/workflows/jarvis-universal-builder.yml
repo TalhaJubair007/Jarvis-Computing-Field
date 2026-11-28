@@ -363,7 +363,14 @@ jobs:
           if [[ "$TASK" == "kernel" ]]; then
             if [[ "$MODE" == "inspect" ]]; then
               echo "Inspect mode is read-only: manager downloads, source rewiring and SUSFS patching are skipped."
-              python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py --source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER" --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE" --manager-variant "$ROOT_MANAGER_VARIANT" --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL" --susfs-enabled --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json"
+              INSPECT_MANAGER_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
+                --manager-url "$ROOT_MANAGER_URL" --manager-ref "$ROOT_MANAGER_REF" --manager-mode "$ROOT_MANAGER_MODE"
+                --manager-variant "$ROOT_MANAGER_VARIANT" --ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"
+                --inspect-only --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
+              if [[ "$SUSFS_ENABLED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
+                INSPECT_MANAGER_ARGS+=(--susfs-enabled)
+              fi
+              python3 scripts/recovery_engine.py --context root-manager-inspection --log "$RUNNER_TEMP/prep-reports/root-manager-inspection.log" --report "$RUNNER_TEMP/prep-reports/recovery-root-manager-inspection.json" --retries 1 -- python3 scripts/root_manager_sync.py "${INSPECT_MANAGER_ARGS[@]}"
               python3 - "$RUNNER_TEMP/prep-reports/kernel-adaptation.json" "$SUSFS_ENABLED" "$PROJECT_BRIEF" <<'PY'
           import json,re,sys,pathlib
           requested=str(sys.argv[2]).lower()=="true" or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",sys.argv[3]))
