@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Synchronize and integrate Android root-manager implementations additively.
+
+KSU-family implementations use a kernel-side Kconfig/Makefile integration.
+APatch and Magisk are boot-image manager/tooling paths, not CONFIG_KSU drivers.
+Custom setup scripts are parsed for source URLs; remote shell code is never run.
+"""
+from __future__ import annotations
+import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+from pathlib import Path
+
+MANAGERS = {
+    "kernelsu-next": {"repo":"https://github.com/KernelSU-Next/KernelSU-Next.git","api":"https://api.github.com/repos/KernelSU-Next/KernelSU-Next","branch":"dev","kernel":"kernel","kind":"ksu","susfs":"native-or-external"},
+    "kernelsu": {"repo":"https://github.com/tiann/KernelSU.git","api":"https://api.github.com/repos/tiann/KernelSU","branch":"main","kernel":"kernel","kind":"ksu","susfs":"external-enable-patch"},
+    "bakasu": {"repo":"https://github.com/Baka-SU/BakaSU.git","api":"https://api.github.com/repos/Baka-SU/BakaSU","branch":"main","kernel":"kernel","kind":"ksu","susfs":"native"},
+    "sukisu-ultra": {"repo":"https://github.com/SukiSU-Ultra/SukiSU-Ultra.git","api":"https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra","branch":"main","kernel":"kernel","kind":"ksu","susfs":"native"},
+    "kowsu": {"repo":"https://github.com/KOWX712/KernelSU.git","api":"https://api.github.com/repos/KOWX712/KernelSU","branch":"master","kernel":"kernel","kind":"ksu","susfs":"incompatible"},
+    "finasu": {"repo":"https://github.com/LyraVoid/FinaSU.git","api":"https://api.github.com/repos/LyraVoid/FinaSU","branch":"master","kernel":"kernel","kind":"ksu","susfs":"native"},
+    "apatch": {"repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch","branch":"main","kernel":"","kind":"boot-image","engine":"https://github.com/bmax121/KernelPatch.git","engine_api":"https://api.github.com/repos/bmax121/KernelPatch"},
+    "magisk": {"repo":"https://github.com/topjohnwu/Magisk.git","api":"https://api.github.com/repos/topjohnwu/Magisk","branch":"master","kernel":"","kind":"boot-image"},
+    "kernelpatch": {"repo":"https://github.com/bmax121/KernelPatch.git","api":"https://api.github.com/repos/bmax121/KernelPatch","branch":"main","kernel":"","kind":"kpm-engine"},
+}
+ALIASES = {
+    "next":"kernelsu-next","ksun":"kernelsu-next","kernel-su-next":"kernelsu-next",
+    "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-ultra","sukisu-u":"sukisu-ultra",
+    "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
+}
+KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
+
+def die(message: str) -> None:
+    raise SystemExit("ROOT MANAGER ERROR: " + message)
+
+def run(command: list[str], cwd: Path|None=None, timeout: int=240) -> subprocess.CompletedProcess:
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+def read_json_url(url: str, limit: int=5*1024*1024) -> dict:
+    req=urllib.request.Request(url,headers={"User-Agent":"Jarvis-Builder/1.0","Accept":"application/vnd.github+json"})
+    with urllib.request.urlopen(req,timeout=45) as response:
+        data=response.read(limit+1)
+    if len(data)>limit: die("Upstream metadata response exceeded its size limit.")
+    return json.loads(data.decode("utf-8"))
+
+def validate_public_url(value: str) -> str:
+    try:
+        u=urllib.parse.urlsplit(value.strip())
+        port=u.port
+    except Exception:
+        die("The manager URL is malformed.")
+    if u.scheme!="https" or not u.hostname or u.username or u.password or port not in (None,443):
+        die("Manager links must use public HTTPS without embedded credentials.")
+    host=u.hostname.rstrip(".").lower()
+    try:
+        ip=ipaddress.ip_address(host)
+        if not ip.is_global: die("Private or reserved manager URLs are not allowed.")
+    except ValueError:
+        try:
+            records=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+            if not records or any(not ipaddress.ip_address(x[4][0].split("%")[0]).is_global for x in records):
+                die("Manager URL resolves to a private or reserved network.")
+        except OSError as exc:
+            die("Manager hostname could not be resolved: "+str(exc))
+    return u.geturl()
+
+def request_download(url: str, limit: int=256*1024*1024) -> tuple[bytes,str]:
+    url=validate_public_url(url)
+    req=urllib.request.Request(url,headers={"User-Agent":"Jarvis-Builder/1.0"})
+    try:
+        with urllib.request.urlopen(req,timeout=90) as response:
+            final=validate_public_url(response.geturl())
+            data=response.read(limit+1)
+    except (urllib.error.URLError,TimeoutError,OSError) as exc:
+        die("Could not download manager file: "+str(exc))
+    if len(data)>limit: die("Manager file exceeds the 256 MiB intake limit.")
+    return data,final
+
+def normalize_manager(name: str) -> str:
+    key=re.sub(r"[^a-z0-9]+","-",name.lower()).strip("-")
+    return ALIASES.get(key,key)
+
+def repo_from_url(value: str) -> tuple[str,str]:
+    u=urllib.parse.urlsplit(validate_public_url(value))
+    if u.hostname not in {"github.com","www.github.com"}: return "",""
+    parts=[x for x in u.path.split("/") if x]
+    if len(parts)<2: return "",""
+    owner,repo=parts[0],re.sub(r"\.git$","",parts[1])
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+",owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+",repo): return "",""
+    ref=""
+    if len(parts)>=4 and parts[2] in {"tree","commit","releases","tag"}: ref=parts[3]
+    return owner+"/"+repo,"https://github.com/"+owner+"/"+repo+".git"+("|"+ref if ref else "")
+
+def parse_setup_helper(text: str) -> tuple[str,str]:
+    if len(text)>1_000_000: die("The setup helper is too large to inspect.")
+    patterns=[
+        r"""git\s+clone\s+(?:--[^\s]+\s+)*["']?(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)[\"'\s]""",
+        r"""git\s+clone\s+(?:--[^\s]+\s+)*["']?(https://gitlab\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)[\"'\s]"""
+    ]
+    repo=""
+    for pattern in patterns:
+        m=re.search(pattern,text)
+        if m: repo=m.group(1);break
+    ref=""
+    for pattern in (r"""git\s+checkout\s+["']?([A-Za-z0-9._/-]+)["']?""",r"""git\s+clone[^\n]*--branch\s+["']?([A-Za-z0-9._/-]+)"""):
+        m=re.search(pattern,text)
+        if m and ".." not in m.group(1) and m.group(1) not in {"HEAD","FETCH_HEAD"}:
+            ref=m.group(1);break
+    if not repo: die("The linked helper does not contain a recognizable manager Git repository. Jarvis will not execute an arbitrary remote setup.sh. Provide its repository or a patch/archive.")
+    return repo,ref
+
+def default_branch(repo_api: str, configured: str) -> str:
+    if repo_api:
+        try:
+            return str(read_json_url(repo_api).get("default_branch") or configured)
+        except Exception:
+            pass
+    return configured
+
+def resolve_ref(repo_url: str, repo_api: str, configured_branch: str, requested_ref: str, mode: str) -> tuple[str,str,str]:
+    if requested_ref:
+        return requested_ref,"user-specified",""
+    if mode=="latest-dev":
+        return configured_branch,"latest-default-branch",""
+    if repo_api and mode=="latest":
+        try:
+            release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
+            tag=str(release.get("tag_name") or "")
+            if tag: return tag,"latest-stable-release",str(release.get("published_at") or "")
+        except Exception:
+            pass
+    branch=default_branch(repo_api,configured_branch)
+    return branch,"latest-default-branch",""
+
+def repo_remote(repo_path: Path) -> str:
+    p=run(["git","-C",str(repo_path),"remote","get-url","origin"],timeout=20)
+    return p.stdout.strip() if p.returncode==0 else ""
+
+def git_root_for(path: Path) -> Path|None:
+    current=path.resolve()
+    for parent in (current,*current.parents):
+        if (parent/".git").exists(): return parent
+    return None
+
+def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str, mode: str, destination: Path) -> dict:
+    selected,source,published=resolve_ref(repo_url,repo_api,branch,requested_ref,mode)
+    if destination.exists():
+        if not (destination/".git").exists():
+            die("The manager destination exists but is not a Git checkout. It was preserved: "+str(destination))
+        remote=repo_remote(destination)
+        if remote.rstrip(".git")!=repo_url.rstrip(".git"):
+            die("The existing manager checkout points at "+remote+", not the requested upstream "+repo_url+". It was preserved.")
+        status=run(["git","-C",str(destination),"status","--porcelain"],timeout=30)
+        if status.returncode or status.stdout.strip():
+            die("The existing manager checkout contains provider changes. They were preserved; automatic hard-reset is forbidden. Commit or provide a clean upstream manager source before syncing.")
+        fetch=run(["git","-C",str(destination),"fetch","--tags","--prune","origin"],timeout=300)
+        if fetch.returncode: die("Manager fetch failed: "+(fetch.stderr or fetch.stdout)[-1200:])
+        checkout=run(["git","-C",str(destination),"checkout","--detach",selected],timeout=120)
+        if checkout.returncode: die("Could not check out manager ref "+selected+": "+(checkout.stderr or checkout.stdout)[-1200:])
+        commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
+        return {"path":str(destination),"ref":selected,"ref_source":source,"commit":commit,"published_at":published,"synced":True,"updated_existing_checkout":True}
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    clone=run(["git","clone","--filter=blob:none","--no-checkout",repo_url,str(destination)],timeout=360)
+    if clone.returncode: die("Could not clone manager source "+repo_url+": "+(clone.stderr or clone.stdout)[-1400:])
+    fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin",selected],timeout=300)
+    if fetch.returncode:
+        fetch=run(["git","-C",str(destination),"fetch","--depth=1","origin","refs/heads/"+selected+":refs/remotes/origin/"+selected],timeout=240)
+    if fetch.returncode: die("Could not fetch selected manager ref "+selected+": "+(fetch.stderr or fetch.stdout)[-1400:])
+    checkout=run(["git","-C",str(destination),"checkout","--detach","FETCH_HEAD"],timeout=120)
+    if checkout.returncode: die("Could not check out selected manager ref: "+(checkout.stderr or checkout.stdout)[-1200:])
+    commit=run(["git","-C",str(destination),"rev-parse","HEAD"],timeout=30).stdout.strip()
+    return {"path":str(destination),"ref":selected,"ref_source":source,"commit":commit,"published_at":published,"synced":True,"updated_existing_checkout":False}
+
+def find_kernel_root(source: Path) -> Path:
+    candidates=[]
+    for base,dirs,names in os.walk(source):
+        rel=Path(base).relative_to(source)
+        if len(rel.parts)>6: dirs[:]=[];continue
+        dirs[:]=[d for d in dirs if d not in {".git",".repo","out","build","node_modules",".jarvis-root-managers"}]
+        p=Path(base)
+        if "Makefile" in names and any((p/x).is_dir() for x in ("arch/arm64/configs","common/arch/arm64/configs","aosp/arch/arm64/configs")):
+            score=10+(5 if (p/"drivers/Kconfig").is_file() else 0)+(2 if p==source else 0)
+            candidates.append((score,-len(rel.parts),p))
+    if not candidates: die("No Android ARM64 kernel source root was found. A ROM/boot image is not kernel source.")
+    candidates.sort(reverse=True,key=lambda x:(x[0],x[1]))
+    top=candidates[0]
+    if len([x for x in candidates if x[:2]==top[:2]])>1: die("Multiple kernel roots were found. No arbitrary root was selected.")
+    return top[2]
+
+def find_existing(root: Path) -> dict:
+    for relative in ("common/drivers/kernelsu","drivers/kernelsu","aosp/drivers/kernelsu"):
+        link=root/relative
+        if not link.exists() and not link.is_symlink(): continue
+        resolved=link.resolve()
+        gitroot=git_root_for(resolved)
+        remote=repo_remote(gitroot) if gitroot else ""
+        identity=(str(resolved)+" "+remote).lower()
+        manager="kernelsu-next" if "kernelsu-next" in identity else (
+            "sukisu-ultra" if "sukisu" in identity else (
+            "bakasu" if "bakasu" in identity else (
+            "kowsu" if "kowsu" in identity else (
+            "finasu" if "finasu" in identity else "kernelsu"))))
+        return {"path":str(link),"resolved":str(resolved),"is_symlink":link.is_symlink(),"git_root":str(gitroot) if gitroot else "",
+                "remote":remote,"manager":manager,"manager_commit":run(["git","-C",str(gitroot),"rev-parse","HEAD"]).stdout.strip() if gitroot else ""}
+    return {"path":"","resolved":"","is_symlink":False,"git_root":"","remote":"","manager":"none","manager_commit":""}
+
+def find_drivers(root: Path) -> Path:
+    for relative in ("common/drivers","drivers","aosp/drivers"):
+        p=root/relative
+        if (p/"Makefile").is_file() and (p/"Kconfig").is_file(): return p
+    die("Kernel source has no drivers/Makefile and drivers/Kconfig pair.")
+
+def locate_manager_kernel(repo_path: Path, subdir: str) -> Path:
+    if subdir:
+        candidates=[repo_path/subdir,repo_path/"kernel",repo_path/"drivers/kernelsu"]
+        for p in candidates:
+            if (p/"Kconfig").is_file() and (p/"Makefile").is_file(): return p
+    candidates=[]
+    for p in repo_path.rglob("Kconfig"):
+        if ".git" in p.parts or len(p.relative_to(repo_path).parts)>7: continue
+        text=p.read_text(encoding="utf-8",errors="ignore")
+        if re.search(r"(?m)^\s*config\s+KSU\s*$",text) and (p.parent/"Makefile").is_file():
+            candidates.append(p.parent)
+    if len(candidates)==1: return candidates[0]
+    die("Manager source has no unique kernel Kconfig/Makefile integration. Provider source was preserved.")
+
+def wire_kernel_manager(root: Path, kernel_source: Path, manager: str) -> dict:
+    drivers=find_drivers(root)
+    link=drivers/"kernelsu"
+    previous={"state":"absent"}
+    if link.is_symlink():
+        previous={"state":"symlink","target":str(link.resolve())}
+        if link.resolve()!=kernel_source.resolve():
+            existing=link.resolve()
+            # Only retarget Jarvis-managed links; provider-owned integration is preserved.
+            if ".jarvis-root-managers" not in str(existing):
+                die("Provider already has a non-Jarvis KernelSU integration at "+str(link)+". It was not replaced.")
+            link.unlink()
+            link.symlink_to(os.path.relpath(kernel_source,drivers),target_is_directory=True)
+    elif link.exists():
+        if not link.is_dir(): die("drivers/kernelsu is a file; it was preserved.")
+        old_backup=root/".jarvis-root-manager-backups"/"provider-kernelsu"
+        if old_backup.exists(): die("A provider manager backup already exists; refusing a second move.")
+        old_backup.parent.mkdir(parents=True,exist_ok=True)
+        shutil.move(str(link),str(old_backup))
+        previous={"state":"provider-directory-backed-up","backup":str(old_backup.relative_to(root))}
+        link.symlink_to(os.path.relpath(kernel_source,drivers),target_is_directory=True)
+    else:
+        link.symlink_to(os.path.relpath(kernel_source,drivers),target_is_directory=True)
+
+    makefile=drivers/"Makefile"
+    make_text=makefile.read_text(encoding="utf-8",errors="ignore")
+    pattern=re.compile(r"(?m)^\s*obj-\$\(CONFIG_[A-Z0-9_]+\)\s*\+=\s*kernelsu/?\s*$")
+    entries=pattern.findall(make_text)
+    if entries and not any("CONFIG_KSU" in entry for entry in entries):
+        die("Provider Makefile already wires kernelsu through a different config. Existing rule preserved.")
+    if not entries:
+        makefile.write_text(make_text.rstrip()+"\n\n# Jarvis root manager integration: "+manager+"\nobj-$(CONFIG_KSU) += kernelsu/\n",encoding="utf-8")
+
+    kconfig=drivers/"Kconfig"
+    text=kconfig.read_text(encoding="utf-8",errors="ignore")
+    include='source "drivers/kernelsu/Kconfig"'
+    if include not in text:
+        if "endmenu" in text:
+            pos=text.rfind("endmenu")
+            text=text[:pos]+include+"\n\n"+text[pos:]
+        else:
+            text=text.rstrip()+"\n"+include+"\n"
+        kconfig.write_text(text,encoding="utf-8")
+    upstream=(kernel_source/"Kconfig").read_text(encoding="utf-8",errors="ignore")
+    if not re.search(r"(?m)^\s*config\s+KSU\s*$",upstream):
+        die("The selected manager source does not declare CONFIG_KSU. Integration refused.")
+    return {"manager":manager,"drivers":str(drivers.relative_to(root)),"manager_kernel_source":str(kernel_source.relative_to(root)),
+            "symlink":str(link.relative_to(root)),"previous_provider_integration":previous,"additive":True}
+
+def stabilize_next_kbuild(kernel_source: Path) -> dict:
+    """Avoid KernelSU-Next's pre-config parse-time error during mrproper."""
+    path=kernel_source/"Kbuild"
+    if not path.is_file(): return {"status":"not-needed","reason":"No Kbuild guard file."}
+    content=path.read_text(encoding="utf-8",errors="ignore")
+    error='$(error "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")'
+    warning='$(warning "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")'
+    if error in content:
+        path.write_text(content.replace(error,warning),encoding="utf-8")
+        return {"status":"adapted","change":"Demoted pre-config Kbuild guard from error to warning; final config verification remains mandatory."}
+    return {"status":"not-needed","reason":"Upstream guard has changed or is absent."}
+
+def compute_manager_version(repo_path: Path, manager: str, branch: str) -> dict:
+    kbuild=repo_path/"kernel/Kbuild"
+    if not kbuild.is_file() or "BASE_BRANCH" not in kbuild.read_text(encoding="utf-8",errors="ignore"):
+        return {"status":"not-applicable"}
+    if (repo_path/".git/shallow").exists():
+        fetch=run(["git","-C",str(repo_path),"fetch","--unshallow","--tags","origin"],timeout=600)
+        if fetch.returncode:
+            return {"status":"unable-to-unshallow","message":"Build will fail if the detached-checkout KSU version heuristic is used."}
+    base=run(["git","-C",str(repo_path),"merge-base","HEAD","refs/remotes/origin/"+branch],timeout=90)
+    base_commit=base.stdout.strip() if base.returncode==0 else ""
+    if not base_commit: return {"status":"unresolved"}
+    count=run(["git","-C",str(repo_path),"rev-list","--count",base_commit],timeout=90)
+    if count.returncode or not count.stdout.strip().isdigit(): return {"status":"unresolved"}
+    version_code=30000+int(count.stdout.strip())
+    version_tag=run(["git","-C",str(repo_path),"describe","--tags","--abbrev=0",base_commit],timeout=45)
+    tag=version_tag.stdout.strip() if version_tag.returncode==0 else "unknown"
+    contents=kbuild.read_text(encoding="utf-8",errors="ignore")
+    if "# CI: deterministic KSU_VERSION" not in contents:
+        contents += "\n# CI: deterministic KSU_VERSION (Jarvis root-manager sync)\nKSU_VERSION := "+str(version_code)+"\nKSU_VERSION_TAG := \""+tag+"\"\n"
+        kbuild.write_text(contents,encoding="utf-8")
+    return {"status":"pinned","version_code":version_code,"base_commit":base_commit,"tag":tag,"upstream_branch":branch}
+
+def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dict:
+    if not repo_api: return {"status":"no-release-api"}
+    try: release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
+    except Exception as exc: return {"status":"release-unavailable","reason":str(exc)}
+    assets=release.get("assets",[])
+    candidates=[a for a in assets if str(a.get("name","")).lower().endswith(".apk") and "debug" not in str(a.get("name","")).lower()]
+    if not candidates: return {"status":"no-apk-asset","release":release.get("tag_name","")}
+    candidates.sort(key=lambda a:(("manager" not in a.get("name","").lower()),len(a.get("name",""))))
+    asset=candidates[0]
+    digest=str(asset.get("digest",""))
+    if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}",digest):
+        return {"status":"skipped-unverified","asset":asset.get("name",""),"reason":"No upstream SHA-256 digest was published; APK was not bundled."}
+    data,_=request_download(asset["browser_download_url"],120*1024*1024)
+    actual=hashlib.sha256(data).hexdigest()
+    if actual.lower()!=digest.split(":",1)[1].lower(): die("Manager APK checksum mismatch.")
+    artifact_dir.mkdir(parents=True,exist_ok=True)
+    target=artifact_dir/Path(asset["name"]).name
+    target.write_bytes(data)
+    return {"status":"verified","release":release.get("tag_name",""),"asset":target.name,"sha256":actual,"path":str(target)}
+
+def extract_archive(data: bytes, destination: Path) -> None:
+    destination.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(__import__("io").BytesIO(data)) as z:
+        for item in z.infolist():
+            p=Path(item.filename)
+            if p.is_absolute() or ".." in p.parts: die("Manager archive contains an unsafe path.")
+            target=(destination/p).resolve()
+            if destination.resolve()!=target and destination.resolve() not in target.parents: die("Manager archive escapes its extraction root.")
+            if item.is_dir(): target.mkdir(parents=True,exist_ok=True);continue
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with z.open(item) as src,target.open("wb") as out: shutil.copyfileobj(src,out,1024*1024)
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--source",required=True)
+    p.add_argument("--manager",default="auto",choices=["auto","none",*MANAGERS.keys(),"custom"])
+    p.add_argument("--manager-url",default="")
+    p.add_argument("--manager-ref",default="")
+    p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev"])
+    p.add_argument("--manager-file",default="")
+    p.add_argument("--artifact-dir",default="")
+    p.add_argument("--output",required=True)
+    p.add_argument("--allow-manager-switch",action="store_true")
+    a=p.parse_args()
+    source=Path(a.source).resolve()
+    if not source.is_dir(): die("Kernel source directory does not exist.")
+    report_path=Path(a.output).resolve()
+    report_path.parent.mkdir(parents=True,exist_ok=True)
+    artifact_dir=Path(a.artifact_dir).resolve() if a.artifact_dir else report_path.parent/"root-managers"
+    report={"tool":"Jarvis Root Manager Synchronizer","schema_version":2,"provider_source_preserved":True,
+            "requested_manager":a.manager,"requested_ref":a.manager_ref or a.manager_mode,"manager":{},
+            "integration":{},"manager_apk":{},"notes":[]}
+    root=find_kernel_root(source)
+    report["kernel_root"]=str(root.relative_to(source))
+    existing=find_existing(root)
+    report["existing_provider_manager"]=existing
+    selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
+    custom_repo=""
+    custom_ref=""
+    helper_path=a.manager_file
+    if a.manager_url:
+        url=validate_public_url(a.manager_url)
+        path=urllib.parse.urlsplit(url).path.lower()
+        guessed,repo_url=repo_from_url(url)
+        if path.endswith(".patch"):
+            data,_=request_download(url,8*1024*1024)
+            patch_dir=source/".jarvis-root-manager-patches"
+            patch_dir.mkdir(parents=True,exist_ok=True)
+            patch_file=patch_dir/"user-root-manager.patch"
+            patch_file.write_bytes(data)
+            forward=run(["patch","--batch","--forward","--dry-run","-p1","-i",str(patch_file)],cwd=root,timeout=90)
+            if forward.returncode:
+                reverse=run(["patch","--batch","--reverse","--dry-run","-p1","-i",str(patch_file)],cwd=root,timeout=90)
+                if reverse.returncode: die("The linked manager patch conflicts with this provider kernel. It was not applied.")
+                report["integration"]={"status":"already-applied","patch":patch_file.name}
+            else:
+                apply=run(["patch","--batch","--forward","-p1","-i",str(patch_file)],cwd=root,timeout=120)
+                if apply.returncode: die("Manager patch passed dry-run but failed to apply: "+apply.stderr[-1000:])
+                report["integration"]={"status":"applied","patch":patch_file.name}
+            report["manager"]={"id":"custom-patch","source_url":re.sub(r"\?.*$","?[redacted]",url)}
+            report["result"]=report["integration"]["status"]
+            report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+            print(json.dumps(report,indent=2));return
+        if path.endswith((".sh",".bash")) or (urllib.parse.urlsplit(url).hostname or "").lower()=="raw.githubusercontent.com":
+            data,final=request_download(url,2*1024*1024)
+            custom_repo,custom_ref=parse_setup_helper(data.decode("utf-8","replace"))
+            guessed,repo_url=repo_from_url(custom_repo)
+            if guessed:
+                custom_repo=repo_url.split("|")[0]
+                if not a.manager_ref: a.manager_ref=custom_ref
+            if selected in {"auto","none","custom"}:
+                low=custom_repo.lower()
+                selected=next((x for x in MANAGERS if x in low), "custom")
+            report["notes"].append("The linked setup helper was parsed for its repository/ref; its shell code was never executed.")
+        elif guessed:
+            custom_repo=repo_url.split("|")[0]
+            if "|" in repo_url and not a.manager_ref: a.manager_ref=repo_url.split("|")[1]
+            if selected in {"auto","none"}:
+                low=guessed.lower()
+                selected=next((x for x in MANAGERS if x in low), "custom")
+        else:
+            data,final=request_download(url)
+            if not zipfile.is_zipfile(__import__("io").BytesIO(data)):
+                die("A linked manager file must be a ZIP source archive, .patch or a reviewable setup.sh. Unsupported binary files are not treated as kernel source.")
+            tmp=Path(tempfile.mkdtemp(prefix="jarvis-manager-"))
+            extract_archive(data,tmp)
+            alternatives=[f.parent for f in tmp.rglob("Kconfig") if f.name=="Kconfig" and (f.parent/"Makefile").is_file() and re.search(r"(?m)^\s*config\s+KSU\s*$",f.read_text(encoding="utf-8",errors="ignore"))]
+            if len(alternatives)!=1: die("Manager archive does not expose one unique KSU kernel integration directory.")
+            custom_repo="archive:"+str(alternatives[0])
+            selected=selected if selected not in {"auto","none"} else "custom"
+            report["notes"].append("Manager source archive was inspected and staged locally.")
+    if helper_path:
+        helper=Path(helper_path)
+        if not helper.is_file(): die("The specified manager helper file does not exist.")
+        if helper.suffix.lower()==".patch":
+            patch_dir=source/".jarvis-root-manager-patches";patch_dir.mkdir(parents=True,exist_ok=True)
+            target=patch_dir/helper.name;shutil.copy2(helper,target)
+            forward=run(["patch","--batch","--forward","--dry-run","-p1","-i",str(target)],cwd=root,timeout=90)
+            if forward.returncode:
+                reverse=run(["patch","--batch","--reverse","--dry-run","-p1","-i",str(target)],cwd=root,timeout=90)
+                if reverse.returncode:die("Local manager patch conflicts; provider files were not changed.")
+                state="already-applied"
+            else:
+                apply=run(["patch","--batch","--forward","-p1","-i",str(target)],cwd=root,timeout=120)
+                if apply.returncode:die("Local manager patch failed to apply.")
+                state="applied"
+            report["integration"]={"status":state,"patch":helper.name}
+            report["result"]=state
+            report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+            print(json.dumps(report,indent=2));return
+        if helper.suffix.lower() in {".sh",".bash"}:
+            custom_repo,custom_ref=parse_setup_helper(helper.read_text(encoding="utf-8",errors="replace"))
+            if not a.manager_ref:a.manager_ref=custom_ref
+            selected=selected if selected not in {"auto","none"} else "custom"
+
+    if selected=="auto":
+        selected=existing["manager"] if existing["manager"]!="none" else "none"
+        if selected=="none":
+            report["manager"]={"id":"none","status":"no-manager-requested-and-none-found"}
+            report["result"]="unchanged"
+            report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+            print(json.dumps(report,indent=2));return
+    if selected=="none":
+        report["manager"]={"id":"none","status":"none-requested"}
+        report["notes"].append("Existing provider root integration was retained; Jarvis never silently removes a provider manager.")
+        report["result"]="preserved"
+        report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print(json.dumps(report,indent=2));return
+
+    definition=MANAGERS.get(selected)
+    if selected=="custom" and not custom_repo: die("Custom manager mode requires a Git repository URL, archive, setup helper or patch.")
+    repo_url=custom_repo or (definition["repo"] if definition else "")
+    repo_api=definition["api"] if definition and not custom_repo else ""
+    branch=definition.get("branch","main") if definition else "main"
+    kernel_subdir=definition.get("kernel","kernel") if definition else "kernel"
+    kind=definition.get("kind","ksu") if definition else "ksu"
+    if repo_url.startswith("archive:"):
+        manager_path=Path(repo_url.split(":",1)[1])
+        sync={"path":str(manager_path),"ref":"user-archive","commit":"","synced":True,"updated_existing_checkout":False}
+    elif kind=="boot-image" or kind=="kpm-engine":
+        repo_path=source/".jarvis-root-managers"/selected
+        sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
+        report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
+        if kind=="boot-image":
+            report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+            report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
+        else:
+            report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
+        report["result"]="synced-tooling"
+        report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print(json.dumps(report,indent=2));return
+    else:
+        repo_path=source/".jarvis-root-managers"/selected
+        sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
+        manager_kernel=locate_manager_kernel(repo_path,kernel_subdir)
+        if selected=="kernelsu-next":
+            tweak=stabilize_next_kbuild(manager_kernel)
+            report["manager"]["kernelsu_next_build_compatibility"]=tweak
+        driver=wire_kernel_manager(root,manager_kernel,selected)
+        version=compute_manager_version(repo_path,selected,branch)
+        report["integration"]=driver
+        report["manager"]={"id":selected,"kind":"KSU-family","repository":repo_url,**sync,"kernel_source":str(manager_kernel.relative_to(repo_path)),
+                           "version_metadata":version,"susfs_support":"detected-by-feature-adapter"}
+        report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+        if existing["manager"] not in {"none",selected}:
+            report["notes"].append("The active root-manager link was explicitly switched to "+selected+". Previous provider manager source remains preserved at its original path or Jarvis backup.")
+        report["result"]="synced-and-integrated"
+    report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+    print(json.dumps(report,indent=2))
+
+if __name__=="__main__":
+    try: main()
+    except Exception as exc:
+        print("ROOT MANAGER SYNC FAILED:",str(exc),file=sys.stderr)
+        raise SystemExit(1)
