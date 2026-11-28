@@ -642,6 +642,46 @@ input:focus,textarea:focus,select:focus{border-color:rgba(157,193,255,.62);box-s
 <div class="field"><label for="cloudAdvancedOptions">Advanced options JSON (optional)</label><textarea id="cloudAdvancedOptions" rows="4" maxlength="16000" placeholder='{"kernel":{"toolchain":"auto","jobs":4},"manager":{"implementation":"kernelsu-next"}}'></textarea></div>
 </div>
 </details>
+<details class="builder-advanced" id="cloudIntegrationHelpers">
+<summary>Root manager and SUSFS integration helpers</summary>
+<div class="muted">These controls apply to kernel builds. Autopilot detects existing integrations and preserves them by default. Pick a manager only when you intend to add or switch the kernel's root implementation.</div>
+<div class="grid module-grid">
+<div class="field"><label for="cloudRootManager">Root manager / integration</label><select id="cloudRootManager">
+<option value="auto">Auto-detect / preserve existing</option>
+<option value="none">No new manager integration</option>
+<option value="kernelsu-next">KernelSU Next · KSU kernel driver</option>
+<option value="kernelsu">KernelSU · KSU kernel driver</option>
+<option value="bakasu">BakaSU · KSU-family driver</option>
+<option value="sukisu-nova">SukiSU Nova · KSU-family driver</option>
+<option value="kowsu">KOWSU · KSU-family driver</option>
+<option value="finasu">FinaSU · KSU-family driver (requires SUSFS)</option>
+<option value="apatch">APatch · boot-image manager</option>
+<option value="magisk">Magisk · boot-image manager</option>
+<option value="kernelpatch">KernelPatch · KPM engine</option>
+<option value="custom">Custom KSU-compatible source</option>
+</select></div>
+<div class="field"><label for="cloudManagerMode">Manager release channel</label><select id="cloudManagerMode">
+<option value="auto">Autopilot / preserve guided setting</option>
+<option value="latest">Latest stable release</option>
+<option value="latest-dev">Latest development branch</option>
+<option value="ci-latest">Latest verified CI build</option>
+</select></div>
+<div class="field" id="cloudManagerVariantField"><label for="cloudManagerVariant">KernelSU Next CI variant</label><select id="cloudManagerVariant"><option value="auto">Autopilot (Spoofed recommended)</option><option value="spoofed">Spoofed</option><option value="normal">Normal</option></select></div>
+<div class="field"><label for="cloudManagerSwitchPolicy">Existing manager policy</label><select id="cloudManagerSwitchPolicy"><option value="auto">Preserve existing by default</option><option value="preserve">Preserve existing integration</option><option value="replace">Replace only after explicit selection</option><option value="never-switch">Never switch an existing manager</option></select></div>
+<div class="field"><label for="cloudManagerSourceUrl">Custom manager source / release helper URL</label><input id="cloudManagerSourceUrl" maxlength="700" placeholder="Optional public HTTPS Git, archive, release or maintainer helper"></div>
+<div class="field"><label for="cloudManagerCiChannel">Manager CI / Telegram channel</label><input id="cloudManagerCiChannel" maxlength="500" placeholder="Optional, e.g. https://t.me/ksunext_ci"></div>
+</div>
+<div class="notice" id="cloudManagerCapabilityHint">Manager helpers distinguish kernel-side KSU integrations from boot-image managers and the KPM engine. Jarvis will use the correct integration path rather than treating every manager as CONFIG_KSU.</div>
+<div class="divider"></div>
+<div class="row" style="align-items:center"><label><input type="checkbox" id="cloudSusfsEnabled"> Add SUSFS when compatible with the detected kernel and manager</label></div>
+<div class="grid module-grid">
+<div class="field"><label for="cloudSusfsKernelVersion">SUSFS kernel patch version</label><input id="cloudSusfsKernelVersion" maxlength="40" placeholder="latest compatible (automatic)"></div>
+<div class="field"><label for="cloudSusfsAndroidVersion">Android GKI branch hint</label><input id="cloudSusfsAndroidVersion" maxlength="40" placeholder="Auto-detect, or android15"></div>
+<div class="field"><label for="cloudSusfsUserspaceVersion">Separate SUSFS userspace module version</label><input id="cloudSusfsUserspaceVersion" maxlength="40" placeholder="latest compatible (automatic)"></div>
+<div class="field"><label for="cloudSusfsPackageUserspace">Userspace companion package</label><select id="cloudSusfsPackageUserspace"><option value="auto">Package when upstream manager support is verified</option><option value="true">Package companion ZIP</option><option value="false">Skip companion ZIP</option></select></div>
+</div>
+<div class="muted" id="cloudSusfsCapabilityHint">Kernel patches and the userspace companion are resolved independently. The userspace ZIP is not installed or flashed. Its packaging is enabled only where the selected manager is verified to support it.</div>
+</details>
 <div class="notice">Autopilot inspects before changing files, preserves existing manager integrations, runs appropriate tests, checks outputs and hashes, and attempts bounded safe repairs automatically. Device-specific kernel requests without verified matching source stay inspection-only. Cloud builds never flash or activate anything on your phone.</div>
 <div class="notice runtime-notice-warn">A successful workflow dispatch is not a successful build. Jarvis reports completion only after the final artifact checks pass. Full AOSP/ROM compilation may require an appropriately sized self-hosted runner.</div>
 <div class="row"><button id="cloudBuildStart" type="button">Start autonomous build</button><button id="cloudBuildRefresh" class="secondary" type="button">Refresh jobs</button></div>
@@ -908,13 +948,69 @@ function validateModuleSpec(spec){if(!/^[a-z][a-z0-9._-]{1,63}$/.test(spec.modul
 function refreshModulePreview(){try{const spec=validateModuleSpec(moduleSpecObject());$('moduleBuildPreview').textContent=JSON.stringify(spec,null,2)}catch(e){$('moduleBuildPreview').textContent='Module spec needs attention: '+e.message}}
 async function loadCloudBuilder(){if(!$('cloudBuilderStatus'))return;$('cloudBuilderStatus').textContent='Checking…';try{const status=await api('/api/cloud-builder/status');if(!status.configured){$('cloudBuilderStatus').textContent='Not connected';$('cloudBuildMessage').textContent=status.message||'Configure the GitHub builder repository and Worker secret. See GITHUB-CLOUD-BUILDER.md.';return}$('cloudBuilderStatus').textContent=status.workflowActive?'Connected · workflow ready':'Connected · workflow needs setup';$('cloudBuildMessage').textContent=status.workflowActive?'Cloud dispatch is ready. Select a profile and start a build.':'GitHub is reachable, but the required workflow file is not active on the configured ref.';const data=await api('/api/cloud-builder/runs');renderCloudRuns(data.runs||[])}catch(e){$('cloudBuilderStatus').textContent='Connection error';$('cloudBuildMessage').textContent=e.message}}
 function renderCloudRuns(runs){const box=$('cloudBuildRuns');if(!box)return;box.replaceChildren();if(!runs.length){const p=document.createElement('p');p.className='muted';p.textContent='No cloud builds found yet.';box.append(p);return}for(const run of runs){const row=document.createElement('div');row.className='item';const copy=document.createElement('div');copy.style.flex='1';const name=document.createElement('b');name.textContent=run.display_title||run.name||('Build '+run.id);const meta=document.createElement('div');meta.className='muted';meta.textContent=[run.status,run.conclusion||'in progress',run.head_branch||''].filter(Boolean).join(' · ');copy.append(name,meta);const link=document.createElement('a');link.href=run.html_url;link.target='_blank';link.rel='noopener noreferrer';link.className='secondary';link.textContent='Open run';row.append(copy,link);box.append(row)}}
+function cloudIntegrationAdvancedOptions(){
+ let advanced={};
+ const raw=$('cloudAdvancedOptions').value.trim();
+ if(raw){try{advanced=JSON.parse(raw);if(!advanced||typeof advanced!=='object'||Array.isArray(advanced))throw new Error('Advanced options must be a JSON object.')}catch(e){throw new Error('Advanced options JSON: '+e.message)}}
+ const manager={...(advanced.manager&&typeof advanced.manager==='object'&&!Array.isArray(advanced.manager)?advanced.manager:{})};
+ if($('cloudRootManager').value!=='auto'||!manager.implementation)manager.implementation=$('cloudRootManager').value;
+ if($('cloudManagerMode').value!=='auto')manager.mode=$('cloudManagerMode').value;
+ if($('cloudManagerVariant').value!=='auto')manager.variant=$('cloudManagerVariant').value;
+ if($('cloudManagerSwitchPolicy').value!=='auto')manager.switch_policy=$('cloudManagerSwitchPolicy').value;
+ const managerUrl=$('cloudManagerSourceUrl').value.trim();
+ const managerChannel=$('cloudManagerCiChannel').value.trim();
+ if(managerUrl)manager.source_url=managerUrl;
+ if(managerChannel)manager.ci_channel=managerChannel;
+ advanced.manager=manager;
+ const susfs={...(advanced.susfs&&typeof advanced.susfs==='object'&&!Array.isArray(advanced.susfs)?advanced.susfs:{})};
+ if($('cloudSusfsEnabled').checked)susfs.enabled=true;
+ const kernelVersion=$('cloudSusfsKernelVersion').value.trim();
+ const androidVersion=$('cloudSusfsAndroidVersion').value.trim();
+ const userspaceVersion=$('cloudSusfsUserspaceVersion').value.trim();
+ if(kernelVersion)susfs.kernel_version=kernelVersion;
+ if(androidVersion)susfs.android_version=androidVersion;
+ if(userspaceVersion)susfs.userspace_version=userspaceVersion;
+ const packageUserspace=$('cloudSusfsPackageUserspace').value;
+ if(packageUserspace!=='auto')susfs.package_userspace_module=packageUserspace==='true';
+ if(Object.keys(susfs).length)advanced.susfs=susfs;
+ return advanced;
+}
+function updateCloudIntegrationHelpers(){
+ const goal=$('cloudBuildGoal').value.trim();
+ const task=inferCloudBuilderTask(goal,$('cloudBuildTask').value);
+ const panel=$('cloudIntegrationHelpers');
+ if(panel)panel.hidden=task!=='kernel';
+ const selected=$('cloudRootManager')?.value||'auto';
+ const inferred=selected==='auto' ? inferCloudManagerFromGoal(goal) : selected;
+ const capability=cloudManagerIntegrationCapabilities(inferred);
+ if($('cloudManagerVariantField'))$('cloudManagerVariantField').classList.toggle('hidden',inferred!=='kernelsu-next');
+ if($('cloudManagerCapabilityHint')){
+  let note=capability.description;
+  if(inferred==='finasu')note+=' FinaSU requires SUSFS, so Jarvis enables its compatible SUSFS path automatically.';
+  if(inferred==='kowsu')note+=' KOWSU cannot be combined with SUSFS in the maintained compatibility helper.';
+  $('cloudManagerCapabilityHint').textContent=note;
+ }
+ const susfs=$('cloudSusfsEnabled')?.checked||/\bsus[\s_-]*fs\b/i.test(goal);
+ if($('cloudSusfsCapabilityHint')){
+  const userSpace=(inferred==='kernelsu'||inferred==='kernelsu-next')
+   ? 'The companion ZIP can be resolved independently for this manager.'
+   : 'The userspace companion will be included only if the final detected manager is verified to support it; otherwise the build report will state why it was skipped.';
+  $('cloudSusfsCapabilityHint').textContent=susfs
+   ? 'SUSFS is requested. Kernel patches will be selected against the exact detected kernel, Android branch and manager. '+userSpace
+   : 'Kernel patches and the userspace companion are resolved independently. The userspace ZIP is not installed or flashed. '+userSpace;
+ }
+}
 $('cloudBuildRefresh').onclick=loadCloudBuilder;
+$('cloudBuildTask').addEventListener('change',updateCloudIntegrationHelpers);
+$('cloudBuildGoal').addEventListener('input',updateCloudIntegrationHelpers);
+$('cloudRootManager').addEventListener('change',updateCloudIntegrationHelpers);
+$('cloudSusfsEnabled').addEventListener('change',updateCloudIntegrationHelpers);
+updateCloudIntegrationHelpers();
 $('cloudBuildStart').onclick=async()=>{
  const button=$('cloudBuildStart'), goal=$('cloudBuildGoal').value.trim();
  if(!goal){$('cloudBuildMessage').textContent='Describe the outcome first. Jarvis does not need source paths or build-system details.';$('cloudBuildGoal').focus();return}
  let advancedOptions={};
- const rawAdvanced=$('cloudAdvancedOptions').value.trim();
- if(rawAdvanced){try{advancedOptions=JSON.parse(rawAdvanced);if(!advancedOptions||typeof advancedOptions!=='object'||Array.isArray(advancedOptions))throw new Error('Advanced options must be a JSON object.')}catch(e){$('cloudBuildMessage').textContent='Advanced options JSON: '+e.message;return}}
+ try{advancedOptions=cloudIntegrationAdvancedOptions()}catch(e){$('cloudBuildMessage').textContent=e.message;return}
  const payload={
   goal,task:$('cloudBuildTask').value,
   sourceUrl:$('cloudSourceUrl').value.trim(),
