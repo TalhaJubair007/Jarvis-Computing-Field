@@ -225,11 +225,21 @@ jobs:
           print(str(json.load(open(sys.argv[1])).get("susfs_enabled",False)).lower())
           PY
           )"
+          SWITCH_POLICY="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(json.load(open(sys.argv[1])).get("root_manager_switch_policy","preserve"))
+          PY
+          )"
+          ALLOW_MANAGER_SWITCH="$(python3 - "$ADV" <<'PY'
+          import json,sys
+          print(str(json.load(open(sys.argv[1])).get("allow_manager_switch",False)).lower())
+          PY
+          )"
           ARGS=(--source "$RUNNER_TEMP/source" --brief "$GOAL" --manager "$MANAGER" \
             --manager-url "$MANAGER_URL" --manager-ref "$MANAGER_REF" --manager-mode "$MANAGER_MODE" \
             --artifact-dir "$RUNNER_TEMP/prep/manager-artifacts" --output "$RUNNER_TEMP/prep/root-manager-report.json")
           [[ "$VARIANT" == "auto" ]] || ARGS+=(--manager-variant "$VARIANT")
-          [[ "$MANAGER" == "auto" || "$MANAGER" == "none" ]] || ARGS+=(--allow-manager-switch)
+          [[ "$SWITCH_POLICY" != "replace" && "$SWITCH_POLICY" != "additive" && "$ALLOW_MANAGER_SWITCH" != "true" ]] || ARGS+=(--allow-manager-switch)
           [[ "$SUSFS" != "true" && ! "$GOAL" =~ [Ss][Uu][Ss][Ff][Ss] ]] || ARGS+=(--susfs-enabled)
           python3 scripts/recovery_engine.py --context root-manager-sync \
             --log "$RUNNER_TEMP/prep/recovery.log" --report "$RUNNER_TEMP/prep/recovery-manager.json" \
