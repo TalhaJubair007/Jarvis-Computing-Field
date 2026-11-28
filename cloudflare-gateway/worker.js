@@ -206,7 +206,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request) {
     "For a request to create a new Android app, classify android-app. For script-only Magisk/KernelSU/APatch packages, classify module-zip.",
     "For Linux kernel source compilation, classify kernel. For Zygisk native modules, classify zygisk. For APatch/KernelPatch modules, classify kpm.",
     "Full AOSP/ROM requests classify aosp. Be conservative.",
-    "User request: " + request.slice(0, 6500)
+    "User request: " + redactBuildText(request).slice(0, 6500)
   ].join("\n");
   const answer = await askJarvis(env, userId, planningPrompt, "reasoning", false);
   let plan;
