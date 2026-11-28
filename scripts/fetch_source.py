@@ -317,6 +317,63 @@ def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
         shutil.rmtree(dest, ignore_errors=True)
         return False, ""
 
+def inspect_zip_profile(archive: Path) -> dict:
+    """Classify a ZIP by central-directory metadata without unpacking it."""
+    result = {"profile": "unknown", "entries": 0, "rom_markers": [], "kernel_source_markers": []}
+    if not zipfile.is_zipfile(archive):
+        return result
+    with zipfile.ZipFile(archive) as z:
+        names = [item.filename.replace("\\", "/").lstrip("./").lower() for item in z.infolist()]
+    result["entries"] = len(names)
+    rom_tokens = ("payload.bin", "meta-inf/com/google/android/update-binary",
+                  "meta-inf/com/android/metadata", "system.new.dat", "system.transfer.list",
+                  "boot.img", "vendor_boot.img", "init_boot.img", "dtbo.img", "recovery.img")
+    source_tokens = ("arch/arm64/configs/", "common/arch/arm64/configs/",
+                     "include/linux/", "kernel/makefile", "common/makefile")
+    result["rom_markers"] = sorted({token for token in rom_tokens if any(token in name for name in names)})
+    result["kernel_source_markers"] = sorted({token for token in source_tokens if any(token in name for name in names)})
+    if result["kernel_source_markers"]:
+        result["profile"] = "kernel-source-archive"
+    elif "payload.bin" in names or len(result["rom_markers"]) >= 2:
+        result["profile"] = "android-rom-package"
+    return result
+
+
+def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
+    """Extract only bounded boot reference images and small ROM metadata."""
+    reference = dest / "rom-reference"
+    reference.mkdir(parents=True, exist_ok=True)
+    extracted = []
+    max_image = 300 * 1024 * 1024
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            name = info.filename.replace("\\", "/")
+            base = name.rsplit("/", 1)[-1].lower()
+            if base in {"boot.img", "vendor_boot.img", "init_boot.img", "dtbo.img", "recovery.img"}:
+                if info.file_size <= 0 or info.file_size > max_image:
+                    continue
+                target = reference / base
+                with z.open(info) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output, length=1024*1024)
+                extracted.append({"name": base, "bytes": target.stat().st_size, "path": str(target.relative_to(dest))})
+            elif base in {"build.prop", "metadata", "payload_properties.txt"} and info.file_size <= 1024*1024:
+                target = reference / base
+                with z.open(info) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output, length=256*1024)
+                extracted.append({"name": base, "bytes": target.stat().st_size, "path": str(target.relative_to(dest))})
+    result = {
+        "profile": "android-rom-package",
+        "entries": profile.get("entries", 0),
+        "rom_markers": profile.get("rom_markers", []),
+        "kernel_source_markers": profile.get("kernel_source_markers", []),
+        "extracted_reference_files": extracted,
+        "build_state": "needs-matching-kernel-source",
+        "message": "This ROM contains compiled boot/kernel images, not a complete Linux kernel source tree. Its boot images are preserved as baseline references. Jarvis will not replace them with an unrelated clean kernel. A matching kernel source tree and configuration are required to add patches and rebuild."
+    }
+    (reference / "rom-reference-manifest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def safe_extract(archive: Path, dest: Path) -> str:
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
@@ -407,9 +464,18 @@ def main():
                 else:
                     with open_url(download_url) as response:
                         label = stream_to_file(response, archive)
-                archive_type = safe_extract(archive, dest)
-                revision = archive_type + "-sha256:" + sha256_file(archive)
-                kind = "archive"
+                zip_profile = inspect_zip_profile(archive)
+                if zip_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
+                    rom_meta = preserve_rom_reference(archive, dest, zip_profile)
+                    revision = "rom-reference-sha256:" + sha256_file(archive)
+                    kind = "rom-package"
+                    label = "Android ROM package (prebuilt baseline reference)"
+                    (metadata_path.parent / "rom-reference-manifest.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
+                    print("ROM package recognized. Boot references were preserved; no kernel source was replaced and compilation requires the matching source tree.")
+                else:
+                    archive_type = safe_extract(archive, dest)
+                    revision = archive_type + "-sha256:" + sha256_file(archive)
+                    kind = "archive"
                 if ref:
                     print("NOTE: source_ref is ignored for archive downloads; archives do not contain a selected Git branch or commit.")
             finally:
@@ -417,6 +483,7 @@ def main():
     data = {
         "source_kind": kind,
         "source_label": label,
+        "source_profile": "android-rom-package" if kind == "rom-package" else ("kernel-source-archive" if kind == "archive" and "zip_profile" in locals() and zip_profile.get("profile") == "kernel-source-archive" else "source"),
         "source_revision_or_digest": revision,
         "source_url_redacted": re.sub(r"\?.*$", "?[redacted]", original),
         "source_ref_requested": ref or None,
