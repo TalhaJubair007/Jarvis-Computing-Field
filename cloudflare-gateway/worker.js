@@ -352,7 +352,7 @@ function help() {
     "Shortcuts: /kernelrepo <source link>, /zygiskrepo <source link>, /kpmrepo <source link>, /modulezip <description or source link>",
     "Build status: /status. Details: /job <run-id>.",
     "",
-    "AOSP: /aosp needs AOSP_SELF_HOSTED_ENABLED=true and a registered 64 GB / 400 GB self-hosted x86-64 runner; it is disabled by default. Current AOSP baseline: 64 GB RAM + 400 GB free disk. Use university HPC or an authorized self-hosted runner.",
+    "AOSP / ROM: /build build AOSP from zero or build a ROM for <device> from <manifest link>. Jarvis discovers lunch targets. The dedicated aosp64 runner needs 64 GB RAM and 400 GB free disk and is currently disabled until configured.",
     "",
     "Public Git repositories and public downloadable source/archive links are accepted. Private or login-only sources need a separately configured source token. Builds run through your owner-only bot request; review source and results before installing anything."
   ].join("\n");
