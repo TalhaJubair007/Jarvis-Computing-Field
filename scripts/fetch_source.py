@@ -62,17 +62,34 @@ def git_environment(url: str) -> dict[str, str]:
         env["GIT_CONFIG_VALUE_0"] = header
     return env
 
+SOURCEFORGE_FILE_SUFFIXES = (
+    ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst",
+    ".apk", ".img", ".bin", ".patch", ".7z", ".rar", ".xz", ".gz",
+)
+
+
+def is_sourceforge_file_path(path: str) -> bool:
+    """Use known file suffixes, not Path.suffix, so dotted folder names stay folders."""
+    lower = urllib.parse.unquote(path).lower().rstrip("/")
+    return lower.endswith("/download") or lower.endswith(SOURCEFORGE_FILE_SUFFIXES)
+
+
 def normalize_download_url(raw: str) -> str:
     u = check_public_url(raw)
     host, path, query = (u.hostname or "").lower(), u.path, u.query
-    # A trailing slash under /files/ is a folder listing, not a file.
-    # SourceForge's /download endpoint exists for files only. Folder resolution
-    # happens later in resolve_sourceforge_folder().
     if host == "sourceforge.net":
-        folder_match = re.match(r"^/projects/[^/]+/files(?:/.*)?/$", path)
-        file_match = re.match(r"^/projects/[^/]+/files/.+", path)
-        is_file_path = bool(Path(path.rstrip("/")).suffix) or path.endswith("/download")
-        if file_match and not folder_match and is_file_path and not path.endswith("/download"):
+        decoded = urllib.parse.unquote(path)
+        project_root = re.match(r"^/projects/([^/]+)/?$", decoded)
+        if project_root:
+            path = "/projects/" + project_root.group(1) + "/files/"
+            decoded = path
+        files_root = re.match(r"^/projects/[^/]+/files$", decoded)
+        if files_root:
+            path = decoded + "/"
+            decoded = path
+        folder_match = re.match(r"^/projects/[^/]+/files(?:/.*)?/$", decoded)
+        file_match = re.match(r"^/projects/[^/]+/files/.+", decoded)
+        if file_match and not folder_match and is_sourceforge_file_path(decoded) and not decoded.endswith("/download"):
             path = path.rstrip("/") + "/download"
     if host.endswith("dropbox.com"):
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
@@ -255,19 +272,27 @@ def sourceforge_rom_candidates(files: list[dict]) -> list[dict]:
 
 
 def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int = 2) -> str:
-    """Resolve a SourceForge directory using its project RSS listing.
+    """Resolve a SourceForge project/folder page through its project RSS listing.
 
     A ROM ZIP may be fetched as a kernel baseline reference, but archive
     inspection will not mistake prebuilt images for compilable source code.
+    Dotted folder names (for example android-6.6) are not treated as files.
     """
     u = urllib.parse.urlsplit(url)
     if (u.hostname or "").lower() != "sourceforge.net":
         return url
     path = urllib.parse.unquote(u.path)
-    if not re.match(r"^/projects/[^/]+/files/", path) or path.endswith("/download"):
+    project_root = re.match(r"^/projects/([^/]+)/?$", path)
+    if project_root:
+        path = "/projects/" + project_root.group(1) + "/files/"
+        url = urllib.parse.urlunsplit((u.scheme, u.netloc, path, "", ""))
+    if not re.match(r"^/projects/[^/]+/files(?:/|$)", path) or path.endswith("/download"):
         return url
-    if Path(path.rstrip("/")).suffix:
+    if is_sourceforge_file_path(path):
         return url
+    if re.match(r"^/projects/[^/]+/files$", path):
+        path += "/"
+        url = urllib.parse.urlunsplit((u.scheme, u.netloc, path, "", ""))
     files, feed = sourceforge_rss_files(url)
     candidates = sourceforge_file_candidates(files, purpose)
     if purpose == "kernel" and not candidates:
