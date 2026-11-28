@@ -191,8 +191,8 @@ def resolve_kernel_toolchain(source_root: Path, kbuild_root: Path, mode: str = "
         if not ok:
             raise RuntimeError("The selected kernel Clang compiler could not run: " + version)
         if requested_version:
-            version_numbers = re.findall(r"\\d+(?:\\.\\d+){0,2}", version)
-            path_version = " ".join(re.findall(r"\\d+(?:\\.\\d+){0,2}", str(compiler.parent)))
+            version_numbers = re.findall(r"\d+(?:\.\d+){0,2}", version)
+            path_version = " ".join(re.findall(r"\d+(?:\.\d+){0,2}", str(compiler.parent)))
             if requested_version not in version and requested_version not in path_version:
                 raise RuntimeError(
                     "The selected source-compatible Clang is " + (version_numbers[0] if version_numbers else version[:120]) +
