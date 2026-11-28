@@ -50,13 +50,15 @@ Jarvis's Security Lab brain selects one of the supported profiles:
 | Profile | What runs |
 |---|---|
 | Source review | Secret-pattern scan, risky API/config heuristics, Android manifest checks |
-| APK review | APK container structure, DEX/native ABI inventory, signature verification and permissions when Android tools are available |
+| APK review | APK container structure, DEX/native ABI inventory, signature verification, permissions, JADX Java-like decompilation and Apktool Smali/resource decoding |
 | Web baseline | One HTTPS origin request and a low-impact review of TLS/HTTP security headers and cookie flags |
 | Local lab | Generates harmless source fixtures, then runs the source scanner against them |
 
 Web testing requires you to state that you own the site or have permission to test it. The current web profile is intentionally non-invasive: it does not crawl, fuzz, exploit, brute-force, authenticate to, or modify the target. Source/APK review is static analysis, not a full penetration test or certification.
 
-The Security Lab uploads a JSON report, a Markdown report, context/evidence files and a SHA-256 checksum. Artifacts are retained for 30 days.
+The APK profile also packages a `apk-decompilation.zip` containing JADX source output and Apktool Smali/resources when decompilation completes within the safety limits. JADX output is reconstructed Java-like code, not original Kotlin/Java source; Apktool output is Smali and decoded Android resources. These are inspection artifacts, not a trustworthy source tree for production rebuilds.
+
+The Security Lab uploads a JSON report, a Markdown report, context/evidence files, decompilation output when applicable and SHA-256 checksums. Artifacts are retained for 30 days.
 
 ## Supported source inputs
 
