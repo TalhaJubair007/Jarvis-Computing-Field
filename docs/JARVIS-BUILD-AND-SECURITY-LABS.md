@@ -2,6 +2,8 @@
 
 This document describes the plain-language entry points and the specialist workflows behind them.
 
+For Autopilot/Guided/Hybrid modes, the complete optional settings schema and currently deferred controls are documented in [Advanced Builder Options](ADVANCED-BUILDER-OPTIONS.md). One-sentence Telegram commands remain the default; the advanced JSON is only an override surface.
+
 ## Start from Telegram
 
 Use the private owner-only Jarvis Telegram chat. You do not need to know compiler names, Git branches, commit hashes, kernel defconfigs, ABIs, or Gradle tasks for ordinary requests.
