@@ -68,13 +68,22 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.ok(calls.some(c => c.url.includes('/sendMessage')));
   } finally { globalThis.fetch = original; }
 });
-test('from-zero build requires no source URL and defaults to a starter project', async () => {
+test('from-zero Android app build generates source files through the app builder brain', async () => {
   const original = globalThis.fetch;
   const calls = [];
+  let aiCalls = 0;
   globalThis.fetch = async (url, options = {}) => {
     calls.push({ url: String(url), options });
     if (String(url).includes('/api/bot/chat')) {
-      return new Response(JSON.stringify({ answer: '{"task":"android-app","source_ref":"","device":"","target":"","kernel_version":"6.12"}' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      aiCalls += 1;
+      const answer = aiCalls === 1
+        ? '{"task":"android-app","source_ref":"","device":"","target":"","kernel_version":"6.12"}'
+        : JSON.stringify({ files: [
+            { path: 'settings.gradle.kts', content: 'rootProject.name = "GeneratedApp"\ninclude(":app")\n' },
+            { path: 'app/build.gradle.kts', content: 'plugins { id("com.android.application") }\nandroid { namespace = "dev.test"; compileSdk = 36; defaultConfig { applicationId = "dev.test"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0.0" } }\n' },
+            { path: 'app/src/main/AndroidManifest.xml', content: '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="Generated"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>\n' }
+          ], summary: 'Minimal generated Android app project.' });
+      return new Response(JSON.stringify({ answer }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
     return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -89,9 +98,13 @@ test('from-zero build requires no source URL and defaults to a starter project',
     const dispatch = calls.find(c => c.url.includes('/dispatches'));
     const body = JSON.parse(dispatch.options.body);
     assert.equal(body.inputs.task, 'android-app');
-    assert.equal(body.inputs.source_mode, 'from-zero');
+    assert.equal(body.inputs.source_mode, 'generated');
     assert.equal(body.inputs.source_url, '');
     assert.equal(body.inputs.source_ref, '');
+    const generated = JSON.parse(body.inputs.generated_files_json);
+    assert.equal(generated.files.length, 3);
+    assert.equal(generated.summary, 'Minimal generated Android app project.');
+    assert.equal(aiCalls, 2);
   } finally { globalThis.fetch = original; }
 });
 test('Security Lab chooses a local training profile automatically and dispatches its workflow', async () => {
