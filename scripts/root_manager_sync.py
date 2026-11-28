@@ -823,6 +823,7 @@ def main():
     p.add_argument("--output",required=True)
     p.add_argument("--allow-manager-switch",action="store_true")
     p.add_argument("--susfs-enabled",action="store_true")
+    p.add_argument("--inspect-only",action="store_true",help="Read manager compatibility and existing integration without downloading or changing provider files.")
     a=p.parse_args()
     source=Path(a.source).resolve()
     if not source.is_dir(): die("Kernel source directory does not exist.")
@@ -834,6 +835,43 @@ def main():
             "integration":{},"manager_apk":{},"notes":[]}
     root=find_kernel_root(source)
     report["kernel_root"]=str(root.relative_to(source))
+    existing=find_existing(root)
+    report["existing_provider_manager"]=existing
+    selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
+    if a.inspect_only:
+        susfs_requested=a.susfs_enabled or bool(re.search(r"(?i)\\bsus[\\s_-]*fs\\b|\\bsusfs\\b",a.brief))
+        if selected=="auto":
+            selected=existing["manager"] if existing.get("manager")!="none" else ("kernelsu-next" if susfs_requested else "none")
+        capability=manager_compatibility(selected)
+        compatibility_error=""
+        try:
+            validate_manager_feature_compatibility(selected,susfs_requested)
+        except ValueError as exc:
+            compatibility_error=str(exc)
+        report["manager"]={
+            "id":selected,"kind":capability["kind"],"status":"inspection-only-not-synced",
+            "source_url_provided":bool(a.manager_url),"ref_requested":a.manager_ref or "",
+            "mode_requested":a.manager_mode,"variant_requested":a.manager_variant or "auto"
+        }
+        report["manager_compatibility"]=capability
+        report["integration"]={"status":"not-applied-inspect-only","mutations_performed":False}
+        report["susfs"]={
+            "requested":susfs_requested,
+            "status":"compatibility-check-only" if susfs_requested else "not-requested",
+            "kernel_patch_applied":False,
+            "userspace_module_downloaded":False,
+            "note":"Inspection mode never downloads, synchronizes, patches or rewires a manager/SUSFS source tree."
+        }
+        if compatibility_error:
+            report["compatibility_warning"]=compatibility_error
+        if selected=="custom" and not a.manager_url:
+            report["compatibility_warning"]="Custom manager source URL is required before synchronization."
+        if selected=="kernelsu-next" and a.manager_mode=="ci-latest" and not a.manager_variant:
+            report["compatibility_warning"]="KernelSU Next CI has Normal and Spoofed variants; inspection does not choose or download either artifact."
+        report["result"]="inspection-only"
+        report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print(json.dumps(report,indent=2))
+        return
     existing=find_existing(root)
     report["existing_provider_manager"]=existing
     selected=normalize_manager(a.manager) if a.manager not in {"auto","none"} else a.manager
