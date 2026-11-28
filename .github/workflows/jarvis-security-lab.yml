@@ -64,7 +64,7 @@ jobs:
             --github-env "$GITHUB_ENV"
 
       - name: Install Java for APK decompilers
-        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk')) || (inputs.target_type == 'auto' && endsWith(inputs.target_url, '.apk'))
+        if: inputs.target_type == 'apk' || (inputs.target_type == 'auto' && contains(inputs.target_url, '.apk'))
         uses: actions/setup-java@v4
         with:
           distribution: temurin
