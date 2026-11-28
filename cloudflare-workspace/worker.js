@@ -3872,7 +3872,8 @@ function resolveCloudIntegrationOptions(goal, advancedOptions = {}) {
   const requested=normalizeCloudManager(managerOptions.implementation ?? advanced.root_manager ?? "auto");
   const manager=requested==="auto"?inferCloudManagerFromGoal(goal):requested;
   const rawMode=String(managerOptions.mode ?? advanced.root_manager_mode ?? "latest").toLowerCase();
-  const managerMode=["latest","latest-dev","ci-latest"].includes(rawMode)?rawMode:"latest";
+  let managerMode=["latest","latest-dev","ci-latest"].includes(rawMode)?rawMode:"latest";
+  if(manager==="kernelsu-next"&&managerMode==="latest"&&/\b(latest|newest|current|up-to-date|update)\b/i.test(String(goal||"")))managerMode="ci-latest";
   let managerVariant=String(managerOptions.variant ?? advanced.root_manager_variant ?? "auto").toLowerCase();
   if(!["auto","normal","spoofed"].includes(managerVariant))throw new Error("KernelSU Next variant must be Auto, Normal or Spoofed.");
   const switchPolicy=String(managerOptions.switch_policy ?? advanced.root_manager_switch_policy ?? "preserve").toLowerCase();
@@ -4027,7 +4028,12 @@ async function dispatchCloudBuild(env, input) {
     (Boolean(job.device) || /\b(poco|xiaomi|redmi|oneplus|pixel|samsung|onyx|peridot|device-specific|phone kernel|android kernel)\b/.test(lowerGoal)) &&
     !explicitlyGenericKernel;
   if (deviceKernel) mode = "inspect";
-  const integration = job.integration || resolveCloudIntegrationOptions(job.goal,job.advancedOptions);
+  const integration = job.integration || (job.task === "kernel"
+    ? resolveCloudIntegrationOptions(job.goal,job.advancedOptions)
+    : { manager:"auto", managerMode:"latest", managerVariant:"auto", managerRef:"",
+        managerSourceUrl:"", managerSwitchPolicy:"preserve", susfsEnabled:false,
+        susfsKernelVersion:"latest", susfsUserspaceVersion:"latest", susfsAndroidVersion:"",
+        advancedOptions:job.advancedOptions });
   const rootManager = integration.manager;
   const susfs = integration.susfsEnabled;
   const kernelVersionMatch = job.goal.match(/\b(?:linux|kernel)(?:\s+version)?\s*(\d+\.\d+(?:\.\d+)?)\b/i);
@@ -4055,7 +4061,7 @@ async function dispatchCloudBuild(env, input) {
     root_manager: rootManager,
     root_manager_url: integration.managerSourceUrl,
     root_manager_ref: integration.managerRef,
-    root_manager_mode: integration.managerMode==="latest" && rootManager==="kernelsu-next" && /\b(latest|newest|current|up-to-date|update)\b/i.test(job.goal) ? "ci-latest" : integration.managerMode,
+    root_manager_mode: integration.managerMode,
     root_manager_variant: integration.managerVariant,
     susfs_requested: susfs ? "true" : "false",
     susfs_version: integration.susfsKernelVersion,
