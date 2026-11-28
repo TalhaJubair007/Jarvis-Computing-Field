@@ -29,6 +29,9 @@ def unsafe_expression(user_input):
     return eval(user_input)  # Replace with an allowlisted parser.
 def unsafe_query(cursor, user_id):
     cursor.execute("SELECT * FROM users WHERE id = " + str(user_id))  # Use placeholders.
+def unsafe_deserialize(payload):
+    import pickle
+    return pickle.loads(payload)  # Use a safe, schema-validated format.
 def insecure_tls_context():
     import requests
     return requests.get("https://example.invalid", verify=False)  # Keep verification enabled.
