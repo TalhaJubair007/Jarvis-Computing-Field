@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
@@ -173,79 +173,6 @@ def resolve_mediafire(url: str) -> str:
             return resolved
     die("MediaFire did not expose a public direct-download link. Use its direct download URL or another public file host.")
 
-class SourceForgeLinks(HTMLParser):
-    """Extract visible SourceForge folder/file links without running page JavaScript."""
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.links = []
-        self._active = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() == "a":
-            values = dict(attrs)
-            href = values.get("href", "")
-            if href:
-                self._active = {"href": href, "text": []}
-
-    def handle_data(self, data):
-        if self._active is not None:
-            self._active["text"].append(data)
-
-    def handle_endtag(self, tag):
-        if tag.lower() == "a" and self._active is not None:
-            self.links.append({
-                "href": self._active["href"],
-                "text": " ".join(" ".join(self._active["text"]).split())
-            })
-            self._active = None
-
-
-def sourceforge_entry_path(url: str) -> tuple[str, bool]:
-    """Return the underlying SourceForge path and whether it is a folder."""
-    u = urllib.parse.urlsplit(url)
-    path = urllib.parse.unquote(u.path)
-    if path.endswith("/download"):
-        path = path[:-len("/download")]
-    return path, path.endswith("/")
-
-
-def parse_sourceforge_listing(html: str, listing_url: str, base_url: str) -> tuple[list[dict], list[dict]]:
-    """Parse direct children of a SourceForge folder listing."""
-    parser = SourceForgeLinks()
-    parser.feed(html)
-    base = urllib.parse.urlsplit(base_url)
-    base_path, _ = sourceforge_entry_path(base_url)
-    if not base_path.endswith("/"):
-        base_path += "/"
-    directories, files = [], []
-    seen = set()
-    for item in parser.links:
-        absolute = urllib.parse.urljoin(listing_url, item["href"])
-        try:
-            u = urllib.parse.urlsplit(absolute)
-        except ValueError:
-            continue
-        if u.scheme != "https" or (u.hostname or "").lower() != "sourceforge.net":
-            continue
-        path, is_folder = sourceforge_entry_path(absolute)
-        if not path.startswith(base_path) or path == base_path.rstrip("/"):
-            continue
-        relative = path[len(base_path):].strip("/")
-        if not relative or "/" in relative:
-            continue
-        key = (path, is_folder)
-        if key in seen:
-            continue
-        seen.add(key)
-        name = relative.rsplit("/", 1)[-1]
-        entry = {"name": name, "url": absolute, "text": item["text"]}
-        if is_folder:
-            directories.append(entry)
-        elif name and name not in {"Parent folder", "parent"}:
-            files.append(entry)
-    return directories, files
-
-
 def sourceforge_file_candidates(files: list[dict], purpose: str) -> list[dict]:
     archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
     reject = ("derpfest", "evolution", "lineage", "rom-", "rom_", "official-stable",
@@ -265,83 +192,103 @@ def sourceforge_file_candidates(files: list[dict], purpose: str) -> list[dict]:
     return candidates
 
 
-def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int = 2) -> str:
-    """Resolve a SourceForge folder to one unambiguous source archive.
-
-    Never converts folder URLs to /download and never substitutes a ROM/boot
-    image for kernel source. When no uniquely suitable kernel-source archive
-    exists, fail with the listing evidence.
-    """
-    initial = urllib.parse.urlsplit(url)
-    if (initial.hostname or "").lower() != "sourceforge.net":
-        return url
-    base_path, is_folder = sourceforge_entry_path(url)
-    # SourceForge folder URLs sometimes omit the final slash. Extensionless
-    # paths below /files/ are treated as folders; filenames retain their suffix.
-    if not is_folder and not Path(base_path.rstrip("/")).suffix:
-        base_path = base_path.rstrip("/") + "/"
-        is_folder = True
-    if not is_folder or not re.match(r"^/projects/[^/]+/files/", base_path):
-        return url
-
-    project_match = re.match(r"^/projects/([^/]+)/files/", base_path)
-    if not project_match:
-        return url
-    project = project_match.group(1)
-    normalized_folder_url = urllib.parse.urlunsplit(("https", "sourceforge.net", base_path, "", ""))
-    queue = [(normalized_folder_url, 0)]
-    visited, collected_files = set(), []
-    folder_errors = []
-    while queue:
-        folder_url, depth = queue.pop(0)
-        canonical = urllib.parse.urlunsplit((
-            "https", "sourceforge.net", urllib.parse.urlsplit(folder_url).path, "", ""
-        ))
-        if canonical in visited:
+def sourceforge_rss_files(url: str) -> tuple[list[dict], str]:
+    parsed_url = urllib.parse.urlsplit(url)
+    match = re.match(r"^/projects/([^/]+)/files(?:/(.*))?/?$", urllib.parse.unquote(parsed_url.path))
+    if not match:
+        die("The SourceForge URL is not a recognizable project file/folder link.")
+    project = match.group(1)
+    folder = "/" + (match.group(2) or "").strip("/")
+    feed_url = "https://sourceforge.net/projects/" + project + "/rss?path=" + urllib.parse.quote(folder, safe="/")
+    try:
+        with open_url(feed_url, timeout=60) as response:
+            data = response.read(8 * 1024 * 1024)
+            final_url = response.geturl()
+    except urllib.error.HTTPError as exc:
+        die("SourceForge did not expose a listing for this folder (RSS HTTP " + str(exc.code) + "). Check the project and folder path.")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        die("Could not read the SourceForge folder listing: " + str(exc))
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        die("SourceForge returned a browser/login page instead of its folder RSS listing.")
+    files, seen = [], set()
+    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
+    for item in root.iter():
+        if item.tag.rsplit("}", 1)[-1].lower() != "item":
             continue
-        visited.add(canonical)
+        fields = {}
+        for child in item:
+            key = child.tag.rsplit("}", 1)[-1].lower()
+            if key in {"title", "link", "guid"}:
+                fields[key] = (child.text or "").strip()
+        title = fields.get("title", "")
+        link = fields.get("link", "") or fields.get("guid", "")
+        if not link:
+            continue
+        absolute = urllib.parse.urljoin(final_url, link)
         try:
-            with open_url(canonical) as response:
-                html = response.read(8 * 1024 * 1024).decode("utf-8", "ignore")
-                listing_url = response.geturl()
-        except urllib.error.HTTPError as exc:
-            folder_errors.append(f"{canonical} returned HTTP {exc.code}")
+            remote = urllib.parse.urlsplit(absolute)
+        except ValueError:
             continue
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            folder_errors.append(f"{canonical}: {exc}")
+        if remote.scheme != "https" or (remote.hostname or "").lower() != "sourceforge.net":
             continue
-        directories, files = parse_sourceforge_listing(html, listing_url, canonical)
-        collected_files.extend(files)
-        if depth < max_depth:
-            # Follow source-like folders first. Do not wander into arbitrary
-            # image/recovery/ROM trees while searching for compilable source.
-            priority = ("kernel", "source", "src", "linux", "common")
-            directories.sort(key=lambda x: (0 if any(k in x["name"].lower() for k in priority) else 1, x["name"].lower()))
-            for directory in directories[:20]:
-                queue.append((directory["url"], depth + 1))
+        remote_path = urllib.parse.unquote(remote.path)
+        if remote_path.endswith("/download"):
+            remote_path = remote_path[:-len("/download")]
+        name = title.strip() or remote_path.rstrip("/").rsplit("/", 1)[-1]
+        if not name.lower().endswith(archive_ext):
+            name = remote_path.rstrip("/").rsplit("/", 1)[-1]
+        if not name.lower().endswith(archive_ext) or (name, remote_path) in seen:
+            continue
+        seen.add((name, remote_path))
+        download_path = remote_path.rstrip("/") + "/download"
+        download_url = urllib.parse.urlunsplit((remote.scheme, remote.netloc, download_path, "", ""))
+        files.append({"name": name, "url": download_url, "text": title})
+    return files, feed_url
 
-    candidates = sourceforge_file_candidates(collected_files, purpose)
-    unique = {item["url"]: item for item in candidates}
-    candidates = list(unique.values())
+
+def sourceforge_rom_candidates(files: list[dict]) -> list[dict]:
+    markers = ("derpfest", "evolution", "lineage", "crdroid", "pixelos", "rom", "aosp", "resurrection")
+    return [item for item in files if item["name"].lower().endswith(".zip")
+            and any(marker in item["name"].lower() for marker in markers)]
+
+
+def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int = 2) -> str:
+    """Resolve a SourceForge directory using its project RSS listing.
+
+    A ROM ZIP may be fetched as a kernel baseline reference, but archive
+    inspection will not mistake prebuilt images for compilable source code.
+    """
+    u = urllib.parse.urlsplit(url)
+    if (u.hostname or "").lower() != "sourceforge.net":
+        return url
+    path = urllib.parse.unquote(u.path)
+    if not re.match(r"^/projects/[^/]+/files/", path) or path.endswith("/download"):
+        return url
+    if Path(path.rstrip("/")).suffix:
+        return url
+    files, feed = sourceforge_rss_files(url)
+    candidates = sourceforge_file_candidates(files, purpose)
+    if purpose == "kernel" and not candidates:
+        roms = sourceforge_rom_candidates(files)
+        if len(roms) == 1:
+            print("SourceForge folder resolved to ROM package reference: " + roms[0]["name"])
+            return roms[0]["url"]
+        if len(roms) > 1:
+            die("SourceForge folder contains multiple ROM packages. Select one exact ROM ZIP; it will be preserved as a reference, not compiled as kernel source: " +
+                ", ".join(item["name"] for item in roms[:12]))
+        if len(files) == 1:
+            print("SourceForge folder has one archive; inspecting it before choosing a build path: " + files[0]["name"])
+            return files[0]["url"]
     if len(candidates) == 1:
-        selected = candidates[0]["url"]
-        print("SourceForge folder resolved to kernel/source archive: " + candidates[0]["name"])
-        return selected
+        print("SourceForge folder resolved to source archive: " + candidates[0]["name"] + " (RSS)")
+        return candidates[0]["url"]
     if len(candidates) > 1:
-        names = "\n".join(" - " + item["name"] for item in candidates[:20])
-        die("SourceForge folder contains multiple possible source archives. No arbitrary file was selected:\n" + names)
-
-    if folder_errors and not collected_files:
-        die("SourceForge folder could not be opened. " + "; ".join(folder_errors[:4]))
-    visible = sorted({item["name"] for item in collected_files})
-    visible_text = "\n".join(" - " + name for name in visible[:24]) or " - (no direct files were visible)"
-    if purpose == "kernel":
-        die(
-            "The SourceForge folder does not expose a clearly named kernel-source archive. "
-            "It may contain prebuilt ROM/boot artifacts, which cannot be modified with SUSFS and recompiled. "
-            "Provide the matching kernel Git repository or a source archive. Files visible in the folder:\n" + visible_text
-        )
-    die("No supported downloadable archive was found in this SourceForge folder.\n" + visible_text)
+        die("SourceForge folder contains multiple possible source archives; no arbitrary file was selected: " +
+            ", ".join(item["name"] for item in candidates[:20]))
+    visible = ", ".join(item["name"] for item in files[:24]) or "(no downloadable archives listed)"
+    die("No unambiguous archive was found in the SourceForge folder. Listing: " + feed + ". Entries: " + visible)
 
 
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
