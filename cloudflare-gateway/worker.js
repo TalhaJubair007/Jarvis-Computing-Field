@@ -290,7 +290,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       "You are the Jarvis build-lab router and dependency-discovery planner.",
       "Return ONLY one JSON object, no markdown and no explanation.",
       "Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version, susfs_profile, susfs_features.",
-      "source_url may be a Git repository, direct source archive/file, public file-share link, or signed object-storage download URL (for example a public Supabase Storage or R2 object). It must be a public HTTPS download accessible to the GitHub runner; do not invent or expose database credentials. Inspect source type before deciding whether it is compilable source or only a binary/ROM reference.",
+      "source_url may be a Git repository, direct source archive/file, public file-share link or public object-storage download URL (for example a public Supabase Storage, R2 or Google Cloud Storage object). Do not use signed/private URLs or query strings containing access tokens: GitHub Actions records workflow inputs. Use a public bucket/object URL. Inspect source type before deciding whether it is compilable source or only a binary/ROM reference.",
       "Preserve the supplied/linked kernel tree and its existing .config, hidden files, submodules, manager integration and symlinks. Do not replace a pre-modified kernel with a generic clean source tree. Ask for matching kernel source only when the provided file is only a ROM/boot image.",
       "SUSFS defaults to the recommended hiding-first profile. Valid profiles are core, recommended, all, custom. Custom features must be exact detected Kconfig symbols; do not enable every option blindly. Explain unavailable options, dependencies, side effects and why advanced options should stay off unless needed.",
       "Resolve the exact latest SUSFS version compatible with the detected kernel+Android+manager from a live release matrix, pinned to an immutable commit. Ask only when multiple equally compatible versions/branches exist or the user explicitly requests an ambiguous version.",
@@ -318,8 +318,19 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
   let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
   const validStoredUrl = value => {
-    try { const u=new URL(value); return u.protocol==="https:" && !!u.hostname && !u.username && !u.password && (!u.port || u.port==="443"); }
-    catch { return false; }
+    try {
+      const u=new URL(value), host=u.hostname.toLowerCase();
+      if(u.protocol!=="https:"||!host||u.username||u.password||u.hash||(u.port&&u.port!=="443"))return false;
+      if(host==="localhost"||host.endsWith(".localhost")||host.endsWith(".local")||host.endsWith(".internal")||/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)||host.includes(":"))return false;
+      if(u.search){
+        const keys=[...u.searchParams.keys()];
+        const drive=(host==="drive.google.com"||host==="docs.google.com")&&keys.length>0&&keys.every(k=>["id","export","usp","download"].includes(k));
+        const dropbox=(host==="dropbox.com"||host.endsWith(".dropbox.com"))&&keys.length>0&&keys.every(k=>k==="dl");
+        const oneDrive=(host==="1drv.ms"||host==="onedrive.live.com")&&keys.length>0&&keys.every(k=>k==="download");
+        if(!(drive||dropbox||oneDrive))return false;
+      }
+      return true;
+    } catch { return false; }
   };
   if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url)))) source_url = "";
   if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url)))) root_manager_url = "";
