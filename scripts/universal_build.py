@@ -213,6 +213,51 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"compiled","build_system":"kleaf-bazel","architecture":"arm64","kleaf_target":selected,"output_files":copied})
     return metadata
 
+def kernel_toolchain_preflight(src: Path, env: dict) -> dict:
+    """Prefer a source-bundled LLVM toolchain, then verify the runner toolchain before make."""
+    candidates = []
+    patterns = (
+        "prebuilts/clang/host/*/bin/clang",
+        "build/prebuilts/clang/host/*/bin/clang",
+        "toolchains/llvm/prebuilt/*/bin/clang",
+        "common/prebuilts/clang/host/*/bin/clang",
+    )
+    for pattern in patterns:
+        candidates.extend(src.glob(pattern))
+    bundled = next((item for item in candidates if item.is_file() and os.access(item, os.X_OK)), None)
+    if bundled:
+        bin_dir = str(bundled.parent)
+        current_path = env.get("PATH", os.environ.get("PATH", ""))
+        env["PATH"] = bin_dir + os.pathsep + current_path
+        print("Using provider-bundled Clang toolchain:", bin_dir)
+    required = (
+        "make", "clang", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objcopy",
+        "llvm-strip", "bc", "bison", "flex", "pahole", "dtc",
+        "aarch64-linux-gnu-gcc",
+    )
+    missing = [name for name in required if not shutil.which(name, path=env.get("PATH"))]
+    if missing:
+        raise RuntimeError(
+            "Kernel compiler preflight failed; missing host tools: " + ", ".join(missing) +
+            ". The source tree was not changed. Install the corresponding Ubuntu packages "
+            "(clang, lld, llvm, bc, bison, flex, dwarves, device-tree-compiler, "
+            "gcc-aarch64-linux-gnu and build-essential), then retry."
+        )
+    versions = {}
+    for name in ("clang", "ld.lld", "make"):
+        try:
+            result = subprocess.run([name, "--version"], env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            versions[name] = (result.stdout or "").splitlines()[0][:240]
+        except Exception as exc:
+            versions[name] = "version probe failed: " + str(exc)[:180]
+    return {
+        "bundled_llvm_bin": str(bundled.parent) if bundled else "",
+        "required_tools": list(required),
+        "versions": versions,
+    }
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -320,6 +365,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "CROSS_COMPILE": "aarch64-linux-gnu-",
         "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
     })
+    toolchain_info = kernel_toolchain_preflight(src, build_env)
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -425,6 +471,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "provider_config_origin": config_origin,
         "config_hash_before_requested_changes": before_config_hash,
         "config_hash_after_requested_changes": final_config_hash,
+        "compiler_toolchain": toolchain_info,
         "requested_susfs": susfs_requested,
         "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
         "susfs_feature_selection": "susfs-feature-selection.json" if susfs_requested else "",
