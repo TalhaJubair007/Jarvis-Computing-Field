@@ -1091,6 +1091,8 @@ def main():
         report["result"]="preserved"
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2));return
+    if selected=="kazesu" and susfs_requested:
+        die("KazeSU includes its own SUSFS management/ABI and uses a manager-specific feature set and mount engine. Jarvis has not verified a matching KazeSU kernel-side SUSFS integration for this supplied tree. The classic KSU SUSFS patch/profile is incompatible and no source changes were made. Build KazeSU without an added SUSFS patch, or choose a classic KSU manager with a version-matched SUSFS patch set.")
 
     if selected=="kernelsu-next" and a.manager_mode=="latest" and not a.manager_ref:
         # The Jarvis KSU Next "latest" channel follows the maintainer CI stream;
@@ -1227,8 +1229,6 @@ def main():
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
             die("KowSU is incompatible with SUSFS in the maintained helper matrix. No SUSFS patch was applied.")
-        if selected=="kazesu" and a.susfs_enabled:
-            die("KazeSU includes its own SUSFS management/ABI and offers built-in or LKM implementations, but it uses a manager-specific feature set and mount engine. Jarvis has not yet verified a matching KazeSU kernel-side SUSFS integration for this supplied kernel tree. The generic classic-KSU SUSFS patch/profile must not be applied to it. Build KazeSU without additional SUSFS mutation, or choose a classic KSU manager with a version-matched SUSFS patch set.")
         if selected=="finasu" and not a.susfs_enabled:
             die("FinaSU requires SUSFS. Enable SUSFS or choose another root implementation; the provider tree was preserved.")
         if selected=="finasu":
