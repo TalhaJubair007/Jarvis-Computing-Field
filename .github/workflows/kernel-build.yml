@@ -163,11 +163,15 @@ jobs:
         env:
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          GUIDED_SOURCE_URL: ${{ env.JARVIS_SOURCE_URL }}
+          GUIDED_SOURCE_REF: ${{ env.JARVIS_SOURCE_REF }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
           GOAL: ${{ inputs.goal }}
           SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
         run: |
           set -euo pipefail
+          SOURCE_URL="${GUIDED_SOURCE_URL:-$SOURCE_URL}"
+          SOURCE_REF="${GUIDED_SOURCE_REF:-$SOURCE_REF}"
           SOURCE="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/prep/source-metadata.json"
           MAX_GB="${SOURCE_MAX_GB:-6}"
