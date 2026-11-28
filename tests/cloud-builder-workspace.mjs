@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { __test } from "../cloudflare-workspace/worker.js";
-const { inferCloudBuilderTask, validateUniversalBuilderDispatch } = __test;
+const { inferCloudBuilderTask, validateUniversalBuilderDispatch, normalizeCloudManager, cloudManagerIntegrationCapabilities, resolveCloudIntegrationOptions, dispatchCloudBuild } = __test;
 
 test("workspace UI no longer exposes the legacy mandatory build internals", async () => {
   const source = await readFile(new URL("../cloudflare-workspace/worker.js", import.meta.url), "utf8");
@@ -12,6 +12,90 @@ test("workspace UI no longer exposes the legacy mandatory build internals", asyn
   for (const legacyId of ["cloudBuildKind", "cloudDefconfig", "cloudBazelTarget", "cloudKpmSubdir", "cloudTestProfile", "cloudTrustMaintainerScript"]) {
     assert.equal(source.includes(legacyId), false, "legacy UI control still present: " + legacyId);
   }
+});
+
+test("all manager helper choices map to their correct integration family", () => {
+  const expected = {
+    "kernelsu-next": "ksu-kernel-driver",
+    "kernelsu": "ksu-kernel-driver",
+    "bakasu": "ksu-kernel-driver",
+    "sukisu-nova": "ksu-kernel-driver",
+    "kowsu": "ksu-kernel-driver",
+    "finasu": "ksu-kernel-driver",
+    "apatch": "boot-image-manager",
+    "magisk": "boot-image-manager",
+    "kernelpatch": "kpm-engine",
+    "custom": "custom-kernel-integration",
+    "none": "no-manager"
+  };
+  for (const [name, kind] of Object.entries(expected)) {
+    assert.equal(cloudManagerIntegrationCapabilities(name).kind, kind, name);
+    assert.equal(normalizeCloudManager(name), name);
+  }
+});
+
+test("SUSFS helper resolves kernel and userspace versions independently", () => {
+  const resolved = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "kernelsu-next", mode: "latest-dev" },
+    susfs: { enabled: true, kernel_version: "2.4.0", userspace_version: "1.5.2", android_version: "android15" }
+  });
+  assert.equal(resolved.susfsEnabled, true);
+  assert.equal(resolved.susfsKernelVersion, "2.4.0");
+  assert.equal(resolved.susfsUserspaceVersion, "1.5.2");
+  assert.equal(resolved.susfsAndroidVersion, "android15");
+  assert.equal(resolved.advancedOptions.susfs.package_userspace_module, true);
+});
+
+test("KernelSU Next CI helper picks the default Spoofed variant without another prompt", () => {
+  const resolved = resolveCloudIntegrationOptions("Build a kernel with the latest KernelSU Next", {
+    manager: { implementation: "kernelsu-next", mode: "latest", variant: "auto" }
+  });
+  assert.equal(resolved.managerMode, "ci-latest");
+  assert.equal(resolved.managerVariant, "spoofed");
+});
+
+test("FinaSU automatically activates its required SUSFS helper", () => {
+  const resolved = resolveCloudIntegrationOptions("Build a kernel", {
+    manager: { implementation: "finasu" }
+  });
+  assert.equal(resolved.manager, "finasu");
+  assert.equal(resolved.susfsEnabled, true);
+});
+
+test("unsupported manager and SUSFS combinations fail before any dispatch", () => {
+  for (const manager of ["kowsu", "apatch", "magisk", "kernelpatch", "none"]) {
+    assert.throws(
+      () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: manager }, susfs: { enabled: true } }),
+      /SUSFS cannot be combined/
+    );
+  }
+  assert.throws(
+    () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: "custom" }, susfs: { enabled: true } }),
+    /Custom manager integration needs/
+  );
+});
+
+test("manager source and CI helper URLs are checked as public HTTPS links", () => {
+  assert.throws(
+    () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: "custom", source_url: "http://example.com/repo" } }),
+    /public HTTPS/
+  );
+  assert.throws(
+    () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: "custom", source_url: "https://127.0.0.1/repo" } }),
+    /private, local or literal-IP/
+  );
+});
+
+test("manager helper controls are visible in the workspace and describe separate integration families", async () => {
+  const source = await readFile(new URL("../cloudflare-workspace/worker.js", import.meta.url), "utf8");
+  for (const id of [
+    "cloudRootManager", "cloudManagerMode", "cloudManagerVariant", "cloudManagerSwitchPolicy",
+    "cloudManagerSourceUrl", "cloudManagerCiChannel", "cloudSusfsEnabled",
+    "cloudSusfsKernelVersion", "cloudSusfsAndroidVersion", "cloudSusfsUserspaceVersion",
+    "cloudSusfsPackageUserspace", "cloudManagerCapabilityHint"
+  ]) assert.match(source, new RegExp('id="' + id + '"'));
+  assert.match(source, /APatch is handled as boot-image manager tooling/);
+  assert.match(source, /KernelPatch is synchronized as the KPM engine/);
 });
 
 test("goal-first classification recognizes an Android phone kernel without a defconfig", () => {
@@ -106,6 +190,58 @@ test("dispatch targets the universal workflow and ignores a stale legacy workflo
     assert.equal(payload.inputs.kernel_toolchain, "auto");
     assert.equal(payload.inputs.root_manager, "auto");
     assert.equal(payload.inputs.advanced_options_json, "{}");
+    assert.equal(result.dispatched, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("manager and SUSFS helpers are wired into universal workflow inputs", async () => {
+  const originalFetch = globalThis.fetch;
+  let payload = null;
+  globalThis.fetch = async (_url, options = {}) => {
+    payload = JSON.parse(options.body);
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const result = await dispatchCloudBuild({
+      GITHUB_BUILDER_OWNER: "TalhaJubair007",
+      GITHUB_BUILDER_REPO: "Jarvis-Computing-Field",
+      GITHUB_BUILDER_TOKEN: "test-token",
+      GITHUB_BUILDER_REF: "main"
+    }, {
+      goal: "Build a POCO F7 kernel",
+      task: "kernel",
+      sourceUrl: "https://github.com/owner/kernel",
+      device: "onyx",
+      advancedOptions: {
+        manager: {
+          implementation: "kernelsu-next",
+          mode: "latest-dev",
+          variant: "spoofed",
+          switch_policy: "preserve",
+          ci_channel: "https://t.me/ksunext_ci"
+        },
+        susfs: {
+          enabled: true,
+          kernel_version: "2.4.0",
+          userspace_version: "1.5.2",
+          android_version: "android15",
+          package_userspace_module: true
+        }
+      }
+    });
+    assert.equal(payload.inputs.root_manager, "kernelsu-next");
+    assert.equal(payload.inputs.root_manager_mode, "latest-dev");
+    assert.equal(payload.inputs.root_manager_variant, "spoofed");
+    assert.equal(payload.inputs.root_manager_url, "");
+    assert.equal(payload.inputs.susfs_requested, "true");
+    assert.equal(payload.inputs.susfs_version, "2.4.0");
+    assert.equal(payload.inputs.susfs_userspace_version, "1.5.2");
+    assert.equal(payload.inputs.susfs_android_version, "android15");
+    const advanced = JSON.parse(payload.inputs.advanced_options_json);
+    assert.equal(advanced.manager.ci_channel, "https://t.me/ksunext_ci");
+    assert.equal(advanced.susfs.package_userspace_module, true);
     assert.equal(result.dispatched, true);
   } finally {
     globalThis.fetch = originalFetch;
