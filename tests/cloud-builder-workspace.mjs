@@ -78,7 +78,7 @@ test("unsupported manager and SUSFS combinations fail before any dispatch", () =
 test("manager source and CI helper URLs are checked as public HTTPS links", () => {
   assert.throws(
     () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: "custom", source_url: "http://example.com/repo" } }),
-    /public HTTPS/
+    /must use HTTPS/
   );
   assert.throws(
     () => resolveCloudIntegrationOptions("Build a kernel", { manager: { implementation: "custom", source_url: "https://127.0.0.1/repo" } }),
