@@ -213,7 +213,7 @@ class GuidedOptionsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output=Path(tmp)/"advanced-options.json"
             envfile=Path(tmp)/"github.env"
-            raw='{"manager":{"allow_switch":true},"susfs":{"enabled":true,"package_userspace_module":false},"security":{"secret_scan":false}}'
+            raw='{"manager":{"allow_switch":true,"switch_policy":"preserve"},"susfs":{"enabled":true,"package_userspace_module":false},"security":{"secret_scan":false}}'
             argv=["advanced_options.py","--json",raw,"--output",str(output),"--github-env",str(envfile)]
             with patch.object(advanced_options.sys,"argv",argv):
                 advanced_options.main()
