@@ -29,7 +29,7 @@ jobs:
           paths=sorted(Path(".github/workflows").glob("*.yml"))
           for path in paths:
               content=path.read_text(encoding="utf-8")
-              escaped_marker=chr(92)+"${{"
+              escaped_marker=chr(92)+"$"+"{{"
               if escaped_marker in content:
                   raise SystemExit(f"Found an escaped GitHub Actions expression in {path}; inputs may not expand.")
               data=yaml.load(content,Loader=yaml.BaseLoader)
