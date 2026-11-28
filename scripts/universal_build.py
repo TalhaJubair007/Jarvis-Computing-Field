@@ -42,7 +42,7 @@ def detect_task(root: Path, requested: str) -> tuple[str, Path]:
             "kernel": lambda p: (p / "Makefile").is_file() and (p / "arch/arm64/configs").is_dir(),
             "android-app": lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts")),
             "zygisk": lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt")),
-            "kpm": lambda p: (p / "Makefile").is_file() and (p / "kpms").is_dir(),
+            "kpm": lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile")),
             "module-zip": lambda p: (p / "module.prop").is_file(),
         }
         root_found = locate(root, selectors[requested])
@@ -55,7 +55,7 @@ def detect_task(root: Path, requested: str) -> tuple[str, Path]:
         ("kernel", lambda p: (p / "Makefile").is_file() and (p / "arch/arm64/configs").is_dir()),
         ("android-app", lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts"))),
         ("zygisk", lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt"))),
-        ("kpm", lambda p: (p / "Makefile").is_file() and (p / "kpms").is_dir()),
+        ("kpm", lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile"))),
         ("module-zip", lambda p: (p / "module.prop").is_file()),
     ]
     matches=[]
