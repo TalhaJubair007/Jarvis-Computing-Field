@@ -162,8 +162,8 @@ jobs:
       - name: Install source intake utilities
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
+          python3 scripts/recovery_engine.py --context source-runner-apt-update --log "$RUNNER_TEMP/source-setup.log" --report "$RUNNER_TEMP/recovery-source-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context source-runner-apt-install --log "$RUNNER_TEMP/source-setup.log" --report "$RUNNER_TEMP/recovery-source-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
 
       - name: Resolve Autopilot and Guided options
         env:
@@ -207,6 +207,7 @@ jobs:
       - name: Fetch an existing source or create a clean starter
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_MAX_GB: ${{ env.JARVIS_SOURCE_MAX_GB }}
           TASK: ${{ inputs.task }}
           SOURCE_URL: ${{ inputs.source_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
@@ -229,6 +230,8 @@ jobs:
           set -euo pipefail
           DEST="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/source-metadata.json"
+          MAX_GB="${SOURCE_MAX_GB:-6}"
+          MAX_BYTES="$((MAX_GB * 1024 * 1024 * 1024))"
           EFFECTIVE_SOURCE_MODE="$SOURCE_MODE"
           if [[ "$EFFECTIVE_SOURCE_MODE" == "auto" ]]; then
             if [[ -n "$SOURCE_URL" ]]; then EFFECTIVE_SOURCE_MODE=source
@@ -243,7 +246,7 @@ jobs:
               echo "Paste a repository or download link, or choose From zero." >&2
               exit 2
             fi
-            python3 scripts/recovery_engine.py --context source-intake --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-source-intake.json" --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
+            python3 scripts/recovery_engine.py --context source-intake --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-source-intake.json" --retries 2 -- python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK" --max-bytes "$MAX_BYTES"
           elif [[ "$EFFECTIVE_SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
@@ -251,15 +254,15 @@ jobs:
             fi
             case "$TASK" in
               android-app|module-zip)
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               zygisk)
-                python3 scripts/recovery_engine.py --context zygisk-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zygisk-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context zygisk-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-zygisk-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kpm)
-                python3 scripts/recovery_engine.py --context kpm-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kpm-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
+                python3 scripts/recovery_engine.py --context kpm-base-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kpm-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
+                python3 scripts/recovery_engine.py --context generated-source-materialization --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-generated-source.json" --retries 1 -- python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
                 ;;
               kernel)
                 echo "A device-specific kernel cannot be generated from zero source. Supply the device kernel source, or choose From zero for a generic upstream ARM64 Linux build." >&2
@@ -277,7 +280,7 @@ jobs:
             fi
             case "$TASK" in
               android-app|module-zip)
-                python3 scripts/scaffold_from_zero.py --task "$TASK" --brief "$PROJECT_BRIEF" --output "$DEST"
+                python3 scripts/recovery_engine.py --context zero-source-scaffold --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-scaffold.json" --retries 1 -- python3 scripts/scaffold_from_zero.py --task "$TASK" --brief "$PROJECT_BRIEF" --output "$DEST"
                 ;;
               kernel)
                 if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
@@ -286,15 +289,15 @@ jobs:
                 fi
                 MAJOR="${KERNEL_VERSION%%.*}"
                 URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
-                python3 scripts/recovery_engine.py --context generic-kernel-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
+                python3 scripts/recovery_engine.py --context generic-kernel-source --log "$RUNNER_TEMP/prep-reports/source-intake.log" --report "$RUNNER_TEMP/prep-reports/recovery-kernel-source.json" --retries 2 -- python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
+                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
+                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm --max-bytes "$MAX_BYTES"
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
                 ;;
               *)
@@ -466,8 +469,8 @@ jobs:
       - name: Install common engineering tools
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+          python3 scripts/recovery_engine.py --context universal-compile-apt-update --log "$RUNNER_TEMP/compile-setup.log" --report "$RUNNER_TEMP/recovery-compile-apt-update.json" --retries 2 -- sudo apt-get update
+          python3 scripts/recovery_engine.py --context universal-compile-apt-install --log "$RUNNER_TEMP/compile-setup.log" --report "$RUNNER_TEMP/recovery-compile-apt-install.json" --retries 2 -- sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
       - name: Install Java for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
@@ -491,7 +494,7 @@ jobs:
         if: needs.prepare.outputs.detected_task == 'zygisk'
         run: |
           set -euo pipefail
-          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          python3 scripts/recovery_engine.py --context ndk-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-ndk-download.json" --retries 2 -- curl -fL https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
           echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
           mkdir -p "$RUNNER_TEMP/ndk"
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/ndk"
@@ -503,10 +506,10 @@ jobs:
           VERSION=15.2.1-1.1
           ARCHIVE="xpack-aarch64-none-elf-gcc-${VERSION}-linux-x64.tar.gz"
           BASE="https://sourceforge.net/projects/aarch64-none-elf-gcc-xpack/files/v${VERSION}"
-          curl -fL --retry 3 "$BASE/$ARCHIVE.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
+          python3 scripts/recovery_engine.py --context kpm-toolchain-checksum-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-kpm-toolchain-sha.json" --retries 2 -- curl -fL "$BASE/$ARCHIVE.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
           echo "b3f2da34981f293ae3d683f3b616f05c77d5453fd4b4c195f4c9e8e640971dec  $RUNNER_TEMP/toolchain.sha" | sha256sum -c -
           EXPECTED="$(grep -Eo '[a-fA-F0-9]{64}' "$RUNNER_TEMP/toolchain.sha" | head -1)"
-          curl -fL --retry 3 "$BASE/$ARCHIVE/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
+          python3 scripts/recovery_engine.py --context kpm-toolchain-download --log "$RUNNER_TEMP/tool-download.log" --report "$RUNNER_TEMP/recovery-kpm-toolchain.json" --retries 2 -- curl -fL "$BASE/$ARCHIVE/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
           echo "$EXPECTED  $RUNNER_TEMP/toolchain.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/toolchain"
           tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C "$RUNNER_TEMP/toolchain"
