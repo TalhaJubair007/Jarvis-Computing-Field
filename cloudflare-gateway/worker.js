@@ -293,17 +293,17 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     const attachmentContext = attachedFile ? [attachedFile] : uploadInventoryForPrompt(availableUploads);
     const planningPrompt = [
       "You are Jarvis's autonomous build-lab lead. The user gives outcomes, not file paths. Discover, inspect, compare and choose the required inputs yourself.",
-      "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version, advanced_options (optional object).",
+      "Return ONLY one JSON object. Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_url, source_file_id, source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_userspace_version, susfs_android_version, advanced_options (optional object).",
       "You may choose source_url only from a URL in the user request or verified search references in this turn. Never invent a repository, release, branch, commit, package or version.",
       "The optional advanced_options.source group supports strategy (auto, search, upload-first, link-first, preserve, from-zero), provider_order, provider, ref_type, max_gb and subdirectory. Respect provider_order as a search priority, but broaden to other relevant authoritative ecosystems when its first candidates are stale, incomplete or unsuitable. upload-first prefers a relevant private Jarvis upload; link-first prefers a verified URL; preserve must use an existing matching source; from-zero intentionally ignores existing sources.",
       "Search the ecosystems relevant to the target before declaring a source missing: official Git repositories, GitLab, android.googlesource, SourceForge, XDA, maintainer websites, release pages, Telegram channels/groups that are actual release sources and CI artifacts. Do not blindly privilege one host.",
       "Use source_file_id only from AVAILABLE PRIVATE JARVIS UPLOADS. Prefer the explicitly attached file. Otherwise use a file only when the filename/type/context clearly matches this build goal or the user says uploaded/latest/this file. Never pick an unrelated upload.",
       "If no input source exists, use the correct zero-source foundation. Android apps and module projects can be generated. Generic ARM64 Linux kernels can start from official upstream. Device-specific kernels and ROMs must never be represented as boot-ready without matching device kernel/device/vendor sources.",
       "Root managers include KernelSU Next, KernelSU, BakaSU, SukiSU Nova, KOWSU, FinaSU, APatch, Magisk and KernelPatch. Distinguish kernel-side drivers from boot-image managers, KPM engines and manager APKs. Preserve detected integrations unless the user explicitly requests a switch.",
-      "root_manager_mode is latest, latest-dev or ci-latest. For KernelSU Next, use its current CI feed when the user asks for latest/newest. Choose root_manager_variant only when explicitly requested or when evidence confirms there is exactly one default; ask only when current evidence shows multiple non-equivalent variants.",
+      "root_manager_mode is latest, latest-dev or ci-latest. For KernelSU Next, use its current CI feed when the user asks for latest/newest. Normal and Spoofed variants are supported; use Spoofed when the user has no variant preference, and never ask a follow-up just to choose a variant. An explicit Normal or Spoofed request always wins.",
       "For SUSFS, select the newest kernel patch version compatible with the exact kernel and manager integration. Keep the kernel patch version separate from the SUSFS userspace module version. Do not silently downgrade if the latest compatible version cannot be verified.",
       "Do not invent a defconfig, Bazel target, lunch target or KPM subdirectory. Leave target blank for automatic source inspection.",
-      "Populate advanced_options only for explicit user preferences or compatibility constraints. Supported grouped areas are source (strategy, provider, provider_order, ref_type, max_gb, subdirectory), kernel (build_system, defconfig, bazel_target, build_script, config_policy, config_fragments, config_overrides, toolchain, compiler_version, compiler_url, compiler_sha256, llvm_ias, lto, jobs, ccache, make_args, cross_compile, cross_compile_arm32, extra_env), manager (implementation, ref, mode, variant, variant_id, source_url, apk_url, ci_channel, switch_policy, allow_switch), susfs (enabled, kernel_version, userspace_version, android_version, branch, method, source_url, source_ref, compatibility_repo, userspace_repo), android (framework, language, min_sdk, target_sdk, gradle_version, ndk_version), and security (profile, depth, network_policy, review, decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence). Include only schema-supported values; omit guesses and keep missing fields automatic.",
+      "Populate advanced_options only for explicit user preferences or compatibility constraints. Supported grouped areas are source (strategy, provider, provider_order, ref_type, max_gb, subdirectory), kernel (build_system, defconfig, bazel_target, build_script, config_policy, config_fragments, config_overrides, toolchain, compiler_version, compiler_url, compiler_sha256, llvm_ias, lto, jobs, ccache, make_args, cross_compile, cross_compile_arm32, extra_env), manager (implementation, ref, mode, variant, variant_id, source_url, apk_url, ci_channel, switch_policy, allow_switch, package_apk), susfs (enabled, kernel_version, userspace_version, package_userspace_module, android_version, branch, method, source_url, source_ref, compatibility_repo, userspace_repo), android (framework, language, min_sdk, target_sdk, gradle_version, ndk_version), and security (profile, depth, network_policy, review, decompile, dependency_scan, secret_scan, android_manifest, web_headers, tls_check, include_evidence). Include only schema-supported values; omit guesses and keep missing fields automatic.",
       "The execution contract is mandatory: inspect source/configuration before mutation; validate after every preparation/build stage; inspect compiler and test output; attempt bounded safe repairs; rerun the failed stage; validate the resulting artifacts and hashes. Never report success until the final artifact self-check passes. Preserve provider code/config unless a guided replace policy explicitly authorizes a change.",
       "Classify the requested outcome, not source availability. User request: " + redactBuildText(request).slice(0,6500),
       "AVAILABLE PRIVATE JARVIS UPLOADS: " + JSON.stringify(uploadInventoryForPrompt(attachmentContext)).slice(0,4500)
@@ -316,7 +316,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
 
   const advancedOptions = plan.advanced_options && typeof plan.advanced_options === "object" && !Array.isArray(plan.advanced_options)
     ? plan.advanced_options : {};
-  const advancedOptionsJson = JSON.stringify(advancedOptions);
+  let advancedOptionsJson = JSON.stringify(advancedOptions);
   if (advancedOptionsJson.length > 22000) throw new Error("Jarvis's guided compatibility settings exceeded the safe size limit. The build was not dispatched.");
   const allowedTasks = new Set(["android-app", "kernel", "zygisk", "kpm", "module-zip", "aosp"]);
   const task = String(plan.task || "").toLowerCase();
@@ -331,7 +331,9 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const sourceStrategy = String(advancedOptions.source_strategy || sourceOptions.strategy || "auto").toLowerCase();
   const chosenUpload = attachedFile || relevantUpload(availableUploads,request,plan.source_file_id);
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
-  let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
+  const managerOptions = advancedOptions.manager && typeof advancedOptions.manager === "object" && !Array.isArray(advancedOptions.manager) ? advancedOptions.manager : {};
+  const susfsOptions = advancedOptions.susfs && typeof advancedOptions.susfs === "object" && !Array.isArray(advancedOptions.susfs) ? advancedOptions.susfs : {};
+  let root_manager_url = String(plan.root_manager_url || managerOptions.source_url || selectedLinks.manager || "").trim();
   const validStoredUrl = value => {
     try { const u=new URL(value); return u.protocol==="https:" && !!u.hostname && !u.username && !u.password && (!u.port || u.port==="443"); }
     catch { return false; }
@@ -379,50 +381,68 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   let kernel_version = String(plan.kernel_version || "6.12").trim();
   if (!/^\d+\.\d+(?:\.\d+)?$/.test(kernel_version)) kernel_version = "6.12";
 
-  let root_manager = managerFromRequest(request, plan.root_manager);
-  const susfs_requested = task === "kernel" && susfsRequestedFromText(request, plan.susfs_requested);
-  if (susfs_requested && root_manager === "auto") root_manager = "kernelsu-next";
-  const managerRef = String(plan.root_manager_ref || "").trim();
-  if (managerRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(managerRef) || managerRef.includes(".."))) {
-    throw new Error("The requested manager branch, tag or commit is invalid.");
+  let root_manager = managerFromRequest(request, plan.root_manager || managerOptions.implementation);
+  let susfs_requested = task === "kernel" && (
+    susfsRequestedFromText(request, plan.susfs_requested) ||
+    susfsOptions.enabled === true ||
+    advancedOptions.susfs_enabled === true
+  );
+  if (task === "kernel" && root_manager === "finasu") {
+    susfs_requested = true;
+    advancedOptions.susfs = { ...susfsOptions, enabled: true };
   }
-  let managerMode = String(plan.root_manager_mode || "").toLowerCase();
+  if (susfs_requested && root_manager === "auto") root_manager = "kernelsu-next";
+  const managerRef = String(plan.root_manager_ref || managerOptions.ref || "").trim();
+  if (managerRef && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(managerRef) || managerRef.includes(".."))) {
+    throw new Error("The requested manager branch/tag/commit is invalid.");
+  }
+  let managerMode = String(plan.root_manager_mode || managerOptions.mode || "").toLowerCase();
   if (!["latest", "latest-dev", "ci-latest"].includes(managerMode)) {
     managerMode = root_manager === "kernelsu-next" && !managerRef ? "ci-latest" : "latest";
   }
   if (root_manager === "kernelsu-next" && managerMode === "latest" && !managerRef &&
-      /\b(latest|newest|current|up-to-date|sync|update)\b/i.test(request)) {
-    managerMode = "ci-latest";
-  }
-  let managerVariant = String(resumed?.variant || plan.root_manager_variant || "").toLowerCase();
+      /\b(latest|newest|current|up-to-date|sync|update)\b/i.test(request)) managerMode = "ci-latest";
+  let managerVariant = String(resumed?.variant || plan.root_manager_variant || managerOptions.variant || "").toLowerCase();
   if (!["normal", "spoofed"].includes(managerVariant)) {
     managerVariant = /\bspoofed\b/i.test(request) ? "spoofed" :
       /\bnormal(?:\s+build)?\b/i.test(request) ? "normal" : "";
   }
-  const susfs_version = susfs_requested ? susfsVersionFromText(request, plan.susfs_version) : "latest";
-  const android_version = String(plan.susfs_android_version || "").trim();
-
+  if (root_manager === "kernelsu-next" && managerMode === "ci-latest" && !managerVariant) managerVariant = "spoofed";
+  const susfs_version = susfs_requested
+    ? susfsVersionFromText(request, plan.susfs_version || susfsOptions.kernel_version || advancedOptions.susfs_kernel_version)
+    : String(susfsOptions.kernel_version || "latest");
+  const susfs_userspace_version = String(
+    plan.susfs_userspace_version || susfsOptions.userspace_version || advancedOptions.susfs_userspace_version || "latest"
+  );
+  const android_version = String(plan.susfs_android_version || susfsOptions.android_version || advancedOptions.susfs_android_version || "").trim();
+  const managerCiChannel = String(managerOptions.ci_channel || advancedOptions.root_manager_ci_channel || "").trim();
+  if (task === "kernel") {
+    advancedOptions.manager = {
+      ...managerOptions,
+      implementation: root_manager,
+      ref: managerRef,
+      mode: managerMode,
+      variant: managerVariant || "auto",
+      ...(root_manager_url ? { source_url: root_manager_url } : {}),
+      ...(managerCiChannel ? { ci_channel: managerCiChannel } : {})
+    };
+    advancedOptions.susfs = {
+      ...susfsOptions,
+      enabled: susfs_requested,
+      kernel_version: susfs_version,
+      userspace_version: susfs_userspace_version,
+      android_version,
+    };
+    if (managerOptions.package_apk !== undefined) advancedOptions.manager.package_apk = managerOptions.package_apk === true;
+    if (susfsOptions.package_userspace_module !== undefined) advancedOptions.susfs.package_userspace_module = susfsOptions.package_userspace_module === true;
+    advancedOptionsJson = JSON.stringify(advancedOptions);
+    if (advancedOptionsJson.length > 22000) throw new Error("Normalized manager/SUSFS settings exceeded the safe size limit. The build was not dispatched.");
+  }
   if (task === "kernel" && !source_url && device && source_mode === "from-zero") {
     return send(env, chatId, "I searched for a matching device kernel/device-tree/vendor source but could not verify one. I will not label a generic kernel as device-ready. The only remaining detail needed for a second source search is the exact device codename or model; a source path or defconfig is not required.");
   }
 
-  if (task === "kernel" && root_manager === "kernelsu-next" && managerMode === "ci-latest" && !managerVariant) {
-    const pendingPlan = {
-      ...plan,
-      task, source_url, root_manager, root_manager_url, root_manager_ref: managerRef,
-      root_manager_mode: managerMode, root_manager_variant: "",
-      susfs_requested, susfs_version, susfs_android_version: android_version,
-      source_ref, device, target, kernel_version
-    };
-    await savePendingBuild(env, userId, request, pendingPlan);
-    return sendKeyboard(env, chatId,
-      "KernelSU Next has two current CI Manager variants. Which one should Jarvis sync and package with the kernel build?\n\n**Spoofed** is my recommended default, but switching between spoofed and normal package identities may require uninstalling the previous manager first.",
-      [[
-        { text: "Spoofed · Recommended", callback_data: "jarvis_rootmgr:spoofed" },
-        { text: "Normal", callback_data: "jarvis_rootmgr:normal" }
-      ]]);
-  }
-
+  // KernelSU Next CI defaults to Spoofed unless the user explicitly asks for Normal.
   if (task === "aosp") {
     if (!env.AOSP_SELF_HOSTED_ENABLED || env.AOSP_SELF_HOSTED_ENABLED !== "true") {
       return send(env, chatId, "Jarvis identified an AOSP/ROM build. Its dedicated 64 GB RAM / 400 GB free-disk Linux runner is not enabled yet, so no job was queued. A device-specific ROM still needs its device/ROM manifest or source tree.");
@@ -452,8 +472,10 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     root_manager_ref: task === "kernel" ? managerRef : "",
     root_manager_mode: task === "kernel" ? managerMode : "latest",
     root_manager_variant: task === "kernel" ? (managerVariant || "auto") : "auto",
+    root_manager_ci_channel: task === "kernel" ? managerCiChannel : "",
     susfs_requested: task === "kernel" ? String(susfs_requested) : "false",
     susfs_version,
+    susfs_userspace_version,
     susfs_android_version: android_version,
     advanced_options_json: advancedOptionsJson
   };
@@ -463,7 +485,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   const targetDescription = target ? "Target: " + target : "Device/target discovery will be automatic where possible.";
   const generationNote = generationSummary ? "\nGenerated project: " + generationSummary : "";
   const managerNote = task === "kernel" && root_manager !== "none"
-    ? "\nRoot manager: " + root_manager + (root_manager === "kernelsu-next" ? " via " + (managerMode === "ci-latest" ? "the KernelSU Next CI channel" : "its selected upstream source") : "") : "";
+    ? "\nRoot manager: " + root_manager + (root_manager === "kernelsu-next" ? " via " + (managerMode === "ci-latest" ? "the KernelSU Next CI channel (" + managerVariant + ")" : "its selected upstream source") : "") : "";
   const note = task === "kernel" && !source_url
     ? "\nThis is a generic upstream ARM64 starter build, not a device-specific boot-ready kernel."
     : "";
