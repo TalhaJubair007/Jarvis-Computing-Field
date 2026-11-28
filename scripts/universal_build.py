@@ -36,10 +36,17 @@ def locate(root: Path, predicate):
             continue
     return None
 
+def kleaf_signature(path: Path) -> bool:
+    """Identify a Kleaf/Bazel Android kernel workspace without confusing generic Bazel repos."""
+    build_files = [path / "BUILD.bazel", path / "BUILD", path / "common/BUILD.bazel", path / "common/BUILD"]
+    has_bazel = any(p.is_file() for p in build_files) and any((path / marker).exists() for marker in ("WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel", ".bazelversion", "tools/bazel"))
+    kleaf_tree = (path / "build/kernel/kleaf").is_dir() or (path / "kleaf").is_dir() or (path / "tools/bazel").is_file()
+    return has_bazel and kleaf_tree
+
 def detect_task(root: Path, requested: str) -> tuple[str, Path]:
     if requested != "auto":
         selectors = {
-            "kernel": lambda p: (p / "Makefile").is_file() and (p / "arch/arm64/configs").is_dir(),
+            "kernel": lambda p: (p / "Makefile").is_file() and ((p / "arch/arm64/configs").is_dir() or kleaf_signature(p)),
             "android-app": lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts")),
             "zygisk": lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt")),
             "kpm": lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile")),
@@ -52,7 +59,7 @@ def detect_task(root: Path, requested: str) -> tuple[str, Path]:
             raise RuntimeError("The source was downloaded, but no supported " + requested + " project layout was found. Check that you supplied the source archive/repository, not a release notes or browser page.")
         return requested, root_found
     candidates = [
-        ("kernel", lambda p: (p / "Makefile").is_file() and (p / "arch/arm64/configs").is_dir()),
+        ("kernel", lambda p: (p / "Makefile").is_file() and ((p / "arch/arm64/configs").is_dir() or kleaf_signature(p))),
         ("android-app", lambda p: any((p / n).exists() for n in ("settings.gradle", "settings.gradle.kts")) and any((p / n).exists() for n in ("build.gradle", "build.gradle.kts"))),
         ("zygisk", lambda p: (p / "module.prop").is_file() and any((p / n).exists() for n in ("Android.mk", "jni/Android.mk", "CMakeLists.txt"))),
         ("kpm", lambda p: (p / "kpms").is_dir() and any(x.is_file() for x in (p / "kpms").rglob("Makefile"))),
@@ -81,11 +88,68 @@ def copy_files(paths, output: Path, root: Path):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 
+def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
+    """Compile an Android kernel using the repository's own Kleaf/Bazel launcher."""
+    candidates=[]
+    for build_file in list(src.rglob("BUILD")) + list(src.rglob("BUILD.bazel")):
+        if any(part in SKIP for part in build_file.parts) or build_file.stat().st_size>2_000_000:
+            continue
+        try: text=build_file.read_text(encoding="utf-8",errors="ignore")
+        except OSError: continue
+        if re.search(r'name\\s*=\\s*["\\']kernel_aarch64_dist["\\']',text):
+            rel=build_file.parent.relative_to(src).as_posix()
+            label="//"+(rel if rel!="." else "")+":kernel_aarch64_dist"
+            candidates.append(label)
+    candidates=sorted(set(candidates))
+    target=args.target.strip()
+    if target and target.startswith("//"):
+        selected=target
+    elif len(candidates)==1:
+        selected=candidates[0]
+    elif len(candidates)>1:
+        (out/"kleaf-target-discovery.txt").write_text("Kleaf dist targets found:\\n"+"\\n".join(candidates)+"\\n",encoding="utf-8")
+        raise RuntimeError("More than one Kleaf dist target was found. Jarvis saved kleaf-target-discovery.txt; the build was not guessed.")
+    else:
+        raise RuntimeError("This looks like a Bazel kernel workspace, but Jarvis could not find a unique kernel_aarch64_dist target. Check the workspace BUILD files.")
+    if not selected.startswith("//") or ".." in selected:
+        raise RuntimeError("Invalid Kleaf target. Use an exact //package:target label discovered from the source.")
+    launcher=src/"tools/bazel"
+    if launcher.is_file():
+        command=[str(launcher)]
+    elif shutil.which("bazel"):
+        command=[shutil.which("bazel")]
+    else:
+        raise RuntimeError("Kleaf workspace detected but no tools/bazel wrapper or Bazel executable is available on the runner.")
+    if args.mode=="inspect":
+        (out/"kleaf-target-discovery.txt").write_text("Selected Kleaf dist target: "+selected+"\\nLauncher: "+str(launcher if launcher.is_file() else command[0])+"\\n",encoding="utf-8")
+        return {"build_state":"inspection-only","build_system":"kleaf-bazel","target":selected}
+    dest=Path(os.environ.get("RUNNER_TEMP",str(out.parent)))/"kleaf-dist"
+    dest.mkdir(parents=True,exist_ok=True)
+    env=os.environ.copy()
+    env.update({"KLEAF_DOWNLOAD_BUILD_TOOLS":"1"})
+    run(command+["run",selected,"--","--destdir="+str(dest)],cwd=src,env=env,log=log)
+    files=[p for p in dest.rglob("*") if p.is_file()]
+    if not files:
+        raise RuntimeError("Kleaf completed but produced no distribution files in "+str(dest))
+    copied=[]
+    for item in files:
+        rel=item.relative_to(dest)
+        target_file=out/"kernel-output"/rel
+        target_file.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(item,target_file)
+        copied.append(str(rel))
+    metadata.update({"build_state":"compiled","build_system":"kleaf-bazel","architecture":"arm64","kleaf_target":selected,"output_files":copied})
+    return metadata
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     config_dir=src/"arch/arm64/configs"
+    if not config_dir.is_dir():
+        return kleaf_build(src,out,args,log,metadata)
     configs=sorted(p.relative_to(config_dir).as_posix() for p in config_dir.rglob("*") if p.is_file() and (p.name.endswith("_defconfig") or p.name=="defconfig"))
     if not configs:
-        raise RuntimeError("No ARM64 defconfig files were found. This may be a Kleaf/Bazel-only source tree or an incomplete source snapshot.")
+        if kleaf_signature(src):
+            return kleaf_build(src,out,args,log,metadata)
+        raise RuntimeError("No ARM64 defconfig files were found and no Kleaf/Bazel workspace was detected.")
     (out/"defconfig-discovery.txt").write_text("ARM64 kernel defconfig candidates\n\n"+"\n".join(configs)+"\n",encoding="utf-8")
     target=args.target.strip()
     selected=""
