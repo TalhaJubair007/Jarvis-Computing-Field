@@ -46,12 +46,20 @@ test("SUSFS helper resolves kernel and userspace versions independently", () => 
   assert.equal(resolved.advancedOptions.susfs.package_userspace_module, true);
 });
 
-test("KernelSU Next CI helper picks the default Spoofed variant without another prompt", () => {
-  const resolved = resolveCloudIntegrationOptions("Build a kernel with the latest KernelSU Next", {
-    manager: { implementation: "kernelsu-next", mode: "latest", variant: "auto" }
-  });
-  assert.equal(resolved.managerMode, "ci-latest");
-  assert.equal(resolved.managerVariant, "spoofed");
+test("KernelSU Next CI helper requires an explicit variant when Normal and Spoofed are available", () => {
+  assert.throws(
+    () => resolveCloudIntegrationOptions("Build a kernel with the latest KernelSU Next", {
+      manager: { implementation: "kernelsu-next", mode: "latest", variant: "auto" }
+    }),
+    /Normal and Spoofed manager variants/
+  );
+  for (const variant of ["normal", "spoofed"]) {
+    const resolved = resolveCloudIntegrationOptions("Build a kernel with the latest KernelSU Next", {
+      manager: { implementation: "kernelsu-next", mode: "latest", variant }
+    });
+    assert.equal(resolved.managerMode, "ci-latest");
+    assert.equal(resolved.managerVariant, variant);
+  }
 });
 
 test("FinaSU automatically activates its required SUSFS helper", () => {
