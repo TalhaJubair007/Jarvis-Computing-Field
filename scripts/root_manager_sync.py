@@ -55,6 +55,13 @@ MANAGERS = {
         "release_sources":["https://github.com/LyraVoid/FinaSU/releases"],
         "community_queries":["FinaSU Android root manager XDA"]
     },
+    "kazesu": {
+        "repo":"https://github.com/KazeSU/KazeSU.git","api":"https://api.github.com/repos/KazeSU/KazeSU",
+        "branch":"main","kernel":"kernel","kind":"ksu","susfs":"source-preflight",
+        "ci_sources":["https://github.com/KazeSU/KazeSU/actions","https://t.me/KazeKSU"],
+        "release_sources":["https://github.com/KazeSU/KazeSU/releases"],
+        "community_queries":["KazeSU Android root manager kernel source XDA","KazeSU SUSFS kernel integration"]
+    },
     "apatch": {
         "repo":"https://github.com/bmax121/APatch.git","api":"https://api.github.com/repos/bmax121/APatch",
         "branch":"main","kernel":"","kind":"boot-image",
@@ -80,7 +87,7 @@ MANAGERS = {
 ALIASES = {
     "next":"kernelsu-next","ksun":"kernelsu-next","kernel-su-next":"kernelsu-next",
     "ksu":"kernelsu","kernel-su":"kernelsu","sukisu":"sukisu-nova","sukisu-u":"sukisu-nova","sukisu-ultra":"sukisu-nova","sukisu-nova":"sukisu-nova",
-    "baka-su":"bakasu","kow-su":"kowsu","kpatch":"kernelpatch","ap":"apatch"
+    "baka-su":"bakasu","kow-su":"kowsu","kaze-su":"kazesu","kaze":"kazesu","kpatch":"kernelpatch","ap":"apatch"
 }
 KSU_FAMILIES = {key for key,val in MANAGERS.items() if val["kind"]=="ksu"}
 
@@ -305,11 +312,12 @@ def find_existing(root: Path) -> dict:
         gitroot=git_root_for(resolved)
         remote=repo_remote(gitroot) if gitroot else ""
         identity=(str(resolved)+" "+remote).lower()
-        manager="kernelsu-next" if "kernelsu-next" in identity else (
+        manager="kazesu" if "kazesu" in identity else (
+            "kernelsu-next" if "kernelsu-next" in identity else (
             "sukisu-nova" if ("sukisu" in identity or "sukisu-nova" in identity) else (
             "bakasu" if "bakasu" in identity else (
             "kowsu" if "kowsu" in identity else (
-            "finasu" if "finasu" in identity else "kernelsu"))))
+            "finasu" if "finasu" in identity else "kernelsu")))))
         return {"path":str(link),"resolved":str(resolved),"is_symlink":link.is_symlink(),"git_root":str(gitroot) if gitroot else "",
                 "remote":remote,"manager":manager,"manager_commit":run(["git","-C",str(gitroot),"rev-parse","HEAD"]).stdout.strip() if gitroot else ""}
     return {"path":"","resolved":"","is_symlink":False,"git_root":"","remote":"","manager":"none","manager_commit":""}
@@ -815,14 +823,42 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
         return {"status":"unavailable","reason":"Could not download selected CI artifact: "+str(exc)}
 
 
-def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dict:
+def download_release_apk(repo_api: str, artifact_dir: Path, manager: str, variant: str="") -> dict:
     if not repo_api: return {"status":"no-release-api"}
     try: release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
     except Exception as exc: return {"status":"release-unavailable","reason":str(exc)}
     assets=release.get("assets",[])
-    candidates=[a for a in assets if str(a.get("name","")).lower().endswith(".apk") and "debug" not in str(a.get("name","")).lower()]
+    candidates=[a for a in assets if str(a.get("name","")).lower().endswith(".apk")
+                and "debug" not in str(a.get("name","")).lower()
+                and "symbols" not in str(a.get("name","")).lower()]
     if not candidates: return {"status":"no-apk-asset","release":release.get("tag_name","")}
-    candidates.sort(key=lambda a:(("manager" not in a.get("name","").lower()),len(a.get("name",""))))
+    requested=str(variant or "").strip()
+    if manager=="kazesu" and not requested:
+        # KazeSU publishes separate ABI assets; use the official arm64 release APK
+        # for the ARM64 Android kernel build instead of an arbitrary/universal asset.
+        arm64=[a for a in candidates if re.search(r"arm64-v8a-release\.apk$",str(a.get("name","")),re.I)]
+        if len(arm64)==1:
+            candidates=arm64
+        else:
+            die("KazeSU latest release did not expose exactly one official arm64-v8a release APK. Available release APKs: "+", ".join(str(a.get("name","")) for a in candidates))
+    if requested in {"normal","spoofed"}:
+        tagged=[a for a in candidates if requested in str(a.get("name","")).lower()]
+        opposite="spoofed" if requested=="normal" else "normal"
+        if tagged:
+            candidates=tagged
+        elif any(opposite in str(a.get("name","")).lower() for a in candidates):
+            die("The requested "+requested+" manager variant is not present in the latest "+manager+" release. Available APKs: "+", ".join(str(a.get("name","")) for a in candidates))
+    elif requested:
+        exact=[a for a in candidates if str(a.get("name",""))==requested or str(a.get("name",""))==requested.removeprefix("asset:")]
+        if not exact:
+            die("The requested manager APK variant was not found. Available APKs: "+", ".join(str(a.get("name","")) for a in candidates))
+        candidates=exact
+    if len(candidates)>1:
+        named=[a for a in candidates if "manager" in str(a.get("name","")).lower()]
+        if len(named)==1: candidates=named
+        else:
+            names=", ".join(str(a.get("name","")) for a in candidates[:20])
+            die("Multiple installable manager APK variants were detected for "+manager+". Ask the user to choose one before building. Available variants: "+names)
     asset=candidates[0]
     digest=str(asset.get("digest",""))
     if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}",digest):
@@ -833,7 +869,7 @@ def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dic
     artifact_dir.mkdir(parents=True,exist_ok=True)
     target=artifact_dir/Path(asset["name"]).name
     target.write_bytes(data)
-    return {"status":"verified","release":release.get("tag_name",""),"asset":target.name,"sha256":actual,"path":str(target)}
+    return {"status":"verified","release":release.get("tag_name",""),"asset":target.name,"sha256":actual,"path":str(target),"variant":requested or "single-upstream-asset"}
 
 def extract_archive(data: bytes, destination: Path) -> None:
     destination.mkdir(parents=True,exist_ok=True)
@@ -876,7 +912,7 @@ def main():
     p.add_argument("--manager-url",default="")
     p.add_argument("--manager-ref",default="")
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
-    p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
+    p.add_argument("--manager-variant",default="",help="normal, spoofed, or exact published APK asset name when a manager offers multiple variants")
     p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
@@ -1055,7 +1091,13 @@ def main():
         report["result"]="preserved"
         report_path.write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report,indent=2));return
+    if selected=="kazesu" and susfs_requested:
+        die("KazeSU includes its own SUSFS management/ABI and uses a manager-specific feature set and mount engine. Jarvis has not verified a matching KazeSU kernel-side SUSFS integration for this supplied tree. The classic KSU SUSFS patch/profile is incompatible and no source changes were made. Build KazeSU without an added SUSFS patch, or choose a classic KSU manager with a version-matched SUSFS patch set.")
 
+    if selected=="kernelsu-next" and a.manager_mode=="latest" and not a.manager_ref:
+        # The Jarvis KSU Next "latest" channel follows the maintainer CI stream;
+        # users may still pin an exact ref or choose latest-dev explicitly.
+        a.manager_mode="ci-latest"
     definition=MANAGERS.get(selected)
     if definition and custom_channel_override:
         definition=dict(definition)
@@ -1076,7 +1118,7 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
             if supplied_apk is None:
-                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected,a.manager_variant)
             report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")

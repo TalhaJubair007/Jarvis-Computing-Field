@@ -95,7 +95,7 @@ function extractUrls(raw) {
     .filter(value=>{try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&(!u.port||u.port==="443");}catch{return false;}});
 }
 function managerFromRequest(raw, requested) {
-  const allowed = new Set(["auto","none","kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu","apatch","magisk","kernelpatch","custom"]);
+  const allowed = new Set(["auto","none","kernelsu-next","kernelsu","bakasu","sukisu-nova","kowsu","finasu","kazesu","apatch","magisk","kernelpatch","custom"]);
   const explicit = String(requested||"").toLowerCase().trim();
   if (allowed.has(explicit) && explicit!=="auto") return explicit;
   const text=String(raw||"").toLowerCase();
@@ -105,7 +105,8 @@ function managerFromRequest(raw, requested) {
   if (/finasu/.test(text)) return "finasu";
   if (/\bapatch\b/.test(text)) return "apatch";
   if (/\bmagisk\b/.test(text)) return "magisk";
-  if (/kowsu/.test(text)) return "kowsu";
+  if (/kowsu|kow\\s*su/.test(text)) return "kowsu";
+  if (/kazesu|kaze\\s*su/.test(text)) return "kazesu";
   if (/kernel\s*su|\bksu\b/.test(text)) return "kernelsu";
   if (/kernelpatch/.test(text)) return "kernelpatch";
   return "auto";
@@ -288,12 +289,16 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     const planningPrompt = [
       "You are the Jarvis build-lab router and dependency-discovery planner.",
       "Return ONLY one JSON object, no markdown and no explanation.",
-      "Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version.",
+      "Fields: task (android-app, kernel, zygisk, kpm, module-zip, aosp), source_ref, device, target, kernel_version, root_manager, root_manager_url, root_manager_ref, root_manager_mode, root_manager_variant, susfs_requested, susfs_version, susfs_android_version, susfs_profile, susfs_features.",
+      "source_url may be a Git repository, direct source archive/file, public file-share link or public object-storage download URL (for example a public Supabase Storage, R2 or Google Cloud Storage object). Do not use signed/private URLs or query strings containing access tokens: GitHub Actions records workflow inputs. Use a public bucket/object URL. Inspect source type before deciding whether it is compilable source or only a binary/ROM reference.",
+      "Preserve the supplied/linked kernel tree and its existing .config, hidden files, submodules, manager integration and symlinks. Do not replace a pre-modified kernel with a generic clean source tree. Ask for matching kernel source only when the provided file is only a ROM/boot image.",
+      "SUSFS defaults to the recommended hiding-first profile. Valid profiles are core, recommended, all, custom. Custom features must be exact detected Kconfig symbols; do not enable every option blindly. Explain unavailable options, dependencies, side effects and why advanced options should stay off unless needed.",
+      "Resolve the exact latest SUSFS version compatible with the detected kernel+Android+manager from a live release matrix, pinned to an immutable commit. Ask only when multiple equally compatible versions/branches exist or the user explicitly requests an ambiguous version.",
       "Do not invent URLs, releases, commits, repositories, features or versions. Only return links/versions the user actually supplied; leave unknown fields empty.",
-      "root_manager must be one of auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, apatch, magisk, kernelpatch, custom.",
+      "root_manager must be one of auto, none, kernelsu-next, kernelsu, bakasu, sukisu-nova, kowsu, finasu, kazesu, apatch, magisk, kernelpatch, custom. KSU-family implementations are alternatives within one kernel build; APatch/Magisk are boot-image manager workflows; KernelPatch is the KPM engine. Never treat them as interchangeable kernel drivers.",
       "root_manager_mode is latest, latest-dev or ci-latest. Use ci-latest when the user asks for the newest KernelSU Next manager from its CI channel. Use latest for stable release tags. Use latest-dev only when the user asks for the development branch.",
-      "root_manager_variant is normal or spoofed only when the user explicitly chose one; otherwise leave it empty so Jarvis can ask when that manager has variants.",
-      "susfs_requested must be true when the user requests SUSFS. susfs_version is an exact version only when the user names one; otherwise latest.",
+      "root_manager_variant is normal or spoofed only when the user explicitly chose one; otherwise leave it empty. For KernelSU Next latest CI, ask the user to choose Normal or Spoofed before dispatch. Never silently default to Spoofed.",
+      "susfs_requested must be true when the user requests SUSFS. susfs_version is exact only when the user names one; otherwise latest-compatible. susfs_profile is core, recommended, all or custom; default recommended. susfs_features contains only explicit names selected for custom.",
       "A manager repository, setup helper or patch URL belongs in root_manager_url, not source_url. The kernel/ROM source link belongs in source_url if present. The gateway independently validates that all returned links occur in the user's message.",
       "Do not invent a kernel defconfig or KPM subdirectory. Leave target empty unless explicitly supplied.",
       "For Android app creation classify android-app. For Linux kernel source compilation classify kernel. For Zygisk native modules classify zygisk. For APatch/KernelPatch modules classify kpm. For script-only Magisk/KernelSU/APatch packages classify module-zip. Full AOSP/ROM requests classify aosp.",
@@ -313,18 +318,39 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   let source_url = String(resumed?.plan?.source_url || plan.source_url || selectedLinks.source || "").trim();
   let root_manager_url = String(plan.root_manager_url || selectedLinks.manager || "").trim();
   const validStoredUrl = value => {
-    try { const u=new URL(value); return u.protocol==="https:" && !!u.hostname && !u.username && !u.password && (!u.port || u.port==="443"); }
-    catch { return false; }
+    try {
+      const u=new URL(value), host=u.hostname.toLowerCase();
+      if(u.protocol!=="https:"||!host||u.username||u.password||u.hash||(u.port&&u.port!=="443"))return false;
+      if(host==="localhost"||host.endsWith(".localhost")||host.endsWith(".local")||host.endsWith(".internal")||/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)||host.includes(":"))return false;
+      if(u.search){
+        const keys=[...u.searchParams.keys()];
+        const drive=(host==="drive.google.com"||host==="docs.google.com")&&keys.length>0&&keys.every(k=>["id","export","usp","download"].includes(k));
+        const dropbox=(host==="dropbox.com"||host.endsWith(".dropbox.com"))&&keys.length>0&&keys.every(k=>k==="dl");
+        const oneDrive=(host==="1drv.ms"||host==="onedrive.live.com")&&keys.length>0&&keys.every(k=>k==="download");
+        if(!(drive||dropbox||oneDrive))return false;
+      }
+      return true;
+    } catch { return false; }
   };
-  if (source_url && (!validStoredUrl(source_url) || (!resumed && !urls.includes(source_url)))) source_url = "";
-  if (root_manager_url && (!validStoredUrl(root_manager_url) || (!resumed && !urls.includes(root_manager_url)))) root_manager_url = "";
+  if (source_url && !validStoredUrl(source_url)) {
+    throw new Error("The source link is signed, private or uses unsupported query parameters. Use a public repository/archive/object URL without access tokens; GitHub Actions records workflow inputs.");
+  }
+  if (root_manager_url && !validStoredUrl(root_manager_url)) {
+    throw new Error("The manager source link is signed or private. Use a public HTTPS manager source without access-token query parameters.");
+  }
+  if (source_url && !resumed && !urls.includes(source_url)) source_url = "";
+  if (root_manager_url && !resumed && !urls.includes(root_manager_url)) root_manager_url = "";
   if (root_manager_url && root_manager_url === source_url) {
     const at = String(request).indexOf(root_manager_url);
     const before = String(request).slice(Math.max(0, at-100), at).toLowerCase();
     if (/manager|kernelsu|root implementation|setup helper/.test(before)) source_url = "";
     else root_manager_url = "";
   }
-  if (!source_url && urls.length && !root_manager_url) source_url = urls[0];
+  if (!source_url && urls.length && !root_manager_url) {
+    const safeSource = urls.find(validStoredUrl);
+    if (safeSource) source_url = safeSource;
+    else throw new Error("The supplied source link contains an access token or private signature. Use a public source archive or public object-storage URL.");
+  }
 
   let source_mode = source_url ? "source" : "from-zero";
   let generated_files_json = "";
@@ -368,6 +394,15 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
   }
   const susfs_version = susfs_requested ? susfsVersionFromText(request, plan.susfs_version) : "latest";
   const android_version = String(plan.susfs_android_version || "").trim();
+  const profileRaw = String(plan.susfs_profile || "").toLowerCase().trim();
+  const susfs_profile = ["core","recommended","all","custom"].includes(profileRaw) ? profileRaw :
+    (/\\b(core|minimal|hide-only)\\b/i.test(request) ? "core" :
+     /\\b(all|everything|all features)\\b/i.test(request) ? "all" :
+     /\\bcustom\\b/i.test(request) ? "custom" : "recommended");
+  const susfs_features = String(plan.susfs_features || "").slice(0, 1500).trim();
+  if (susfs_profile === "custom" && !susfs_features && susfs_requested) {
+    return send(env, chatId, "The SUSFS custom profile needs an explicit feature list. Name the detected Kconfig feature suffixes, or choose Core / Recommended / All in the builder controls. Jarvis will not guess custom symbols.");
+  }
 
   if (task === "kernel" && !source_url && device && source_mode === "from-zero") {
     return send(env, chatId, "I recognized the device-specific kernel request, but the supplied link is a root-manager source rather than the device kernel tree. A manager repository is not a replacement for the device kernel source, defconfig and vendor integration. Send the kernel/ROM package or say you want a generic upstream ARM64 kernel.");
@@ -379,7 +414,7 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
       task, source_url, root_manager, root_manager_url, root_manager_ref: managerRef,
       root_manager_mode: managerMode, root_manager_variant: "",
       susfs_requested, susfs_version, susfs_android_version: android_version,
-      source_ref, device, target, kernel_version
+      susfs_profile, susfs_features, source_ref, device, target, kernel_version
     };
     await savePendingBuild(env, userId, request, pendingPlan);
     return sendKeyboard(env, chatId,
@@ -420,7 +455,9 @@ async function buildFromNaturalLanguage(env, userId, chatId, request, resumed = 
     root_manager_variant: task === "kernel" ? (managerVariant || "auto") : "auto",
     susfs_requested: task === "kernel" ? String(susfs_requested) : "false",
     susfs_version,
-    susfs_android_version: android_version
+    susfs_android_version: android_version,
+    susfs_profile: task === "kernel" ? susfs_profile : "recommended",
+    susfs_features: task === "kernel" ? susfs_features : ""
   };
   await dispatch(env, "jarvis-universal-builder.yml", inputs, false);
   const sourceDescription = source_url ? "the supplied public repository/archive/download link" :

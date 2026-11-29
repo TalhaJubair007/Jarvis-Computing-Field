@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
+import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
-UA = "Jarvis-Universal-Builder/1.1"
+MAX_EXTRACTED_BYTES = 24 * 1024 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 250_000
+MAX_COMPRESSION_RATIO = 500
+UA = "Jarvis-Universal-Builder/1.2"
 
 def die(message: str) -> None:
     print("SOURCE ERROR: " + message, file=sys.stderr)
@@ -65,15 +68,21 @@ def git_environment(url: str) -> dict[str, str]:
 def normalize_download_url(raw: str) -> str:
     u = check_public_url(raw)
     host, path, query = (u.hostname or "").lower(), u.path, u.query
-    # A trailing slash under /files/ is a folder listing, not a file.
-    # SourceForge's /download endpoint exists for files only. Folder resolution
-    # happens later in resolve_sourceforge_folder().
+    # SourceForge's /download endpoint may redirect through a browser-facing
+    # mirror-selection page. Convert a resolved file URL to the stable
+    # downloads.sourceforge.net/project/<project>/<relative-path> form instead.
+    # Folder URLs are intentionally left alone for RSS discovery below.
     if host == "sourceforge.net":
-        folder_match = re.match(r"^/projects/[^/]+/files(?:/.*)?/$", path)
-        file_match = re.match(r"^/projects/[^/]+/files/.+", path)
-        is_file_path = bool(Path(path.rstrip("/")).suffix) or path.endswith("/download")
-        if file_match and not folder_match and is_file_path and not path.endswith("/download"):
-            path = path.rstrip("/") + "/download"
+        decoded_path = urllib.parse.unquote(path)
+        match = re.match(r"^/projects/([^/]+)/files/(.+)$", decoded_path)
+        if match:
+            project, relative = match.group(1), match.group(2).strip("/")
+            if relative.endswith("/download"):
+                relative = relative[:-len("/download")].rstrip("/")
+            is_file_path = bool(Path(relative).suffix)
+            is_folder_path = path.endswith("/")
+            if relative and is_file_path and not is_folder_path:
+                return "https://downloads.sourceforge.net/project/" + urllib.parse.quote(project, safe="") + "/" + urllib.parse.quote(relative, safe="/")
     if host.endswith("dropbox.com"):
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
         q["dl"] = ["1"]
@@ -98,6 +107,12 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         check_public_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+def is_archive_url(url: str) -> bool:
+    """Return whether a URL clearly identifies a supported downloadable archive."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path).lower().rstrip("/")
+    return path.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst"))
+
+
 def open_url(url: str, timeout: int = 90):
     check_public_url(url)
     opener = urllib.request.build_opener(SafeRedirect())
@@ -107,9 +122,12 @@ def open_url(url: str, timeout: int = 90):
 
 def stream_to_file(response, target: Path) -> str:
     length = response.headers.get("Content-Length", "")
-    if length.isdigit() and int(length) > MAX_BYTES:
+    expected = int(length) if length.isdigit() else 0
+    if expected > MAX_BYTES:
         die("The source archive exceeds the remote builder's 6 GB intake limit.")
     total = 0
+    started = last_report = time.monotonic()
+    print("SOURCE INTAKE: downloading " + (f"{expected:,} bytes" if expected else "archive of unknown size") + ".", flush=True)
     with target.open("wb") as output:
         while True:
             block = response.read(1024 * 1024)
@@ -119,8 +137,18 @@ def stream_to_file(response, target: Path) -> str:
             if total > MAX_BYTES:
                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
             output.write(block)
+            now = time.monotonic()
+            if now - last_report >= 5:
+                elapsed = max(now - started, 0.001)
+                speed = total / elapsed / (1024 * 1024)
+                progress = f"{total / expected * 100:.1f}%" if expected else "size unknown"
+                print(f"SOURCE PROGRESS: {total:,} bytes · {progress} · {speed:.2f} MiB/s · {elapsed:.0f}s elapsed", flush=True)
+                last_report = now
+    elapsed = max(time.monotonic() - started, 0.001)
+    speed = total / elapsed / (1024 * 1024)
     if total < 100:
         die("The downloaded content is empty or too small to be a source archive.")
+    print(f"SOURCE COMPLETE: {total:,} bytes in {elapsed:.1f}s · average {speed:.2f} MiB/s.", flush=True)
     return response.headers.get_filename() or Path(urllib.parse.urlsplit(response.geturl()).path).name or "downloaded-source"
 
 def google_drive_download(url: str, target: Path) -> str:
@@ -268,7 +296,9 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
         return url
     if Path(path.rstrip("/")).suffix:
         return url
+    print("SOURCE INTAKE: resolving SourceForge folder via its project file feed.", flush=True)
     files, feed = sourceforge_rss_files(url)
+    print(f"SOURCE INTAKE: SourceForge listed {len(files)} downloadable archive candidate(s).", flush=True)
     candidates = sourceforge_file_candidates(files, purpose)
     if purpose == "kernel" and not candidates:
         roms = sourceforge_rom_candidates(files)
@@ -294,6 +324,7 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
     env = git_environment(url)
     try:
+        print("SOURCE INTAKE: checking Git repository refs (45-second limit).", flush=True)
         probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=45, env=env)
         if probe.returncode != 0 or not probe.stdout.strip():
             return False, ""
@@ -304,11 +335,12 @@ def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
             subprocess.run(["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"], check=True, capture_output=True, text=True)
             subprocess.run(["git", "-C", str(dest), "submodule", "update", "--init", "--depth=1"], check=False, capture_output=True, text=True, timeout=360, env=env)
         else:
-            command = ["git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
+            command = ["git", "clone", "--progress", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
             if ref:
                 command += ["--branch", ref]
             command += [url, str(dest)]
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=600, env=env)
+            print("SOURCE INTAKE: cloning repository with bounded shallow submodules.", flush=True)
+            subprocess.run(command, check=True, timeout=600, env=env)
         revision = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         return True, "git:" + revision
     except subprocess.TimeoutExpired:
@@ -377,24 +409,52 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
 def safe_extract(archive: Path, dest: Path) -> str:
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
-            for item in z.infolist():
+            entries = z.infolist()
+            if len(entries) > MAX_ARCHIVE_ENTRIES:
+                die(f"The ZIP contains {len(entries):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+            expanded = sum(item.file_size for item in entries)
+            if expanded > MAX_EXTRACTED_BYTES:
+                die(f"The ZIP expands to {expanded / (1024 ** 3):.1f} GiB; the safety limit is {MAX_EXTRACTED_BYTES / (1024 ** 3):.0f} GiB.")
+            for item in entries:
                 p = PurePosixPath(item.filename)
                 mode = (item.external_attr >> 16) & 0o170000
                 if p.is_absolute() or ".." in p.parts or mode == 0o120000:
                     die("The ZIP contains an unsafe path or symbolic link and was not extracted.")
-            z.extractall(dest)
+                if item.file_size and item.compress_size and item.file_size / item.compress_size > MAX_COMPRESSION_RATIO:
+                    die(f"The ZIP entry {item.filename[:100]!r} exceeds the {MAX_COMPRESSION_RATIO}:1 compression-ratio limit.")
+            print(f"SOURCE INTAKE: validated ZIP · {len(entries):,} entries · {expanded / (1024 ** 3):.2f} GiB expanded.", flush=True)
+            for index, item in enumerate(entries, 1):
+                z.extract(item, dest)
+                if index == 1 or index % 1000 == 0 or index == len(entries):
+                    print(f"SOURCE EXTRACT: {index:,}/{len(entries):,} ZIP entries.", flush=True)
         return "zip"
     try:
         with tarfile.open(archive, "r:*") as tf:
             members = tf.getmembers()
+            if len(members) > MAX_ARCHIVE_ENTRIES:
+                die(f"The TAR contains {len(members):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+            expanded = sum(item.size for item in members if item.isfile())
+            if expanded > MAX_EXTRACTED_BYTES:
+                die(f"The TAR expands to {expanded / (1024 ** 3):.1f} GiB; the safety limit is {MAX_EXTRACTED_BYTES / (1024 ** 3):.0f} GiB.")
+            archive_size = max(archive.stat().st_size, 1)
+            if expanded / archive_size > MAX_COMPRESSION_RATIO:
+                die(f"The TAR has an aggregate compression ratio above {MAX_COMPRESSION_RATIO}:1.")
             for item in members:
                 p = PurePosixPath(item.name)
                 if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev():
                     die("The TAR contains an unsafe path, link or device entry.")
-            tf.extractall(dest, members=members)
+            print(f"SOURCE INTAKE: validated TAR · {len(members):,} entries · {expanded / (1024 ** 3):.2f} GiB expanded.", flush=True)
+            for index, item in enumerate(members, 1):
+                tf.extract(item, dest)
+                if index == 1 or index % 1000 == 0 or index == len(members):
+                    print(f"SOURCE EXTRACT: {index:,}/{len(members):,} TAR entries.", flush=True)
         return "tar"
     except tarfile.ReadError:
-        die("The link did not return a supported source archive. Use a direct ZIP, TAR, TAR.GZ, TGZ, TAR.XZ or TAR.BZ2 download.")
+        with archive.open("rb") as source:
+            prefix = source.read(512).lstrip().lower()
+        if prefix.startswith((b"<!doctype html", b"<html", b"<?xml", b"{")):
+            die("The host returned a web/login/error page instead of an archive. Jarvis validated the link but did not receive file bytes; use its direct mirror/download URL or upload the archive manually.")
+        die("The downloaded bytes are not a supported source archive (ZIP/TAR). The host may have returned an interstitial or an expired download page; check the resolved download URL and try again.")
     return "unknown"
 
 def sha256_file(path: Path) -> str:
@@ -448,13 +508,20 @@ def main():
             temp_file.unlink(missing_ok=True)
     else:
         source_url = resolve_sourceforge_folder(original, args.purpose)
-        ok, revision = git_checkout(source_url, ref, dest)
+        download_url = resolve_mediafire(normalize_download_url(source_url))
+        archive_source = is_archive_url(download_url)
+        if archive_source:
+            print("SOURCE INTAKE: resolved source is a file archive; skipping Git remote probing.", flush=True)
+            ok, revision = False, ""
+        else:
+            ok, revision = git_checkout(source_url, ref, dest)
         if ok:
             kind, label = "git", "Git repository"
         else:
             shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True, exist_ok=True)
-            download_url = resolve_mediafire(normalize_download_url(source_url))
+            if not archive_source:
+                download_url = resolve_mediafire(normalize_download_url(source_url))
             fd, temp_name = tempfile.mkstemp(prefix="jarvis-source-")
             os.close(fd)
             archive = Path(temp_name)

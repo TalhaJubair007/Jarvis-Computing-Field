@@ -52,6 +52,24 @@ MANAGER_CATALOG = {
         "release": "https://nightly.link/Baka-SU/BakaSU/workflows",
         "forum_queries": ["BakaSU KernelSU root manager XDA"],
     },
+    "kowsu": {
+        "git": "https://github.com/KOWX712/KernelSU.git",
+        "ci": [],
+        "release": "https://github.com/KOWX712/KernelSU/releases",
+        "forum_queries": ["KowSU root manager kernel support XDA"],
+    },
+    "kazesu": {
+        "git": "https://github.com/KazeSU/KazeSU.git",
+        "ci": ["https://github.com/KazeSU/KazeSU/actions"],
+        "release": "https://github.com/KazeSU/KazeSU/releases",
+        "forum_queries": ["KazeSU Android root manager kernel integration XDA"],
+    },
+    "kernelpatch": {
+        "git": "https://github.com/bmax121/KernelPatch.git",
+        "ci": ["https://github.com/bmax121/KernelPatch/actions"],
+        "release": "https://github.com/bmax121/KernelPatch/releases",
+        "forum_queries": ["KernelPatch KPM Android module development XDA"],
+    },
     "finasu": {
         "git": "https://github.com/LyraVoid/FinaSU.git",
         "ci": ["https://t.me/FinaSU", "https://github.com/LyraVoid/FinaSU/actions"],
@@ -286,7 +304,10 @@ def community_search(query: str, limit: int=8) -> list[dict]:
             if "uddg=" in href:
                 href=urllib.parse.parse_qs(urllib.parse.urlsplit(href).query).get("uddg",[href])[0]
             host=(urllib.parse.urlsplit(href).hostname or "").lower()
-            if host.endswith("xdaforums.com") or host.endswith("gitlab.com") or host.endswith("t.me"):
+            known_hosts = ("xdaforums.com", "gitlab.com", "t.me", "codeberg.org",
+                           "gitee.com", "git.sr.ht", "sourceforge.net", "gitcode.com",
+                           "github.com", "android.googlesource.com")
+            if any(host == domain or host.endswith("." + domain) for domain in known_hosts):
                 results.append({"title":item["title"][:220],"url":href,"domain":host})
             if len(results)>=limit: break
         return results

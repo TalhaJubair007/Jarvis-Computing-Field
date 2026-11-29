@@ -50,7 +50,7 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     GITHUB_REPO: 'https://github.com/owner/builder.git', GITHUB_REF: '\tmain'
   };
   try {
-    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token password=hunter2' });
+    await handleText(env, { from: { id: 123 }, chat: { id: 123, type: 'private' }, text: '/build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip password=hunter2' });
     const dispatch = calls.find(c => c.url.includes('/dispatches'));
     assert.ok(dispatch);
     assert.match(dispatch.url, /jarvis-universal-builder\.yml\/dispatches$/);
@@ -58,7 +58,7 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.equal(body.ref, 'main');
     assert.equal(body.inputs.task, 'kernel');
     assert.equal(body.inputs.source_mode, 'source');
-    assert.equal(body.inputs.source_url, 'https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token');
+    assert.equal(body.inputs.source_url, 'https://sourceforge.net/projects/example/files/kernel.zip');
     assert.ok(!body.inputs.project_brief.includes('private-signed-token'));
     assert.ok(!body.inputs.project_brief.includes('hunter2'));
     const plannerCall = calls.find(c => c.url.includes('/api/bot/chat'));
@@ -73,6 +73,37 @@ test('natural-language kernel build routes through Jarvis and the universal mult
     assert.ok(calls.some(c => c.url.includes('/sendMessage')));
   } finally { globalThis.fetch = original; }
 });
+test('signed source download URLs are rejected before GitHub dispatch', async () => {
+  const original=globalThis.fetch;
+  const calls=[];
+  globalThis.fetch=async(url,options={})=>{
+    calls.push({url:String(url),options});
+    if(String(url).includes("/api/bot/chat")){
+      return new Response(JSON.stringify({answer:JSON.stringify({
+        task:"kernel",
+        source_url:"https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token",
+        source_ref:"",device:"onyx",target:"",kernel_version:"6.6.144",
+        root_manager:"kernelsu-next",root_manager_mode:"ci-latest",root_manager_variant:"spoofed",
+        susfs_requested:true,susfs_version:"2.4.0",susfs_android_version:"android15"
+      })}),{status:200,headers:{"content-type":"application/json"}});
+    }
+    if(String(url).includes("/dispatches"))return new Response(null,{status:204});
+    return new Response(JSON.stringify({ok:true,result:{}}),{status:200,headers:{"content-type":"application/json"}});
+  };
+  const env={
+    TELEGRAM_BOT_TOKEN:"123:abc",TELEGRAM_OWNER_ID:"123",
+    JARVIS_WORKER_URL:"https://jarvis.example",JARVIS_TELEGRAM_SECRET:"shared",
+    GITHUB_TOKEN:"ghp_test",GITHUB_OWNER:"owner",GITHUB_REPO:"builder",GITHUB_REF:"main"
+  };
+  try {
+    await assert.rejects(
+      handleText(env,{from:{id:123},chat:{id:123,type:"private"},text:"/build build a kernel from https://sourceforge.net/projects/example/files/kernel.zip?token=private-signed-token with KernelSU Next and SUSFS"}),
+      /signed, private|access-token|access token|public source URL/i
+    );
+    assert.equal(calls.some(c=>c.url.includes("/dispatches")),false);
+  } finally { globalThis.fetch=original; }
+});
+
 test('KernelSU Next CI variant prompt saves and resumes the original kernel build', async () => {
   const original=globalThis.fetch;
   const calls=[];
@@ -100,7 +131,7 @@ test('KernelSU Next CI variant prompt saves and resumes the original kernel buil
     calls.push({url:String(url),options});
     if(String(url).includes("/api/bot/chat")) {
       return new Response(JSON.stringify({answer:JSON.stringify({
-        task:"kernel",source_url:"https://sourceforge.net/projects/example/files/kernel.zip?token=signed",
+        task:"kernel",source_url:"https://sourceforge.net/projects/example/files/kernel.zip",
         source_ref:"",device:"onyx",target:"",kernel_version:"6.6.144",
         root_manager:"kernelsu-next",root_manager_url:"",root_manager_ref:"",
         root_manager_mode:"ci-latest",root_manager_variant:"",
@@ -119,11 +150,11 @@ test('KernelSU Next CI variant prompt saves and resumes the original kernel buil
   try {
     await handleText(env,{
       from:{id:123},chat:{id:123,type:"private"},
-      text:"/build build a 6.6.144 kernel for onyx from https://sourceforge.net/projects/example/files/kernel.zip?token=signed with KernelSU Next and SUSFS 2.4.0"
+      text:"/build build a 6.6.144 kernel for onyx from https://sourceforge.net/projects/example/files/kernel.zip with KernelSU Next and SUSFS 2.4.0"
     });
     assert.ok(saved,"pending build choice should be saved");
-    assert.ok(!saved.request_text.includes("token=signed"),"stored visible request must redact signed query");
-    assert.ok(saved.plan_json.includes("token=signed"),"the exact source URL should remain in the private structured plan");
+    assert.ok(saved.request_text.includes("kernel.zip"),"stored request should retain the source filename");
+    assert.ok(saved.plan_json.includes("https://sourceforge.net/projects/example/files/kernel.zip"),"the public source URL should remain in the private structured plan");
     assert.equal(calls.some(x=>x.url.includes("/dispatches")),false,"no build should dispatch before the user chooses a variant");
     const prompt=calls.find(x=>x.url.includes("/sendMessage"));
     const message=JSON.parse(prompt.options.body);
@@ -142,7 +173,7 @@ test('KernelSU Next CI variant prompt saves and resumes the original kernel buil
     assert.equal(payload.inputs.root_manager_mode,"ci-latest");
     assert.equal(payload.inputs.root_manager_variant,"spoofed");
     assert.equal(payload.inputs.susfs_version,"2.4.0");
-    assert.equal(payload.inputs.source_url,"https://sourceforge.net/projects/example/files/kernel.zip?token=signed");
+    assert.equal(payload.inputs.source_url,"https://sourceforge.net/projects/example/files/kernel.zip");
     assert.ok(!payload.inputs.project_brief.includes("token=signed"));
   } finally {
     globalThis.fetch=original;

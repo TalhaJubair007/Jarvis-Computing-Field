@@ -3,19 +3,93 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
+try:
+    from .builder_recovery import diagnose, retry_command
+except ImportError:
+    from builder_recovery import diagnose, retry_command
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
+RUN_EVENTS = []
+BUILD_CONTEXT = {}
+
+def persist_run_events(log=None):
+    if not log:
+        return
+    target = Path(log).parent / "build-progress.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"events": RUN_EVENTS[-250:]}, indent=2), encoding="utf-8")
+
 def run(cmd, cwd=None, env=None, log=None, check=True):
-    print("+", " ".join(map(str, cmd)), flush=True)
-    p = subprocess.run(list(map(str, cmd)), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if log:
-        Path(log).parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("$ " + " ".join(map(str, cmd)) + "\n" + (p.stdout or "") + "\n")
-    print(p.stdout or "", end="", flush=True)
-    if check and p.returncode:
-        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)))
-    return p
+    command = list(map(str, cmd))
+    attempt = 0
+    while True:
+        attempt += 1
+        print("+", " ".join(command), flush=True)
+        p = subprocess.run(command, cwd=cwd, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = p.stdout or ""
+        diagnosis = diagnose(output, p.returncode) if p.returncode else None
+        RUN_EVENTS.append({
+            "command": command, "attempt": attempt, "returncode": p.returncode,
+            "status": "passed" if p.returncode == 0 else "failed", "diagnosis": diagnosis,
+        })
+        if log:
+            Path(log).parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8", errors="replace") as handle:
+                handle.write("$ " + " ".join(command) + "\n" + output + "\n")
+                if diagnosis:
+                    handle.write("[Jarvis recovery diagnosis] " + json.dumps(diagnosis, ensure_ascii=False) + "\n")
+        persist_run_events(log)
+        print(output, end="", flush=True)
+        if p.returncode and check:
+            retry = retry_command(command, diagnosis or {})
+            if retry and attempt == 1:
+                note = "Resource exhaustion detected. Retrying the same command once with one job; source and configuration are unchanged."
+                print("[Jarvis recovery] " + note, flush=True)
+                if log:
+                    with open(log, "a", encoding="utf-8", errors="replace") as handle:
+                        handle.write("[Jarvis recovery] " + note + "\n")
+                command = retry
+                continue
+            category = (diagnosis or {}).get("category", "unknown")
+            advice = (diagnosis or {}).get("recommended_action", "Retain the full build log and exact source revision.")
+            raise RuntimeError(
+                "Command failed with exit code " + str(p.returncode) + " [" + category + "]: " +
+                " ".join(command) + ". Recovery guidance: " + advice +
+                (". See build.log and build-progress.json." if log else "")
+            )
+        return p
+
+def emit_failure_report(exc):
+    output = BUILD_CONTEXT.get("output")
+    if not output:
+        return
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    log_path = out / "build.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    diagnosis = diagnose(str(exc) + "\n" + log_text[-50000:])
+    report = {
+        "build_state": "failed", "error": str(exc)[:3000], "diagnosis": diagnosis,
+        "progress_events": RUN_EVENTS[-250:], "source_mutated_by_recovery": False,
+        "safe_recovery_policy": "Only resource-exhaustion failures receive one automatic single-job retry. Source/compiler errors are diagnosed and preserved, not patched speculatively.",
+    }
+    (out / "build-recovery.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (out / "RECOVERY-NOTES.md").write_text(
+        "# Build recovery report\n\n**State:** failed. No successful artifact is claimed.\n\n## Diagnosis\n\n"
+        + str(diagnosis.get("category")) + "\n\n" + str(diagnosis.get("recommended_action")) +
+        "\n\n## First actionable diagnostics\n\n" +
+        "\n".join("- " + line for line in diagnosis.get("diagnostic_lines", [])) +
+        "\n\nThe full output is in build.log; completed commands are indexed in build-progress.json. "
+        "Recovery did not clean, reset, or replace the provider source tree.\n",
+        encoding="utf-8",
+    )
+    metadata = {
+        "build_state": "failed", "error": str(exc)[:3000],
+        "failure_category": diagnosis.get("category"),
+        "source_revision": os.environ.get("SOURCE_REVISION", "unknown"),
+    }
+    (out / "build-metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 def files_under(root: Path, names=None, max_depth=7):
     found=[]
@@ -142,6 +216,51 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"compiled","build_system":"kleaf-bazel","architecture":"arm64","kleaf_target":selected,"output_files":copied})
     return metadata
 
+def kernel_toolchain_preflight(src: Path, env: dict) -> dict:
+    """Prefer a source-bundled LLVM toolchain, then verify the runner toolchain before make."""
+    candidates = []
+    patterns = (
+        "prebuilts/clang/host/*/bin/clang",
+        "build/prebuilts/clang/host/*/bin/clang",
+        "toolchains/llvm/prebuilt/*/bin/clang",
+        "common/prebuilts/clang/host/*/bin/clang",
+    )
+    for pattern in patterns:
+        candidates.extend(src.glob(pattern))
+    bundled = next((item for item in candidates if item.is_file() and os.access(item, os.X_OK)), None)
+    if bundled:
+        bin_dir = str(bundled.parent)
+        current_path = env.get("PATH", os.environ.get("PATH", ""))
+        env["PATH"] = bin_dir + os.pathsep + current_path
+        print("Using provider-bundled Clang toolchain:", bin_dir)
+    required = (
+        "make", "clang", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objcopy",
+        "llvm-strip", "bc", "bison", "flex", "pahole", "dtc",
+        "aarch64-linux-gnu-gcc",
+    )
+    missing = [name for name in required if not shutil.which(name, path=env.get("PATH"))]
+    if missing:
+        raise RuntimeError(
+            "Kernel compiler preflight failed; missing host tools: " + ", ".join(missing) +
+            ". The source tree was not changed. Install the corresponding Ubuntu packages "
+            "(clang, lld, llvm, bc, bison, flex, dwarves, device-tree-compiler, "
+            "gcc-aarch64-linux-gnu and build-essential), then retry."
+        )
+    versions = {}
+    for name in ("clang", "ld.lld", "make"):
+        try:
+            result = subprocess.run([name, "--version"], env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            versions[name] = (result.stdout or "").splitlines()[0][:240]
+        except Exception as exc:
+            versions[name] = "version probe failed: " + str(exc)[:180]
+    return {
+        "bundled_llvm_bin": str(bundled.parent) if bundled else "",
+        "required_tools": list(required),
+        "versions": versions,
+    }
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -170,13 +289,14 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
 
     if kleaf:
-        result = kleaf_build(src, out, args, log, metadata)
         if susfs_requested:
-            result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
             (out / "KLEAF-FEATURE-REVIEW-REQUIRED.txt").write_text(
-                "SUSFS was requested. The source adaptation ran before this build, but this generic Kleaf path cannot assume how this repository merges config fragments. Review the final .config and build log before treating SUSFS as enabled.\n",
+                "SUSFS was requested, but this repository's Kleaf target does not expose a verified config-fragment input to Jarvis. "
+                "Compilation is intentionally blocked rather than producing a kernel that may silently omit SUSFS. "
+                "Supply the repository's documented defconfig fragment/build.config integration or use its Kbuild path.\n",
                 encoding="utf-8")
-        return result
+            raise RuntimeError("SUSFS was requested for a Kleaf/Bazel source, but the builder cannot prove the selected SUSFS symbols enter this target's final .config. Supply a supported repository config-fragment route; no SUSFS-less kernel was built.")
+        return kleaf_build(src, out, args, log, metadata)
 
     kbuild_root = config_dir.parents[2]
     if not (kbuild_root / "Makefile").is_file():
@@ -248,6 +368,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "CROSS_COMPILE": "aarch64-linux-gnu-",
         "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
     })
+    toolchain_info = kernel_toolchain_preflight(src, build_env)
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -285,11 +406,22 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         symbols = set(ksu_report.get("config_symbols", []))
         for change in changes:
             symbols.update(change.get("config_symbols", []))
-        command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for symbol in sorted(symbols):
-            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
-                command += ["--enable", symbol]
-        run(command, env=build_env, log=log)
+        try:
+            from .susfs_feature_profiles import write_feature_plan
+        except ImportError:
+            from susfs_feature_profiles import write_feature_plan
+        feature_plan = write_feature_plan(
+            out / "susfs-feature-selection.json",
+            sorted(symbols),
+            getattr(args, "susfs_profile", "recommended"),
+            getattr(args, "susfs_features", ""),
+            config_file.read_text(encoding="utf-8", errors="ignore"),
+        )
+        run([str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"], env=build_env, log=log)
+        for symbol in feature_plan["selected_symbols"]:
+            run([str(config_script), "--file", str(config_file), "--enable", symbol.removeprefix("CONFIG_")], env=build_env, log=log)
+        for symbol in feature_plan["disabled_symbols"]:
+            run([str(config_script), "--file", str(config_file), "--disable", symbol.removeprefix("CONFIG_")], env=build_env, log=log)
 
     for name, value in explicit_configs:
         action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
@@ -304,6 +436,12 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
             if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
                 raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+        for symbol in feature_plan["selected_symbols"]:
+            config_symbol = "CONFIG_" + symbol.removeprefix("CONFIG_")
+            if not re.search(r"(?m)^" + re.escape(config_symbol) + r"=y$", final_config):
+                raise RuntimeError(config_symbol + " was selected but did not survive olddefconfig. Compilation was not started.")
+        feature_plan["verified_enabled_symbols"] = ["CONFIG_" + symbol.removeprefix("CONFIG_") for symbol in feature_plan["selected_symbols"]]
+        (out / "susfs-feature-selection.json").write_text(json.dumps(feature_plan, indent=2), encoding="utf-8")
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
@@ -340,8 +478,12 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "provider_config_origin": config_origin,
         "config_hash_before_requested_changes": before_config_hash,
         "config_hash_after_requested_changes": final_config_hash,
+        "compiler_toolchain": toolchain_info,
         "requested_susfs": susfs_requested,
         "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
+        "susfs_feature_selection": "susfs-feature-selection.json" if susfs_requested else "",
+        "susfs_profile": getattr(args, "susfs_profile", "recommended") if susfs_requested else "",
+        "susfs_selected_symbols": feature_plan["selected_symbols"] if susfs_requested else [],
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
     }
@@ -567,12 +709,17 @@ def main():
     ap.add_argument("--brief",default="")
     ap.add_argument("--adaptation-report",default="")
     ap.add_argument("--source-metadata",default="")
+    ap.add_argument("--susfs-profile",default="recommended",choices=["core","recommended","all","custom"])
+    ap.add_argument("--susfs-features",default="",help="Comma-separated KSU_SUSFS_* feature symbols for custom profile")
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
     if not src.is_dir(): raise SystemExit("Source directory does not exist.")
     if args.jobs not in {"1","2","3","4"}: raise SystemExit("Build jobs must be between 1 and 4.")
     out.mkdir(parents=True,exist_ok=True)
+    BUILD_CONTEXT["output"] = str(out)
+    BUILD_CONTEXT["source"] = str(src)
+    RUN_EVENTS.clear()
     (out/"build.log").write_text("",encoding="utf-8")
     source_meta={}
     if args.source_metadata and Path(args.source_metadata).is_file():
@@ -629,7 +776,12 @@ def main():
     print("Artifact:",archive)
     print("SHA256:",digest)
 if __name__=="__main__":
-    try: main()
+    try:
+        main()
     except Exception as exc:
+        try:
+            emit_failure_report(exc)
+        except Exception as report_error:
+            print("Recovery report could not be written: " + str(report_error), file=sys.stderr)
         print("BUILD FAILED:",str(exc),file=sys.stderr)
         raise SystemExit(1)

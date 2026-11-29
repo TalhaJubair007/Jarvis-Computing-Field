@@ -7,6 +7,14 @@ on:
       - ".github/workflows/*.yml"
       - "cloudflare-gateway/worker.js"
       - "tests.mjs"
+      - "tests/*.py"
+  pull_request:
+    paths:
+      - "scripts/*.py"
+      - ".github/workflows/*.yml"
+      - "cloudflare-gateway/worker.js"
+      - "tests.mjs"
+      - "tests/*.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +28,8 @@ jobs:
           python-version: "3.12"
       - name: Compile Python helper scripts
         run: python -m py_compile scripts/*.py
+      - name: Test SUSFS profiles and compatibility dependencies
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
       - name: Validate all GitHub Actions workflow YAML
         run: |
           python -m pip install --disable-pip-version-check pyyaml
