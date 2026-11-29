@@ -180,6 +180,8 @@ def payload_dumper(cache: Path) -> Path:
 
 def extract_newc(path: Path, output: Path) -> dict:
     """Extract only regular files and directories from a newc cpio archive."""
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise ValueError("ramdisk archive exceeds the bounded extraction limit")
     data = path.read_bytes()
     offset = 0
     files, skipped = [], []
@@ -287,6 +289,7 @@ def convert_sparse(path: Path, output: Path, tools: dict) -> dict:
     simg2img = tools.get("simg2img")
     if not simg2img:
         return {"status": "simg2img-not-installed"}
+    output.mkdir(parents=True, exist_ok=True)
     converted = output / (path.stem + ".raw.img")
     run_checked([simg2img, str(path), str(converted)], timeout=900)
     return {"status": "converted", "raw_image": str(converted),
