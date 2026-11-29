@@ -6,11 +6,11 @@ Jarvis exposes the SUSFS feature set as selectable build-time kernel configurati
 
 | Mode | Behaviour | Recommendation |
 |---|---|---|
-| `verified` | Uses the audited per-kernel/per-flavor commit pins maintained by the imported GKI builder. The currently verified GKI baseline is SUSFS v2.4.0. | Default for daily-driver builds |
-| `latest-compatible` | Resolves the head of the exact `gki-<Android>-<kernel>` branch at build time. It records the SHA and detected SUSFS version, then performs patch/config preflight. | Testing only until that tip has a successful build for the chosen family/root flavor |
-| `manual-sha` | Checks out the exact 40-character Git commit supplied by the user. Use with one selected kernel family and only after confirming the commit belongs to that family's GKI branch. | Reproducible experiments / bisects |
+| `latest-compatible` (Jarvis default) | Resolves the newest dated maintained GKI release-matrix row for the detected Android/GKI branch and root-manager family. It checks the exact immutable GitLab commit, version header, kernel patch and manager compatibility before touching the provider tree. | Recommended. It currently resolves the supported GKI rows to v2.4.0. |
+| `verified` (dedicated GKI workflow) | Uses the audited per-kernel/per-flavor commit pins maintained by the imported GKI builder. The currently verified GKI baseline is SUSFS v2.4.0. | Reproducible stable builds |
+| Exact version | Enter a version such as `2.4.0`. The resolver only accepts it if the maintained matrix exposes that exact version for the selected branch and manager. | Reproducibility / compatibility testing |
 
-The upstream GKI build information inspected on 2026-11-29 reports v2.4.0 commits for its supported GKI families. Jarvis does not claim that SUSFS v2.5.x is an official, compatible GKI patch set unless the selected branch actually exposes and passes checks for it. A fork/tag's version label alone is not proof of ABI or patch compatibility.
+The upstream GKI release matrix inspected on 2026-11-29 reports v2.4.0 commits for its supported GKI families. Jarvis does not claim that SUSFS v2.5.x is an official, compatible GKI patch set unless the selected branch actually exposes it and the patch/config checks pass. A fork/tag's version label alone is not proof of ABI or patch compatibility. The resolver does not silently downgrade to a different version when a requested version fails.
 
 ## SUSFS feature switches
 
@@ -36,17 +36,25 @@ These are the current v2.x GKI config switches surfaced by the upstream GKI work
 - Disable: SPOOF_UNAME, ENABLE_LOG, SPOOF_CMDLINE_OR_BOOTCONFIG, OPEN_REDIRECT.
 - Rationale: enables the core path/mount/stat and map/symbol functionality while avoiding identity overrides, persistent diagnostic logging, and the experimental redirect feature unless explicitly needed.
 
-### Upstream Full
-Enables every option listed above, matching the broad feature intent of the upstream GKI SUSFS config action. This is the closest parity profile, not a promise that every runtime capability is automatically configured.
+### All
+Enables every one of the nine current v2.x Kconfig options, including uname spoofing, command-line/bootconfig spoofing, logging and open redirect. This is the broadest profile, not a promise that every runtime capability is automatically configured.
 
-### Minimal
-Enables SUS_PATH, SUS_MOUNT, and SUS_KSTAT only. Use this to reduce the selected kernel feature surface while retaining the core SUSFS path/mount/stat mechanisms.
+### Core
+Enables SUS_PATH, SUS_MOUNT, and SUS_KSTAT only. Use this to reduce the selected kernel feature surface while retaining the core path/mount/stat mechanisms.
 
 ### Custom
 Accepts a comma-separated list of the exact feature keys:
 `SUS_PATH,SUS_MOUNT,SUS_KSTAT,SPOOF_UNAME,ENABLE_LOG,HIDE_KSU_SUSFS_SYMBOLS,SPOOF_CMDLINE_OR_BOOTCONFIG,SUS_MAP,OPEN_REDIRECT`.
 
 Unknown names are rejected. Options absent from the list are explicitly set to `n`, not left to whatever happened to be in the stock defconfig.
+
+## Userspace companion version and packaging
+
+The SUSFS kernel patch version and the userspace module release are separate version tracks. Jarvis resolves the kernel patch against the selected GKI branch and manager; the userspace control module is independently resolved from the maintained `sidex15/susfs4ksu-module` stable releases. The default is `latest`, and an exact userspace release can be entered separately. The current integration packages this companion only for KernelSU and KernelSU-Next, where the pairing is validated; other manager families receive an explicit skip report instead of a guessed module. The ZIP is inspected and packaged, never installed or flashed by the builder.
+
+## boot.img and init_boot.img references
+
+The Jarvis form accepts either a public URL or a manual private upload for each image. Uploads are limited to 45 MiB per image, must have the Android `ANDROID!` boot-image header, and are recorded with a SHA-256 report. The builder passes a short-lived private link to the runner. These images are device-reference evidence only: they do not contain the full kernel build tree and cannot replace the matching device kernel source repository/archive. The builder does not flash either image.
 
 ## Root implementation compatibility
 
@@ -69,7 +77,9 @@ Every SUSFS build should record:
 - SUSFS branch, detected version, immutable commit SHA, and source URL.
 - Root flavor, manager artifact/source commit, Android/GKI family, kernel sublevel and patch level.
 - Patch application results, compatibility fixes, and all rejected hunks.
-- Final resolved `.config` values for every selected SUSFS Kconfig option.
+- Final resolved `.config` values for every selected SUSFS Kconfig option (`susfs-config-validation.json`).
+- Userspace companion release tag, asset SHA-256, module metadata and explicit compatibility/skip status (`susfs-userspace-report.json`).
+- boot.img/init_boot.img SHA-256 reference reports when either image is supplied.
 - Build artifact SHA-256 and a clear distinction between compile success, device compatibility validation, and flashability.
 
 A missing Kconfig symbol, failed patch, unsupported root pairing, or dependency that silently turns a requested option off is a build error or explicit warning in the report. It must never be presented as a successful fully featured SUSFS build.
