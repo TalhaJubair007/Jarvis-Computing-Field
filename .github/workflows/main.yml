@@ -118,31 +118,30 @@ on:
         description: "Performance"
         type: boolean
         default: false
-      device_codename:
-        description: "Your Android device codename (optional; Jarvis can inspect supplied firmware to identify it)."
-        required: false
-        type: string
-        default: ""
       firmware_url:
-        description: "Direct/public firmware, OTA, payload.bin, boot.img, init_boot.img, vendor_boot.img, or archive URL. Jarvis scans it for matching partitions."
+        description: "Direct/public firmware, OTA, payload.bin, boot.img, init_boot.img, vendor_boot.img, or supported archive URL. Jarvis scans it and discovers the relevant partitions automatically."
         required: false
         type: string
         default: ""
-      firmware_upload_id:
-        description: "Jarvis staged upload reference (internal; do not enter a local file path)."
-        required: false
-        type: string
-        default: ""
-      image_patch_mode:
-        description: "Device image handling: auto-detect the correct operation, inspect only, prepare kernel boot image, or prepare root ramdisk."
+      susfs_version_mode:
+        description: "SUSFS source selection. Verified = audited per-family pins (v2.4.0 baseline); Latest = exact GKI branch tip with compatibility preflight; Manual = your commit SHA."
         required: true
         type: choice
         options:
-          - auto
-          - inspect-only
-          - kernel-boot
-          - root-ramdisk
-        default: auto
+          - verified
+          - latest-compatible
+          - manual-sha
+        default: verified
+      susfs_custom_commit:
+        description: "Manual SUSFS commit SHA (exact 40-character commit; only use a commit from the selected GKI family branch)."
+        required: false
+        type: string
+        default: ""
+      susfs_options:
+        description: "Feature profile: Recommended | Upstream Full | Minimal | Custom:SUS_PATH,SUS_MOUNT,SUS_KSTAT,SPOOF_UNAME,ENABLE_LOG,HIDE_KSU_SUSFS_SYMBOLS,SPOOF_CMDLINE_OR_BOOTCONFIG,SUS_MAP,OPEN_REDIRECT. See docs/JARVIS-SUSFS-GUIDE.md for every feature and its consequences."
+        required: true
+        type: string
+        default: Recommended
       test_release_notes:
         description: "Render release notes preview only (skip all builds + release)"
         type: boolean
