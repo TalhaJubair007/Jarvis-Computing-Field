@@ -903,7 +903,7 @@ def resolve_actions_manager_ci(repo_api: str, branch: str, artifact_name: str,
         except Exception:
             continue
         found=next((x for x in artifact_data.get("artifacts",[])
-                    if x.get("name")==artifact_name and not x.get("expired")
+                    if str(x.get("name","")).casefold()==artifact_name.casefold() and not x.get("expired")
                     and x.get("archive_download_url")),None)
         if not found:
             continue
