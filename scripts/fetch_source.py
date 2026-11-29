@@ -508,42 +508,71 @@ def extract_compressed_tar(archive: Path, dest: Path, download_name: str) -> boo
     lower = download_name.lower()
     if lower.endswith(".tar.zst"):
         tool = shutil.which("zstd")
-        command_prefix = [tool, "-d", "-q", "-f", "-o"] if tool else None
+        command = [tool, "-d", "-q", "-f", "-o"] if tool else []
+        command += [] if not tool else []
+        args = [str(archive)]
     elif lower.endswith(".tar.lz4"):
         tool = shutil.which("lz4")
-        command_prefix = [tool, "-d", "-q", "-f"] if tool else None
+        command = [tool, "-d", "-q", "-f"] if tool else []
+        args = [str(archive)]
     else:
         return False
     if not tool:
         die("This compressed TAR requires the zstd/lz4 utility, which is not installed on the runner.")
-    temporary = Path(tempfile.mkstemp(prefix="jarvis-decompressed-", suffix=".tar")[1])
+    fd, temp_name = tempfile.mkstemp(prefix="jarvis-decompressed-", suffix=".tar")
+    os.close(fd)
+    temporary = Path(temp_name)
     try:
         if lower.endswith(".tar.zst"):
-            result = subprocess.run(command_prefix + [str(temporary), str(archive)], capture_output=True, text=True, timeout=900)
+            result = subprocess.run(command + [str(temporary), str(archive)], capture_output=True, text=True, timeout=900)
         else:
-            result = subprocess.run(command_prefix + [str(archive), str(temporary)], capture_output=True, text=True, timeout=900)
+            result = subprocess.run(command + [str(archive), str(temporary)], capture_output=True, text=True, timeout=900)
         if result.returncode:
             die("Could not decompress the TAR container: " + (result.stdout + result.stderr)[-1000:])
         if temporary.stat().st_size > MAX_BYTES:
             die("The decompressed TAR exceeds the 6 GB extraction limit.")
-        return safe_extract(temporary, dest, "source.tar") == "tar"
+        if safe_extract(temporary, dest, "source.tar") != "tar":
+            die("The compressed TAR did not contain a valid TAR archive.")
+        return True
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str:
+    """Unwrap standalone image files compressed with gzip/xz/bzip2/zstd/lz4."""
     lower = download_name.lower()
-    if lower.endswith((".img.zst", ".bin.zst", ".payload.zst", ".zst",
-                       ".img.lz4", ".bin.lz4", ".payload.lz4", ".lz4")):
+    suffixes = ((".img.gz", gzip.open), (".bin.gz", gzip.open), (".payload.gz", gzip.open), (".gz", gzip.open),
+                (".img.xz", lzma.open), (".bin.xz", lzma.open), (".payload.xz", lzma.open), (".xz", lzma.open),
+                (".img.bz2", bz2.open), (".bin.bz2", bz2.open), (".bz2", bz2.open))
+    opener = None
+    output_name = download_name
+    for suffix, candidate in suffixes:
+        if lower.endswith(suffix):
+            opener = candidate
+            output_name = download_name[:-len(suffix)]
+            break
+    source_dir = dest / "source-input"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    target = source_dir / safe_source_name(output_name)
+    if opener is not None:
+        total = 0
+        with opener(archive, "rb") as source, target.open("wb") as output:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    die("The decompressed source file exceeds the 6 GB safety limit.")
+                output.write(chunk)
+    elif lower.endswith((".img.zst", ".bin.zst", ".payload.zst", ".zst",
+                         ".img.lz4", ".bin.lz4", ".payload.lz4", ".lz4")):
         is_zstd = lower.endswith(".zst")
         tool = shutil.which("zstd" if is_zstd else "lz4")
         if not tool:
             die("This compressed image requires the " + ("zstd" if is_zstd else "lz4") + " utility.")
         suffix = ".zst" if is_zstd else ".lz4"
-        output_name = download_name[:-len(suffix)]
-        source_dir = dest / "source-input"
-        source_dir.mkdir(parents=True, exist_ok=True)
-        target = source_dir / safe_source_name(output_name)
+        target = source_dir / safe_source_name(download_name[:-len(suffix)])
         command = ([tool, "-d", "-q", "-f", "-o", str(target), str(archive)] if is_zstd
                    else [tool, "-d", "-q", "-f", str(archive), str(target)])
         result = subprocess.run(command, capture_output=True, text=True, timeout=900)
@@ -552,15 +581,47 @@ def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str
         if target.stat().st_size > MAX_BYTES:
             target.unlink(missing_ok=True)
             die("The decompressed image exceeds the 6 GB intake limit.")
-        profile = raw_android_profile(target)
-        if profile == "html-error-page":
-            target.unlink(missing_ok=True)
-            die("The download host returned HTML instead of the requested file.")
-        return "android-image" if profile.startswith("android-") else "raw-file"
-    if lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4")):
+    else:
         return ""
-    if extract_compressed_tar(archive, dest, download_name):
-        return "tar"
+    profile = raw_android_profile(target)
+    if profile == "html-error-page":
+        target.unlink(missing_ok=True)
+        die("The host returned an HTML page instead of the requested file. Check the public download link/permissions.")
+    return "android-image" if profile.startswith("android-") else "raw-file"
+
+
+def extract_7z_archive(archive: Path, dest: Path) -> bool:
+    tool = shutil.which("7zz") or shutil.which("7z")
+    if not tool:
+        return False
+    listing = subprocess.run([tool, "l", "-slt", str(archive)], capture_output=True, text=True, timeout=120)
+    if listing.returncode:
+        return False
+    blocks = listing.stdout.split(chr(10) * 2)
+    for block in blocks:
+        values = {}
+        for line in block.splitlines():
+            if " = " in line:
+                key, value = line.split(" = ", 1)
+                values[key.strip()] = value.strip()
+        name = values.get("Path", "")
+        if not name or name in {str(archive), archive.name}:
+            continue
+        p = PurePosixPath(name.replace(chr(92), "/"))
+        attrs = values.get("Attributes", "")
+        if p.is_absolute() or not p.parts or any(x in {"", ".", ".."} for x in p.parts) or "L" in attrs:
+            die("The 7z/RAR archive contains an unsafe path or symbolic link; extraction was stopped.")
+        if p.parts and ":" in p.parts[0]:
+            die("The 7z/RAR archive contains a drive-qualified path; extraction was stopped.")
+    result = subprocess.run([tool, "x", "-y", "-o" + str(dest), str(archive)],
+                            capture_output=True, text=True, timeout=900)
+    if result.returncode:
+        die("The 7z/RAR archive could not be extracted: " + (result.stdout + result.stderr)[-1200:])
+    return True
+
+
+def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
+    dest.mkdir(parents=True, exist_ok=True)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             infos = z.infolist()
@@ -589,6 +650,9 @@ def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str
     except tarfile.ReadError:
         pass
 
+    if download_name.lower().endswith((".tar.zst", ".tar.lz4")):
+        extract_compressed_tar(archive, dest, download_name)
+        return "tar"
     if download_name.lower().endswith((".7z", ".rar")) and extract_7z_archive(archive, dest):
         return "7z-or-rar"
     profile = raw_android_profile(archive)
@@ -603,6 +667,7 @@ def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str
         return compressed_kind
     copy_raw_input(archive, dest, download_name, profile)
     return "android-image" if profile.startswith("android-") else "raw-file"
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
