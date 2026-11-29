@@ -24,6 +24,9 @@ inputs:
     description: 'Selected root implementation (kernelsu / next / bakasu / sukisu-ultra). KernelSU (tiann main) needs the 10_enable_susfs_for_ksu patch; other flavors already ship SUSFS.'
     required: false
     default: ""
+  feature_set:
+    description: 'Jarvis resolved SUSFS feature flags'
+    required: true
 
 runs:
   using: "composite"
@@ -137,6 +140,8 @@ runs:
 
     - name: Enable SUSFS Kernel Configs
       uses: ./.github/actions/susfs-config
+      with:
+        feature_set: ${{ inputs.feature_set }}
 
     - name: Apply SUSFS Patches
       uses: ./.github/actions/susfs-patches
