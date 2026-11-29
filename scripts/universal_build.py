@@ -190,8 +190,28 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     target = target.removeprefix("arch/arm64/configs/").strip("/")
     selected = ""
     built_in_defconfig = target == "defconfig"
+    provider_default = ""
+    # Android common/GKI source packages declare their own intended defconfig
+    # in build.config.gki. Respect that provider declaration before guessing
+    # from a device codename (for example Onyx ships a GKI kernel, not an onyx_defconfig).
+    for build_config in (
+        src / "build.config.gki.aarch64", src / "build.config.gki",
+        kbuild_root / "build.config.gki.aarch64", kbuild_root / "build.config.gki",
+    ):
+        if not build_config.is_file():
+            continue
+        text_config = build_config.read_text(encoding="utf-8", errors="ignore")
+        match = re.search(r"(?m)^\\s*DEFCONFIG\\s*=\\s*['\\\"]?([A-Za-z0-9_./-]+)", text_config)
+        if match:
+            candidate = match.group(1).removeprefix("arch/arm64/configs/").strip("/")
+            if candidate in configs:
+                provider_default = candidate
+                break
     if target and not built_in_defconfig:
         selected = target
+    elif not target and provider_default:
+        selected = provider_default
+        metadata["provider_build_config"] = "gki_defconfig"
     elif not target and args.device:
         device = args.device.lower().strip()
         exact, partial = [], []
@@ -207,8 +227,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             selected = hits[0]
         elif len(hits) > 1:
             (out / "defconfig-discovery.txt").write_text(
-                "Multiple configurations matched device " + args.device + ":\n\n" +
-                "\n".join(hits) + "\n", encoding="utf-8")
+                "Multiple configurations matched device " + args.device + ":\\n\\n" +
+                "\\n".join(hits) + "\\n", encoding="utf-8")
     elif not target and len(configs) == 1:
         selected = configs[0]
 
