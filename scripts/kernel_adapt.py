@@ -29,6 +29,23 @@ SUSFS_BRANCHES = {
     "6.12": "gki-android16-6.12",
 }
 
+SUSFS_FEATURE_TO_CONFIG = {
+    "SUS_PATH": "KSU_SUSFS_SUS_PATH",
+    "SUS_MOUNT": "KSU_SUSFS_SUS_MOUNT",
+    "SUS_KSTAT": "KSU_SUSFS_SUS_KSTAT",
+    "SPOOF_UNAME": "KSU_SUSFS_SPOOF_UNAME",
+    "ENABLE_LOG": "KSU_SUSFS_ENABLE_LOG",
+    "HIDE_KSU_SUSFS_SYMBOLS": "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+    "SPOOF_CMDLINE_OR_BOOTCONFIG": "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+    "SUS_MAP": "KSU_SUSFS_SUS_MAP",
+    "OPEN_REDIRECT": "KSU_SUSFS_OPEN_REDIRECT",
+}
+SUSFS_FEATURE_PROFILES = {
+    "core": ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT"],
+    "recommended": ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"],
+    "all": list(SUSFS_FEATURE_TO_CONFIG),
+}
+
 def die(message: str) -> None:
     raise SystemExit("KERNEL ADAPTATION ERROR: " + message)
 
@@ -496,7 +513,10 @@ def main() -> None:
     parser.add_argument("--device", default="")
     parser.add_argument("--kernel-version", default="")
     parser.add_argument("--android-version", default="")
-    parser.add_argument("--susfs-version", default="latest")
+    parser.add_argument("--susfs-version", default="latest-compatible")
+    parser.add_argument("--susfs-profile", default="recommended", choices=["core", "recommended", "all", "custom"])
+    parser.add_argument("--susfs-features", default="")
+    parser.add_argument("--susfs-enabled", action="store_true", help="Request SUSFS independently of text in the project brief.")
     parser.add_argument("--manager", default="kernelsu-next")
     parser.add_argument("--output", required=True)
     parser.add_argument("--apply", action="store_true")
@@ -507,20 +527,47 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     report = {"tool": "Jarvis Kernel Adaptation", "version": "2.0", "requested_brief": args.brief[:4000]}
     plan = adaptation_plan(source, args.brief, args.device, args.kernel_version)
+    if args.susfs_enabled:
+        plan["requested_features"]["susfs"] = True
+    susfs_requested = bool(plan["requested_features"].get("susfs"))
+    if args.susfs_profile == "custom":
+        selected_features = [x.strip().upper() for x in re.split(r"[,;]", args.susfs_features) if x.strip()]
+        if not selected_features:
+            die("Custom SUSFS profile requires at least one explicit feature key.")
+    else:
+        if args.susfs_features.strip():
+            die("A manual SUSFS feature list is only valid with --susfs-profile custom.")
+        selected_features = list(SUSFS_FEATURE_PROFILES[args.susfs_profile])
+    unknown = sorted(set(selected_features) - set(SUSFS_FEATURE_TO_CONFIG))
+    if unknown:
+        die("Unknown SUSFS feature key(s): " + ", ".join(unknown) + ". Valid keys: " + ", ".join(SUSFS_FEATURE_TO_CONFIG))
+    selected_features = list(dict.fromkeys(selected_features))
     report["inspection"] = plan
+    report["susfs_configuration"] = {
+        "requested": susfs_requested,
+        "version_request": args.susfs_version,
+        "android_branch_hint": args.android_version,
+        "profile": args.susfs_profile,
+        "selected_features": selected_features,
+        "feature_to_kconfig": {name: SUSFS_FEATURE_TO_CONFIG[name] for name in selected_features},
+        "configuration_stage": "final-kernel-.config",
+    }
     report["changes"] = []
     if not plan["kernel_version_match"]:
-        die("Requested kernel version " + args.kernel_version + " conflicts with the supplied tree's actual version " + plan["kernel_version_detected"] + ". The provider source was preserved; choose a matching source or correct the requested version.")
-    if plan["requested_features"]["susfs"]:
+        die("Requested kernel version " + args.kernel_version + " conflicts with the supplied tree's actual version " + plan["kernel_version_detected"] + ". The provider source was preserved; choose a matching source or correct the version.")
+    if susfs_requested:
         if args.apply:
             manager = args.manager if args.manager != "auto" else (
                 "kernelsu-next" if "next" in str(plan["kernelsu"].get("variant","")).lower() else "kernelsu"
             )
-            report["changes"].append(apply_susfs(
+            change = apply_susfs(
                 Path(plan["source_root"]), plan["kernel_version_detected"],
                 args.android_version, args.susfs_version, manager,
                 out.parent/"susfs-feature-discovery.json"
-            ))
+            )
+            change["profile"] = args.susfs_profile
+            change["selected_features"] = selected_features
+            report["changes"].append(change)
         else:
             report["changes"].append({"status": "planned", "feature": "SUSFS"})
     elif plan["requested_features"]["kernelsu"] and not plan["kernelsu"]["path"]:
