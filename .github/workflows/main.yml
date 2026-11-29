@@ -781,18 +781,71 @@ jobs:
           echo "feature_set=${FEATURES%+}" >> "$GITHUB_OUTPUT"
 
           {
-            echo "### Jarvis SUSFS selection"
+            echo "### Jarvis SUSFS feature preview"
             echo
             echo "- **Profile:** $SUSFS_PROFILE"
-            echo "- **Version mode:** $SUSFS_VERSION_MODE"
+            echo "- **Source mode:** $SUSFS_VERSION_MODE"
+            echo "- **Version baseline:** verified per-family v2.4.0 pins; latest-compatible resolves the selected GKI branch tip and is accepted only after patch/config/build checks."
+            echo "- **Runtime requirement:** install and configure the matching SUSFS userspace module/tool. Kernel switches alone do not create hiding rules."
             echo
-            echo "| Feature | Selected |"
-            echo "|---|---:|"
+            echo "| Feature | Selected | Effect | Trade-off / caution | Jarvis recommendation |"
+            echo "|---|---:|---|---|---|"
             for feature in "${VALID_SUSFS[@]}"; do
               enabled=false
               for selected in "${CLEAN_SUSFS[@]}"; do [ "$selected" = "$feature" ] && enabled=true; done
-              printf '| %s | %s |\n' "$feature" "$([ "$enabled" = true ] && echo Enabled || echo Disabled)"
+              case "$feature" in
+                SUS_PATH)
+                  effect="Hides configured suspicious paths."
+                  caution="Requires path rules from the matching userspace module; incomplete rules can leave visible paths."
+                  recommendation="Recommended"
+                  ;;
+                SUS_MOUNT)
+                  effect="Hides configured suspicious mount information."
+                  caution="Wrong mount rules can produce inconsistencies in mount diagnostics and namespace views."
+                  recommendation="Recommended"
+                  ;;
+                SUS_KSTAT)
+                  effect="Spoofs configured file and directory stat metadata."
+                  caution="Values must be consistent with the userspace rules or filesystem tools may observe mismatches."
+                  recommendation="Recommended"
+                  ;;
+                SPOOF_UNAME)
+                  effect="Spoofs selected uname/kernel identity reporting."
+                  caution="Reported identity can differ from the real kernel and confuse diagnostics or compatibility checks."
+                  recommendation="Only when explicitly needed"
+                  ;;
+                ENABLE_LOG)
+                  effect="Enables SUSFS diagnostic logging."
+                  caution="Adds log noise and exposes operational details; useful during troubleshooting."
+                  recommendation="Enable for debugging, normally off"
+                  ;;
+                HIDE_KSU_SUSFS_SYMBOLS)
+                  effect="Hides selected KSU/SUSFS symbols from kallsyms."
+                  caution="Makes symbol-based debugging and support diagnosis harder."
+                  recommendation="Recommended"
+                  ;;
+                SPOOF_CMDLINE_OR_BOOTCONFIG)
+                  effect="Enables configured cmdline or bootconfig spoofing."
+                  caution="Requires accurate stock-compatible values; incorrect values create identity and diagnostic inconsistencies."
+                  recommendation="Only when explicitly needed"
+                  ;;
+                SUS_MAP)
+                  effect="Hides selected mapped real-file information from supported proc map interfaces."
+                  caution="Limited to supported Zygote-spawned app contexts; does not hide anonymous mappings, inline hooks or PLT hooks."
+                  recommendation="Recommended"
+                  ;;
+                OPEN_REDIRECT)
+                  effect="Redirects selected file-open paths to configured alternatives."
+                  caution="Experimental and context-limited; processes that can inspect both paths may detect the redirect."
+                  recommendation="Experimental, off by default"
+                  ;;
+              esac
+              state="Disabled"
+              [ "$enabled" = true ] && state="Enabled"
+              printf '| %s | %s | %s | %s | %s |\n' "$feature" "$state" "$effect" "$caution" "$recommendation"
             done
+            echo
+            echo "**Recommended baseline:** SUS_PATH + SUS_MOUNT + SUS_KSTAT + HIDE_KSU_SUSFS_SYMBOLS + SUS_MAP. Enable SPOOF_UNAME, logging, cmdline/bootconfig spoofing or OPEN_REDIRECT only for a specific compatible use case."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clone shared source repos once
