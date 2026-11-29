@@ -82,7 +82,7 @@ class SourceForgeIntakeTests(unittest.TestCase):
             target = root / "out"
             target.mkdir()
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-                zipped.writestr("zeros.bin", b"\\x00" * 200_000)
+                zipped.writestr("zeros.bin", bytes(200_000))
             with self.assertRaises(SystemExit):
                 source.safe_extract(archive, target)
 
