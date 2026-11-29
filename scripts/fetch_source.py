@@ -547,74 +547,108 @@ def resolve_repository_page(url: str, purpose: str) -> str:
 
 
 class PageLinks(HTMLParser):
+    """Collect ordinary download anchors plus embedded media/attachment URLs."""
     def __init__(self):
         super().__init__()
         self.links=[]
         self.current=None
+
     def handle_starttag(self,tag,attrs):
         values=dict(attrs)
-        href=values.get("href","")
-        if tag.lower()=="a" and href:
-            self.current={"href":href,"text":values.get("aria-label","")+" "+values.get("title","")}
+        tag=tag.lower()
+        if tag=="a" and values.get("href"):
+            self.current={"href":values["href"],"text":" ".join(
+                str(values.get(k,"")) for k in ("aria-label","title","download","data-title","data-filename")
+            )}
             self.links.append(self.current)
-        if tag.lower() in {"button","meta"}:
-            target=values.get("content","")
-            if target.startswith("http"):
-                self.links.append({"href":target,"text":values.get("aria-label","")+" "+values.get("name","")})
+        else:
+            for key in ("data-download-url","data-file-url","data-attachment-url","data-href","data-url"):
+                value=values.get(key,"")
+                if value:
+                    self.links.append({"href":value,"text":" ".join(
+                        str(values.get(k,"")) for k in ("aria-label","title","alt","download","data-title","data-filename")
+                    )+" "+tag+" "+key})
+            if tag in {"source","video","audio","iframe"}:
+                value=values.get("src","")
+                if value:
+                    self.links.append({"href":value,"text":" ".join(
+                        str(values.get(k,"")) for k in ("aria-label","title","alt","download")
+                    )+" "+tag+" media"})
+            if tag=="meta":
+                value=values.get("content","")
+                prop=(values.get("property","")+" "+values.get("name","")).lower()
+                if value.startswith("http") and any(x in prop for x in ("og:video","og:audio","download","attachment")):
+                    self.links.append({"href":value,"text":prop})
+
     def handle_data(self,data):
         if self.current:
             self.current["text"] += " "+data.strip()
+
     def handle_endtag(self,tag):
-        if tag.lower()=="a": self.current=None
+        if tag.lower()=="a":
+            self.current=None
 
 
 def resolve_public_download_page(url: str, purpose: str) -> str:
-    """Find a direct asset from public release/forum/Telegram pages with ambiguity checks."""
-    host=(urllib.parse.urlsplit(url).hostname or "").lower()
-    if host not in {"t.me","www.t.me","telegram.me","www.telegram.me","xdaforums.com",
-                    "www.xdaforums.com","github.com","www.github.com","gitlab.com","www.gitlab.com",
-                    "sourceforge.net","www.sourceforge.net"}:
-        return url
+    """Resolve public release/forum/chat pages to their strongest direct asset link."""
     try:
         with open_url(url,timeout=45) as response:
             content_type=response.headers.get("Content-Type","").lower()
+            preview=response.read(2048)
             if "html" not in content_type and "text" not in content_type:
                 return response.geturl()
-            html=response.read(8*1024*1024).decode("utf-8","ignore")
+            if b"<html" not in preview.lower() and b"<!doctype" not in preview.lower() and "html" not in content_type:
+                return response.geturl()
+            html=preview+response.read(8*1024*1024-len(preview))
+            html=html.decode("utf-8","ignore")
             page_url=response.geturl()
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
-        die("Could not inspect the supplied release/forum/Telegram page: "+str(exc))
+        die("Could not inspect the supplied public release/forum/chat page: "+str(exc))
     parser=PageLinks()
     try: parser.feed(html)
     except Exception: pass
     candidates=[]
+    social_hosts={"t.me","www.t.me","telegram.me","www.telegram.me","web.telegram.org"}
+    forum_hosts={"xdaforums.com","www.xdaforums.com"}
+    asset_ext=(".img",".zip",".tar",".tgz",".gz",".xz",".bz2",".zst",".7z",".rar",".bin",
+               ".apk",".jar",".iso",".payload",".patch",".diff",".img.xz",".img.gz")
     for item in parser.links:
         raw=urllib.parse.urljoin(page_url,item.get("href",""))
         try: parsed=check_public_url(raw)
         except SystemExit: continue
         link_host=(parsed.hostname or "").lower()
         link_path=parsed.path.lower()
-        label=(item.get("text","")+" "+parsed.path).lower()
-        if link_host in {"github.com","www.github.com"} and "/releases/download/" not in link_path:
+        label=(item.get("text","")+" "+parsed.path+" "+parsed.query).lower()
+        suffix_match=any(link_path.endswith(ext) for ext in asset_ext)
+        attachment_path=any(token in link_path for token in ("/attachments/","/attachment/","/download","/downloads/","/file/","/files/","/dl/","/releases/download/"))
+        attachment_query=any(key.lower() in {"attachmentid","attachment_id","file_id","download","id","do"} for key in urllib.parse.parse_qs(parsed.query))
+        if link_host in social_hosts and not (suffix_match or "/file/" in link_path or "download" in label):
             continue
-        if link_host in {"t.me","www.t.me","telegram.me","www.telegram.me","xdaforums.com","www.xdaforums.com"}:
+        if link_host in forum_hosts and not (suffix_match or attachment_path or attachment_query or "download" in label):
             continue
         score=0
-        if any(x in label for x in ("download","asset","attachment","kernel","boot","image","source","release")): score+=3
-        if any(x in link_path for x in (".img",".zip",".tar",".gz",".xz",".7z",".rar",".bin",".apk")): score+=3
-        if purpose=="kernel" and any(x in label for x in ("kernel","source","gki","onyx","sm8735")): score+=4
-        if purpose=="kernel" and any(x in label for x in ("vendor_boot","init_boot","dtbo","recovery")): score-=2
-        if purpose=="apk" and ".apk" in link_path: score+=8
+        if any(x in label for x in ("download","download link","asset","attachment","kernel","boot","image","source","release","mirror","payload")):
+            score+=3
+        if suffix_match: score+=5
+        if attachment_path: score+=3
+        if attachment_query: score+=2
+        if purpose=="kernel" and any(x in label for x in ("kernel","source","gki","onyx","sm8735","boot.img","init_boot")):
+            score+=5
+        if purpose=="kernel" and any(x in label for x in ("vendor_boot","init_boot","dtbo","recovery")):
+            score-=1
+        if purpose=="apk" and ".apk" in link_path: score+=10
+        if link_host=="github.com" and len([x for x in link_path.split("/") if x])>=2 and any(x in label for x in ("source","kernel","repository")):
+            score+=4
         if score>=3: candidates.append((score,raw))
     unique={}
     for score,raw in candidates: unique[raw]=max(score,unique.get(raw,0))
     ranked=sorted(((score,raw) for raw,score in unique.items()),reverse=True)
     if not ranked:
-        die("The supplied page did not expose a public downloadable file. Try its direct asset link, a public Git repository link, or a Telegram post with a visible attachment.")
+        die("The supplied public page did not expose a downloadable asset Jarvis could identify. Try a direct attachment/download link or paste the exact release asset URL.")
     top=ranked[0][0]
     winners=[raw for score,raw in ranked if score==top]
     if len(winners)>1:
-        die("The supplied page contains several equally plausible downloadable files. No arbitrary asset was selected: "+", ".join(winners[:10]))
+        die("The page contains several equally plausible downloadable files. Jarvis will not guess between them: "+", ".join(winners[:10]))
     return winners[0]
 
 
