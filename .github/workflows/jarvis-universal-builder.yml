@@ -178,11 +178,18 @@ jobs:
           DEST="$RUNNER_TEMP/source"
           META="$RUNNER_TEMP/source-metadata.json"
           if [[ "$SOURCE_MODE" == "source" ]]; then
-            if [[ -z "$SOURCE_URL" ]]; then
-              echo "Paste a repository or download link, or choose From zero." >&2
+            if [[ -n "$SOURCE_URL" ]]; then
+              python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
+            elif [[ -n "$BOOT_IMAGE_URL" ]]; then
+              mkdir -p "$DEST"
+              python3 - "$META" "$DEST" <<'PY'
+          import json,pathlib,sys
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({"source_kind":"boot-image-reference","source_label":"Manual boot image input","source_revision_or_digest":"pending-image-inspection","source_root":str(pathlib.Path(sys.argv[2]))},indent=2),encoding="utf-8")
+          PY
+            else
+              echo "Add a source link or upload a source file. A boot image can be uploaded alone for inspection." >&2
               exit 2
             fi
-            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
           elif [[ "$SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
@@ -267,7 +274,18 @@ jobs:
           except Exception: print("")
           PY
           )"
-            if [[ "$SOURCE_KIND" != "rom-package" && "$SOURCE_KIND" != "raw-file" && "$SOURCE_KIND" != "android-image" ]]; then
+            HAS_KERNEL_SOURCE="$(python3 - "$DEST" <<'PY'
+          import pathlib,sys
+          sys.path.insert(0,"scripts")
+          from universal_build import detect_task
+          try:
+              detect_task(pathlib.Path(sys.argv[1]),"kernel")
+              print("true")
+          except Exception:
+              print("false")
+          PY
+          )"
+            if [[ "$SOURCE_KIND" != "rom-package" && "$SOURCE_KIND" != "raw-file" && "$SOURCE_KIND" != "android-image" && "$HAS_KERNEL_SOURCE" == "true" ]]; then
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
@@ -294,7 +312,7 @@ jobs:
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
               fi
             else
-              echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
+              echo "No matching kernel source tree was detected. Boot/ROM images remain inspection references; manager and SUSFS patches were not applied."
               printf '%s\n' '{"build_state":"needs-matching-kernel-source","changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
             fi
           fi
@@ -323,25 +341,25 @@ jobs:
           meta=json.load(open(sys.argv[2],encoding="utf-8"))
           task=sys.argv[3]
           kind=str(meta.get("source_kind",""))
-          buildable=True
-          reason=""
-          if task=="kernel":
-              sys.path.insert(0,"scripts")
-              from universal_build import detect_task
-              try:
-                  detected, project_root=detect_task(root,"kernel")
-                  buildable=(detected=="kernel")
-              except Exception as exc:
-                  buildable=False
-                  reason=str(exc)
-              if kind in {"rom-package","raw-file","android-image","boot-image-reference"}:
-                  buildable=False
-                  reason="Only a prebuilt Android image or ROM package was provided. It is available as a baseline reference, but a matching kernel source tree and configuration are required for a kernel rebuild."
+          sys.path.insert(0,"scripts")
+          from universal_build import detect_task
+          try:
+              detected, project_root=detect_task(root,"auto" if task=="auto" else task)
+              buildable=True
+              reason=""
+          except Exception as exc:
+              detected=""
+              buildable=False
+              reason=str(exc)
+          if task=="kernel" and kind in {"rom-package","raw-file","android-image","boot-image-reference"}:
+              buildable=False
+              reason="Only a prebuilt Android image or ROM package was provided. It is available as a baseline reference, but a matching kernel source tree and configuration are required for a kernel rebuild."
           with open(sys.argv[4],"a",encoding="utf-8") as out:
-              out.write("compile_allowed="+("true" if buildable else "false")+"\\n")
+              out.write("compile_allowed="+("true" if buildable else "false")+chr(10))
           state={"build_state":"source-ready" if buildable else "inspection-only",
-                 "task":task,"source_kind":kind,"compile_allowed":buildable,
-                 "reason":reason,"source_profile":meta.get("source_profile","")}
+                 "task":task,"detected_task":detected,"source_kind":kind,
+                 "compile_allowed":buildable,"reason":reason,
+                 "source_profile":meta.get("source_profile","")}
           p=root/".jarvis-inspection"/"source-build-readiness.json"
           p.parent.mkdir(parents=True,exist_ok=True)
           p.write_text(json.dumps(state,indent=2),encoding="utf-8")
@@ -350,19 +368,364 @@ jobs:
               print("::warning::Jarvis completed source inspection, but no compilation was started. "+reason)
           PY
 
-      - name: Detect project type
+      - name: Snapshot complete prepared source, including hidden files and symlinks
+        run: |
+          set -euo pipefail
+          test -d "$RUNNER_TEMP/source"
+          tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
+          test -s "$RUNNER_TEMP/source-tree.tar"
+      - name: Upload source inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-source-inspection-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/source-metadata.json
+            ${{ runner.temp }}/source-tree.tar
+            ${{ runner.temp }}/prep-reports/**
+          retention-days: 3
+
+  compile:
+    if: inputs.task != 'aosp' && needs.prepare.outputs.compile_allowed == 'true'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout Jarvis build helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download prepared source
+        uses: actions/download-artifact@v4
+        with:
+          name: jarvis-source-inspection-${{ github.run_number }}
+          path: ${{ runner.temp }}/prepared
+      - name: Restore exact prepared source tree
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/prepared/source-tree.tar" || {
+            echo "Prepared source snapshot is missing." >&2
+            exit 2
+          }
+          tar -xpf "$RUNNER_TEMP/prepared/source-tree.tar" -C "$RUNNER_TEMP"
+          test -d "$RUNNER_TEMP/source"
+          python3 - "$RUNNER_TEMP/source" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          links=list(root.rglob("*"))
+          broken=[str(p.relative_to(root)) for p in links if p.is_symlink() and not p.exists()]
+          if broken:
+              raise SystemExit("Prepared source has broken symlinks: "+", ".join(broken[:20]))
+          print("Prepared tree restored with",sum(p.is_symlink() for p in links),"symlinks and hidden provider metadata.")
+          PY
+      - name: Install common engineering tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+
+      - name: Install Java for Android builds
+        if: needs.prepare.outputs.detected_task == 'android-app'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Gradle for Android builds
+        if: needs.prepare.outputs.detected_task == 'android-app'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Install Android SDK for Android builds
+        if: needs.prepare.outputs.detected_task == 'android-app'
+        uses: android-actions/setup-android@v4
+      - name: Install Android platforms
+        if: needs.prepare.outputs.detected_task == 'android-app'
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install Android NDK r30 for Zygisk
+        if: needs.prepare.outputs.detected_task == 'zygisk'
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+          mkdir -p "$RUNNER_TEMP/ndk"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/ndk"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/ndk/android-ndk-r30" >> "$GITHUB_ENV"
+      - name: Install checksum-verified GCC for KPM
+        if: needs.prepare.outputs.detected_task == 'kpm'
+        run: |
+          set -euo pipefail
+          VERSION=15.2.1-1.1
+          ARCHIVE="xpack-aarch64-none-elf-gcc-${VERSION}-linux-x64.tar.gz"
+          BASE="https://sourceforge.net/projects/aarch64-none-elf-gcc-xpack/files/v${VERSION}"
+          curl -fL --retry 3 "$BASE/$ARCHIVE.sha/download" -o "$RUNNER_TEMP/toolchain.sha"
+          echo "b3f2da34981f293ae3d683f3b616f05c77d5453fd4b4c195f4c9e8e640971dec  $RUNNER_TEMP/toolchain.sha" | sha256sum -c -
+          EXPECTED="$(grep -Eo '[a-fA-F0-9]{64}' "$RUNNER_TEMP/toolchain.sha" | head -1)"
+          curl -fL --retry 3 "$BASE/$ARCHIVE/download" -o "$RUNNER_TEMP/toolchain.tar.gz"
+          echo "$EXPECTED  $RUNNER_TEMP/toolchain.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          COMPILER="$(find "$RUNNER_TEMP/toolchain" -type f -name aarch64-none-elf-gcc -perm -u+x -print -quit)"
+          test -n "$COMPILER"
+          echo "KPM_TOOLCHAIN_BIN=$(dirname "$COMPILER")" >> "$GITHUB_ENV"
+
+      - name: Select safe defaults for generated projects
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          TASK: ${{ needs.prepare.outputs.detected_task }}
+          TARGET_INPUT: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          TARGET="$TARGET_INPUT"
+          if [[ "$SOURCE_MODE" == "from-zero" && "$TASK" == "kernel" && -z "$TARGET" ]]; then TARGET="defconfig"; fi
+          if [[ "$SOURCE_MODE" != "source" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
+          echo "JARVIS_TARGET=$TARGET" >> "$GITHUB_ENV"
+
+      - name: Auto-build, discover configuration and run the source review
+        env:
+          TASK: ${{ needs.prepare.outputs.detected_task }}
+          MODE: ${{ inputs.mode }}
+          DEVICE: ${{ inputs.device }}
+          TARGET: ${{ env.JARVIS_TARGET }}
+          ABIS: ${{ inputs.abis }}
+          RUNNER_TEMP: ${{ runner.temp }}
+          SOURCE_REVISION: generated-or-pinned
+          PROJECT_BRIEF: ${{ inputs.project_brief }}
+        run: |
+          set -euo pipefail
+          python3 scripts/universal_build.py \
+            --source "$RUNNER_TEMP/source" \
+            --task "$TASK" \
+            --mode "$MODE" \
+            --device "$DEVICE" \
+            --target "$TARGET" \
+            --abis "$ABIS" \
+            --jobs 2 \
+            --run-tests false \
+            --brief "$PROJECT_BRIEF" \
+            --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
+            --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
+            --susfs-profile "${{ inputs.susfs_profile }}" \
+            --susfs-features "${{ inputs.susfs_features }}" \
+            --output "$RUNNER_TEMP/result"
+          if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
+            cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
+          fi
+
+      - name: Preserve run metadata
+        if: always()
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_URL: ${{ inputs.source_url }}
+          TASK: ${{ needs.prepare.outputs.detected_task }}
+          BRIEF: ${{ inputs.project_brief }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          from urllib.parse import urlsplit,urlunsplit
+          def redact(value):
+              text=str(value or "")
+              def clean(match):
+                  raw=match.group(0).rstrip("),.;!?")
+                  suffix=match.group(0)[len(raw):]
+                  try:
+                      u=urlsplit(raw)
+                      return urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "",""))+suffix
+                  except Exception:
+                      return "[URL redacted]"+suffix
+              text=re.sub(r"https://[^\\s<>\\\"']+",clean,text)
+              text=re.sub(r"(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\\b\\s*([:=])\\s*([^\\s,;]+)",r"\\1\\2[REDACTED]",text)
+              text=re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*","Bearer [REDACTED]",text)
+              return text
+          u=urlsplit(os.environ.get("SOURCE_URL",""))
+          safe=urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "","")) if u.scheme else "Jarvis-generated starter"
+          info={"source_mode":os.environ.get("SOURCE_MODE"),"task":os.environ.get("TASK"),"source":safe,"project_brief":redact(os.environ.get("BRIEF","")),"run_url":os.environ.get("GITHUB_SERVER_URL","")+"/"+os.environ.get("GITHUB_REPOSITORY","")+"/actions/runs/"+os.environ.get("GITHUB_RUN_ID","")}
+          pathlib.Path(os.environ["RUNNER_TEMP"]+"/result/run-info.json").write_text(json.dumps(info,indent=2),encoding="utf-8")
+          PY
+          if [ -f "$RUNNER_TEMP/prepared/source-metadata.json" ]; then cp "$RUNNER_TEMP/prepared/source-metadata.json" "$RUNNER_TEMP/result/"; fi
+
+      - name: Upload compiled artifact, logs and inspection results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-universal-build-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/jarvis-build-output.zip
+            ${{ runner.temp }}/jarvis-build-output.zip.sha256
+            ${{ runner.temp }}/result/**
+          if-no-files-found: warn
+          retention-days: 14
+
+
+  inspection-only:
+    if: inputs.task != 'aosp' && needs.prepare.outputs.compile_allowed != 'true'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download source and image inspection
+        uses: actions/download-artifact@v4
+        with:
+          name: jarvis-source-inspection-${{ github.run_number }}
+          path: ${{ runner.temp }}/inspection
+      - name: Publish explicit inspection-only result
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/result"
+          cat > "$RUNNER_TEMP/result/BUILD-STATUS.md" <<'EOF'
+          # Source inspection completed, compilation not started
+
+          Jarvis identified the supplied input as an Android ROM, prebuilt partition/boot image, or a source tree without a supported buildable kernel project.
+
+          Boot/vendor-boot/init_boot images and OTA payload partitions are preserved as inspection references where extractable. No unrelated generic kernel was substituted, and no build artifact is claimed.
+
+          To compile a device kernel, provide the matching kernel source tree in the source field. A manually uploaded boot image can remain attached as the baseline reference.
+          EOF
+          if [ -d "$RUNNER_TEMP/inspection/source/.jarvis-inspection" ]; then
+            cp -a "$RUNNER_TEMP/inspection/source/.jarvis-inspection" "$RUNNER_TEMP/result/"
+          fi
+          if [ -f "$RUNNER_TEMP/inspection/source-metadata.json" ]; then
+            cp "$RUNNER_TEMP/inspection/source-metadata.json" "$RUNNER_TEMP/result/"
+          fi
+      - name: Upload inspection-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-source-inspection-only-${{ github.run_number }}
+          path: ${{ runner.temp }}/result/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  aosp:
+    if: inputs.task == 'aosp'
+    runs-on: [self-hosted, linux, x64, aosp64]
+    timeout-minutes: 360
+    steps:
+      - name: Checkout Jarvis AOSP discovery helper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the dedicated AOSP runner
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import shutil,sys
+          ram=int(open("/proc/meminfo").read().split("MemTotal:")[1].split()[0])//1048576
+          disk=shutil.disk_usage("/srv" if __import__("os").path.isdir("/srv") else __import__("os").getcwd()).free//(1024**3)
+          if ram<64: raise SystemExit(f"AOSP requires at least 64 GiB RAM; this runner reports {ram} GiB.")
+          if disk<400: raise SystemExit(f"AOSP requires at least 400 GiB free disk; this runner reports {disk} GiB.")
+          if not shutil.which("repo") or not shutil.which("git"): raise SystemExit("Install Google's repo launcher and Git on the aosp64 runner.")
+          PY
+
+      - name: Initialize and sync the manifest source
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          MANIFEST_URL="$SOURCE_URL"
+          BRANCH="$SOURCE_REF"
+          if [[ "$SOURCE_MODE" == "from-zero" && -z "$MANIFEST_URL" ]]; then
+            MANIFEST_URL="https://android.googlesource.com/platform/manifest"
+            BRANCH="android-latest-release"
+          fi
+          if [[ -z "$MANIFEST_URL" ]]; then
+            echo "AOSP source mode needs a manifest URL. Choose From zero for Google's AOSP manifest." >&2
+            exit 2
+          fi
+          case "$MANIFEST_URL" in https://*) ;; *) echo "AOSP manifest must be an HTTPS URL." >&2; exit 2 ;; esac
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT"
+          cd "$ROOT"
+          if [[ -n "$BRANCH" ]]; then
+            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL" -b "$BRANCH"
+          else
+            repo init --partial-clone --no-use-superproject -u "$MANIFEST_URL"
+          fi
+          repo sync -c --no-tags -j8
+
+      - name: Discover the lunch target and build when unique
+        env:
+          MODE: ${{ inputs.mode }}
+          DEVICE: ${{ inputs.device }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          mkdir -p "$RUNNER_TEMP/aosp-result"
+          python3 scripts/discover_aosp_lunch.py \
+            --root "$ROOT" --device "$DEVICE" --target "$TARGET" \
+            --output "$RUNNER_TEMP/aosp-result/lunch-discovery.json"
+          SELECTED="$(python3 - "$RUNNER_TEMP/aosp-result/lunch-discovery.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          print(d.get("target","") if d.get("state")=="selected" else "")
+          PY
+          )"
+          if [[ "$MODE" == "inspect" ]]; then
+            echo "AOSP source synced and product targets inspected. No compilation was requested."
+            exit 0
+          fi
+          if [[ -z "$SELECTED" ]]; then
+            echo "Jarvis could not safely choose a unique lunch target. The discovery report contains candidate targets; no compile was started."
+            exit 0
+          fi
+          cd "$ROOT"
+          source build/envsetup.sh
+          lunch "$SELECTED"
+          m -j8 2>&1 | tee "$RUNNER_TEMP/aosp-result/build.log"
+          echo "$SELECTED" > "$RUNNER_TEMP/aosp-result/selected-lunch-target.txt"
+          echo "$ROOT" > "$RUNNER_TEMP/aosp-result/source-root.txt"
+
+      - name: Collect Android images and ROM packages
+        if: inputs.mode != 'inspect'
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/jarvis-aosp"
+          OUT="$ROOT/out/target/product"
+          mkdir -p "$RUNNER_TEMP/aosp-result/output"
+          if [[ -d "$OUT" ]]; then
+            find "$OUT" -type f \( -name '*.img' -o -name '*.zip' -o -name '*.bin' -o -name '*.tar' \) -size -1800M -print0 |
+              while IFS= read -r -d '' f; do
+                dest="$RUNNER_TEMP/aosp-result/output/$(basename "$(dirname "$f")")/$(basename "$f")"
+                mkdir -p "$(dirname "$dest")"
+                cp -a "$f" "$dest"
+              done
+          fi
+          if find "$RUNNER_TEMP/aosp-result/output" -type f | grep -q .; then
+            cd "$RUNNER_TEMP/aosp-result"
+            zip -qr jarvis-aosp-output.zip output
+            sha256sum jarvis-aosp-output.zip > jarvis-aosp-output.zip.sha256
+          fi
+
+      - name: Upload AOSP discovery, logs and output artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-aosp-universal-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/aosp-result/**
+          if-no-files-found: warn
+          retention-days: 14      - name: Detect project type
         id: detect
         env:
           TASK: ${{ inputs.task }}
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/source" "$TASK" <<'PY'
-          import pathlib,sys
-          sys.path.insert(0,"scripts")
-          from universal_build import detect_task
-          task,_=detect_task(pathlib.Path(sys.argv[1]),sys.argv[2])
-          with open(__import__("os").environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as f:
-              f.write("task="+task+"\n")
+          python3 - "$RUNNER_TEMP/source" "$TASK" "$RUNNER_TEMP/source/.jarvis-inspection/source-build-readiness.json" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          requested=sys.argv[2]
+          state=json.load(open(sys.argv[3],encoding="utf-8"))
+          if state.get("compile_allowed"):
+              sys.path.insert(0,"scripts")
+              from universal_build import detect_task
+              task,_=detect_task(root,"auto" if requested=="auto" else requested)
+          else:
+              task=requested if requested!="auto" else "inspection-only"
+          with open(__import__("os").environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as out:
+              out.write("task="+task+chr(10))
           print("Jarvis identified project type:",task)
           PY
       - name: Snapshot complete prepared source, including hidden files and symlinks
