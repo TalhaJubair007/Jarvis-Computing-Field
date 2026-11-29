@@ -207,8 +207,20 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             if candidate in configs:
                 provider_default = candidate
                 break
+    device_hint = args.device.lower().strip()
+    onyx_device = any(token in device_hint for token in ("onyx", "poco f7", "redmi turbo 4 pro"))
+    has_onyx_konoha_profile = (
+        onyx_device
+        and (src / "anykernel/anykernel.sh").is_file()
+        and "konoha_defconfig" in configs
+    )
     if target and not built_in_defconfig:
         selected = target
+    elif not target and has_onyx_konoha_profile:
+        selected = "konoha_defconfig"
+        metadata["device_profile"] = "onyx-konoha-gki"
+        metadata["provider_defconfig"] = "konoha_defconfig"
+        metadata["device_source_layout"] = "onyx-oss/konoha-kernel-gki"
     elif not target and provider_default:
         selected = provider_default
         metadata["provider_build_config"] = "gki_defconfig"
@@ -634,6 +646,65 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"packaged","module_files":sum(1 for p in module_root.rglob("*") if p.is_file()),"installable_zip":"module-install.zip"})
     return metadata
 
+
+def package_anykernel3(src: Path, out: Path, args, metadata):
+    """Create a device-gated AnyKernel3 ZIP when the source provides its own installer."""
+    anykernel = src / "anykernel"
+    script = anykernel / "anykernel.sh"
+    if not script.is_file():
+        metadata["anykernel_package"] = {"available": False, "reason": "No provider AnyKernel3 installer was supplied."}
+        return metadata
+    output_dir = out / "kernel-output"
+    preferences = ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4")
+    kernel = next((output_dir / name for name in preferences if (output_dir / name).is_file()), None)
+    if kernel is None:
+        metadata["anykernel_package"] = {"available": False, "reason": "No recognized compiled ARM64 kernel image was found."}
+        return metadata
+
+    package = out / "anykernel3-package"
+    shutil.rmtree(package, ignore_errors=True)
+    shutil.copytree(anykernel, package, symlinks=True,
+                    ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md"))
+    installer = package / "anykernel.sh"
+    text = installer.read_text(encoding="utf-8", errors="ignore")
+    # Provider package was permissive (device.name fields blank, do.devicecheck=0).
+    # Restrict the generated first-build package to the explicitly selected Onyx device.
+    text = re.sub(r"(?m)^do\\.devicecheck=0\\s*$", "do.devicecheck=1", text, count=1)
+    for index in range(1, 6):
+        text = re.sub(rf"(?m)^device\\.name{index}=\\s*$",
+                      "device.name" + str(index) + ("=onyx" if index == 1 else "="),
+                      text, count=1)
+    installer.write_text(text, encoding="utf-8")
+    syntax = subprocess.run(["bash", "-n", str(installer)], capture_output=True, text=True)
+    if syntax.returncode:
+        raise RuntimeError("Provider AnyKernel3 installer failed bash syntax validation: " + syntax.stderr[:1200])
+
+    for name in preferences:
+        target = package / name
+        if target.exists():
+            target.unlink()
+    shutil.copy2(kernel, package / kernel.name)
+    archive = out / "AnyKernel3-onyx.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for item in package.rglob("*"):
+            if item.is_file():
+                z.write(item, item.relative_to(package).as_posix())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (out / "AnyKernel3-onyx.zip.sha256").write_text(
+        digest + "  AnyKernel3-onyx.zip\\n", encoding="utf-8"
+    )
+    metadata["anykernel_package"] = {
+        "available": True,
+        "file": archive.name,
+        "sha256": digest,
+        "kernel_image": kernel.name,
+        "device_gate": ["onyx"],
+        "installer": "Provider AnyKernel3; boot/init_boot-aware split_boot/flash_boot logic retained",
+        "flashes_automatically": False,
+        "note": "This is a flashable recovery ZIP, not an AVB-signed stock boot image. Review the package and keep a known-good boot/init_boot backup before installing."
+    }
+    return metadata
+
 def static_security_review(src: Path, out: Path):
     findings=[]
     patterns=[
@@ -724,7 +795,10 @@ def main():
     print("Project root:",project)
     metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown")}
     log=out/"build.log"
-    if task=="kernel": metadata=kernel_build(project,out,args,log,metadata)
+    if task=="kernel":
+        metadata=kernel_build(project,out,args,log,metadata)
+        if metadata.get("build_state") == "compiled":
+            metadata=package_anykernel3(project,out,args,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
