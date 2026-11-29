@@ -756,6 +756,12 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
                 commit=str(run_info.get("head_sha") or commit)
             except Exception:
                 pass
+        if commit and len(commit)<40:
+            try:
+                commit_info=read_json_url("https://api.github.com/repos/KernelSU-Next/KernelSU-Next/commits/"+urllib.parse.quote(commit,safe=""),4*1024*1024)
+                commit=str(commit_info.get("sha") or commit)
+            except Exception:
+                pass
         filename=apk_match.group(1) if apk_match else (apk_candidates[0] if apk_candidates else (post.get("filename_candidates") or [""])[0])
         build_match=re.search(r"_(\d+)-release\.apk",filename,re.I)
         ci_match=re.search(r"#ci[_\s-]?(\d+)",text_value,re.I)
@@ -766,7 +772,7 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             "commit":commit,"commit_url":commit_url,"workflow_run_id":run_id,
             "workflow_url":run_url,"text":text_value[:2400]
         })
-    selected=next((item for item in matches if len(item.get("commit",""))>=7),None)
+    selected=next((item for item in matches if re.fullmatch(r"[0-9a-fA-F]{40}",item.get("commit",""))),None)
     if selected is None:
         fallback=resolve_ksunext_actions_ci(variant)
         fallback["telegram_discovery"]={
