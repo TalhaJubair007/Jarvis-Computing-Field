@@ -680,7 +680,11 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     variant=variant.lower().strip()
     if variant not in {"normal","spoofed"}:
         die("KernelSU Next has Normal and Spoofed builds. Choose one before syncing the manager.")
-    channel_name=urllib.parse.urlsplit(channel_url).path.strip("/").split("/")[0]
+    parsed_channel=urllib.parse.urlsplit(channel_url)
+    if (parsed_channel.hostname or "").lower() not in {"t.me","www.t.me","telegram.me","www.telegram.me"}:
+        die("KernelSU Next CI source must be a public Telegram channel URL.")
+    channel_parts=[part for part in parsed_channel.path.strip("/").split("/") if part]
+    channel_name=channel_parts[1] if len(channel_parts)>1 and channel_parts[0].lower()=="s" else (channel_parts[0] if channel_parts else "")
     if not re.fullmatch(r"[A-Za-z0-9_]{3,64}",channel_name):
         die("Invalid KernelSU Next CI channel URL.")
     preview="https://t.me/s/"+channel_name
@@ -1072,6 +1076,14 @@ def main():
             if selected in {"auto","none","custom"}:
                 die("An APK is a manager installation package, not its kernel source integration. Name the manager as well so Jarvis can sync its matching kernel implementation.")
             data,final=request_download(url,120*1024*1024)
+            if not zipfile.is_zipfile(io.BytesIO(data)):
+                die("The custom manager APK URL did not return a valid APK/ZIP archive.")
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as apk:
+                    if "AndroidManifest.xml" not in apk.namelist():
+                        die("The custom manager APK is missing AndroidManifest.xml.")
+            except zipfile.BadZipFile:
+                die("The custom manager APK archive is corrupt.")
             artifact_dir.mkdir(parents=True,exist_ok=True)
             apk_name=Path(parsed_manager_url.path).name or (selected+"-manager.apk")
             supplied_apk=artifact_dir/apk_name
