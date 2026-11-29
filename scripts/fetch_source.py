@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
+import argparse, bz2, gzip, hashlib, ipaddress, json, lzma, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
@@ -394,8 +394,34 @@ def safe_extract(archive: Path, dest: Path) -> str:
             tf.extractall(dest, members=members)
         return "tar"
     except tarfile.ReadError:
-        die("The link did not return a supported source archive. Use a direct ZIP, TAR, TAR.GZ, TGZ, TAR.XZ or TAR.BZ2 download.")
-    return "unknown"
+        pass
+    # libarchive and 7-Zip handle 7z/RAR/ISO/CAB/CPIO and additional archive
+    # families without using the filename extension as a security decision.
+    if shutil.which("bsdtar"):
+        listing=subprocess.run(["bsdtar","-tf",str(archive)],capture_output=True,text=True,timeout=90)
+        if listing.returncode==0:
+            names=[line for line in listing.stdout.splitlines() if line]
+            for name in names:
+                p=PurePosixPath(name)
+                if p.is_absolute() or ".." in p.parts:
+                    die("The archive contains an unsafe path and was not extracted.")
+            extracted=subprocess.run(["bsdtar","-xf",str(archive),"-C",str(dest)],capture_output=True,text=True,timeout=600)
+            if extracted.returncode==0: return "libarchive"
+            die("libarchive could not safely extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
+    if shutil.which("7z"):
+        listing=subprocess.run(["7z","l","-slt",str(archive)],capture_output=True,text=True,timeout=90)
+        if listing.returncode==0:
+            for line in listing.stdout.splitlines():
+                if line.startswith("Path = "):
+                    name=line[7:]; p=PurePosixPath(name)
+                    if p.is_absolute() or ".." in p.parts:
+                        die("The archive contains an unsafe path and was not extracted.")
+                if line.startswith("Symbolic Link = ") or line.startswith("Hard Link = "):
+                    die("The archive contains links. Jarvis refuses to extract untrusted links.")
+            extracted=subprocess.run(["7z","x","-y","-o"+str(dest),str(archive)],capture_output=True,text=True,timeout=600)
+            if extracted.returncode==0: return "7z"
+            die("7-Zip could not extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
+    die("This binary was stored and content-inspected, but no safe archive extractor recognized its container. Its bytes remain available in the input inspection report.")
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -403,6 +429,194 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def classify_kernel_input(path: Path) -> dict:
+    """Identify useful kernel/Android inputs by bytes, never by filename extension."""
+    info={"kind":"unknown-binary","format":"unknown","image_role":"","kernel_size":None,
+          "ramdisk_size":None,"header_version":None,"magic":""}
+    try:
+        with path.open("rb") as stream:
+            head=stream.read(8192)
+    except OSError as exc:
+        return {**info,"error":str(exc)}
+    if len(head)>=8 and head[:8]==b"ANDROID!":
+        info.update({"kind":"android-boot-image","format":"android-boot-image","magic":"ANDROID!"})
+        if len(head)>=44:
+            version=struct.unpack_from("<I",head,40)[0]
+            if version in (3,4) and len(head)>=24:
+                kernel_size,ramdisk_size,header_size=struct.unpack_from("<III",head,8)
+                info.update({"kernel_size":kernel_size,"ramdisk_size":ramdisk_size,
+                             "header_version":version,"header_size":header_size,"page_size":4096})
+            elif version in (0,1,2) and len(head)>=40:
+                kernel_size=struct.unpack_from("<I",head,8)[0]
+                ramdisk_size=struct.unpack_from("<I",head,16)[0]
+                page_size=struct.unpack_from("<I",head,36)[0]
+                info.update({"kernel_size":kernel_size,"ramdisk_size":ramdisk_size,
+                             "header_version":version,"page_size":page_size})
+            else:
+                info.update({"header_version":version})
+        kernel_size=info.get("kernel_size")
+        ramdisk_size=info.get("ramdisk_size")
+        if kernel_size is not None and ramdisk_size is not None:
+            if kernel_size>0:
+                info["image_role"]="boot"
+            elif ramdisk_size>0:
+                info["image_role"]="init_boot"
+            else:
+                info["image_role"]="android-boot-unknown"
+        return info
+    if head.startswith(b"VNDRBOOT"):
+        return {**info,"kind":"android-image","format":"android-vendor-boot",
+                "image_role":"vendor_boot","magic":"VNDRBOOT"}
+    if head[:4]==bytes.fromhex("3aff26ed"):
+        return {**info,"kind":"android-image","format":"android-sparse-image",
+                "image_role":"sparse-partition","magic":"3aff26ed"}
+    if len(head)>=1082 and head[1080:1082]==b"\x53\xef":
+        return {**info,"kind":"android-image","format":"ext4-filesystem",
+                "image_role":"filesystem","magic":"ext4"}
+    if len(head)>=4 and head[:4] in (bytes.fromhex("e2e1f5e0"),):
+        return {**info,"kind":"android-image","format":"erofs-filesystem",
+                "image_role":"filesystem","magic":head[:4].hex()}
+    if head.startswith(b"PK\x03\x04") or zipfile.is_zipfile(path):
+        return {**info,"kind":"archive","format":"zip","magic":"PK"}
+    try:
+        with tarfile.open(path,"r:*") as tf:
+            tf.getmembers()
+        return {**info,"kind":"archive","format":"tar"}
+    except (tarfile.ReadError, OSError, EOFError):
+        pass
+    signatures=[
+        (b"7z\xbc\xaf\x27\x1c","7z"),(b"Rar!\x1a\x07","rar"),
+        (b"\x1f\x8b","gzip"),(b"BZh","bzip2"),(b"\xfd7zXZ\x00","xz"),
+        (b"\x28\xb5\x2f\xfd","zstd"),(b"\x04\x22\x4d\x18","lz4-frame"),
+        (b"\x02\x21\x4c\x18","lz4-legacy"),(b"070701","cpio-newc"),
+        (b"070702","cpio-crc"),(b"hsqs","squashfs"),(b"\x7fELF","elf"),
+        (b"AVB0","android-vbmeta"),(b"CrAU","android-ota-payload"),
+        (b"ANDROID!","android-boot-image")
+    ]
+    for magic,label in signatures:
+        if head.startswith(magic):
+            kind="archive" if label in {"7z","rar","gzip","bzip2","xz","zstd","lz4-frame","lz4-legacy","cpio-newc","cpio-crc"} else "android-image"
+            return {**info,"kind":kind,"format":label,"magic":magic.hex()}
+    return info
+
+
+def copy_unrecognized_input(path: Path, dest: Path, profile: dict) -> dict:
+    """Keep an unknown binary inspectable instead of rejecting it because of its extension."""
+    folder=dest/"rom-reference"
+    folder.mkdir(parents=True,exist_ok=True)
+    suffix=path.suffix.lower()
+    role=profile.get("image_role") or ("android-image" if profile.get("kind")=="android-image" else "binary-input")
+    safe_suffix=suffix if re.fullmatch(r"\.[a-z0-9]{1,12}",suffix) else ".bin"
+    filename=role.replace("/","-")+safe_suffix
+    target=folder/filename
+    if path.resolve()!=target.resolve():
+        shutil.copy2(path,target)
+    report={"kind":profile.get("kind"),"format":profile.get("format"),"image_role":profile.get("image_role") or role,
+            "filename":filename,"size":target.stat().st_size,"sha256":sha256_file(target),
+            "header_version":profile.get("header_version"),"kernel_size":profile.get("kernel_size"),
+            "ramdisk_size":profile.get("ramdisk_size"),"magic":profile.get("magic"),
+            "needs_source_for_kernel_rebuild":True}
+    (folder/"input-inspection.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    return report
+
+
+def resolve_repository_page(url: str, purpose: str) -> str:
+    """Resolve common GitHub/GitLab tree/blob and public Telegram/XDA/release pages."""
+    u=urllib.parse.urlsplit(url)
+    host=(u.hostname or "").lower()
+    path=urllib.parse.unquote(u.path)
+    if host in {"github.com","www.github.com"}:
+        parts=[p for p in path.split("/") if p]
+        if len(parts)>=5 and parts[2]=="tree":
+            return "https://github.com/"+parts[0]+"/"+parts[1]+".git"
+        if len(parts)>=5 and parts[2]=="blob":
+            raw="https://raw.githubusercontent.com/"+parts[0]+"/"+parts[1]+"/"+"/".join(parts[3:])
+            return raw
+    if host in {"gitlab.com","www.gitlab.com"}:
+        parts=[p for p in path.split("/") if p]
+        if len(parts)>=4 and parts[-2] in {"tree","blob"}:
+            project_end=parts.index("-")
+            project="/".join(parts[:project_end])
+            if parts[project_end+1]=="tree":
+                return "https://gitlab.com/"+project+".git"
+            branch_and_file=parts[project_end+2:]
+            return "https://gitlab.com/"+project+"/-/raw/"+"/".join(branch_and_file)
+    return url
+
+
+class PageLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links=[]
+        self.current=None
+    def handle_starttag(self,tag,attrs):
+        values=dict(attrs)
+        href=values.get("href","")
+        if tag.lower()=="a" and href:
+            self.current={"href":href,"text":values.get("aria-label","")+" "+values.get("title","")}
+            self.links.append(self.current)
+        if tag.lower() in {"button","meta"}:
+            target=values.get("content","")
+            if target.startswith("http"):
+                self.links.append({"href":target,"text":values.get("aria-label","")+" "+values.get("name","")})
+    def handle_data(self,data):
+        if self.current:
+            self.current["text"] += " "+data.strip()
+    def handle_endtag(self,tag):
+        if tag.lower()=="a": self.current=None
+
+
+def resolve_public_download_page(url: str, purpose: str) -> str:
+    """Find a direct asset from public release/forum/Telegram pages with ambiguity checks."""
+    host=(urllib.parse.urlsplit(url).hostname or "").lower()
+    if host not in {"t.me","www.t.me","telegram.me","www.telegram.me","xdaforums.com",
+                    "www.xdaforums.com","github.com","www.github.com","gitlab.com","www.gitlab.com",
+                    "sourceforge.net","www.sourceforge.net"}:
+        return url
+    try:
+        with open_url(url,timeout=45) as response:
+            content_type=response.headers.get("Content-Type","").lower()
+            if "html" not in content_type and "text" not in content_type:
+                return response.geturl()
+            html=response.read(8*1024*1024).decode("utf-8","ignore")
+            page_url=response.geturl()
+    except (urllib.error.URLError,TimeoutError,OSError) as exc:
+        die("Could not inspect the supplied release/forum/Telegram page: "+str(exc))
+    parser=PageLinks()
+    try: parser.feed(html)
+    except Exception: pass
+    candidates=[]
+    for item in parser.links:
+        raw=urllib.parse.urljoin(page_url,item.get("href",""))
+        try: parsed=check_public_url(raw)
+        except SystemExit: continue
+        link_host=(parsed.hostname or "").lower()
+        link_path=parsed.path.lower()
+        label=(item.get("text","")+" "+parsed.path).lower()
+        if link_host in {"github.com","www.github.com"} and "/releases/download/" not in link_path:
+            continue
+        if link_host in {"t.me","www.t.me","telegram.me","www.telegram.me","xdaforums.com","www.xdaforums.com"}:
+            continue
+        score=0
+        if any(x in label for x in ("download","asset","attachment","kernel","boot","image","source","release")): score+=3
+        if any(x in link_path for x in (".img",".zip",".tar",".gz",".xz",".7z",".rar",".bin",".apk")): score+=3
+        if purpose=="kernel" and any(x in label for x in ("kernel","source","gki","onyx","sm8735")): score+=4
+        if purpose=="kernel" and any(x in label for x in ("vendor_boot","init_boot","dtbo","recovery")): score-=2
+        if purpose=="apk" and ".apk" in link_path: score+=8
+        if score>=3: candidates.append((score,raw))
+    unique={}
+    for score,raw in candidates: unique[raw]=max(score,unique.get(raw,0))
+    ranked=sorted(((score,raw) for raw,score in unique.items()),reverse=True)
+    if not ranked:
+        die("The supplied page did not expose a public downloadable file. Try its direct asset link, a public Git repository link, or a Telegram post with a visible attachment.")
+    top=ranked[0][0]
+    winners=[raw for score,raw in ranked if score==top]
+    if len(winners)>1:
+        die("The supplied page contains several equally plausible downloadable files. No arbitrary asset was selected: "+", ".join(winners[:10]))
+    return winners[0]
+
 
 def main():
     global MAX_BYTES
@@ -448,6 +662,7 @@ def main():
             temp_file.unlink(missing_ok=True)
     else:
         source_url = resolve_sourceforge_folder(original, args.purpose)
+        source_url = resolve_repository_page(source_url, args.purpose)
         ok, revision = git_checkout(source_url, ref, dest)
         if ok:
             kind, label = "git", "Git repository"
@@ -464,8 +679,21 @@ def main():
                 else:
                     with open_url(download_url) as response:
                         label = stream_to_file(response, archive)
+                resolved_page = resolve_public_download_page(download_url, args.purpose)
+                if resolved_page != download_url:
+                    print("Public page resolved to a direct asset URL.")
+                    with open_url(resolved_page) as response:
+                        label = stream_to_file(response, archive)
                 zip_profile = inspect_zip_profile(archive)
-                if zip_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
+                raw_profile = classify_kernel_input(archive)
+                if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
+                    rom_meta = copy_unrecognized_input(archive, dest, raw_profile)
+                    revision = "input-sha256:" + sha256_file(archive)
+                    kind = "kernel-image" if raw_profile["kind"] in {"android-boot-image","android-image"} else "opaque-input"
+                    label = "Android image/binary input (content-inspected; preserved as reference)"
+                    (metadata_path.parent / "kernel-input-inspection.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
+                    print("Binary input recognized and preserved. A boot/init_boot image is not compiled as source; matching source and boot layout are resolved separately.")
+                elif zip_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
                     rom_meta = preserve_rom_reference(archive, dest, zip_profile)
                     revision = "rom-reference-sha256:" + sha256_file(archive)
                     kind = "rom-package"
