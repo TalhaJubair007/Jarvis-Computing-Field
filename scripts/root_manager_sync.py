@@ -815,6 +815,145 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
         return {"status":"unavailable","reason":"Could not download selected CI artifact: "+str(exc)}
 
 
+def resolve_sukisu_manager_ci(repo_api: str) -> dict:
+    """Resolve SukiSU Nova's rolling manager-ci release and exact source commit."""
+    if not repo_api:
+        die("SukiSU Nova CI requires its official GitHub API endpoint.")
+    try:
+        release=read_json_url(repo_api.rstrip("/")+"/releases/tags/manager-ci",8*1024*1024)
+    except Exception as exc:
+        die("Could not inspect SukiSU Nova's official manager-ci release: "+str(exc))
+    commit=str(release.get("target_commitish") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{40}",commit):
+        die("SukiSU Nova manager-ci did not expose an immutable 40-character source commit.")
+    assets=release.get("assets",[])
+    matches=[x for x in assets if "arm64-v8a" in str(x.get("name","")).lower()
+             and str(x.get("name","")).lower().endswith(".apk") and x.get("browser_download_url")]
+    if not matches:
+        die("SukiSU Nova manager-ci does not publish an ARM64 manager APK.")
+    asset=matches[0]
+    digest=str(asset.get("digest") or "")
+    if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}",digest):
+        die("SukiSU Nova manager-ci APK has no upstream SHA-256 digest; refusing to package it.")
+    return {
+        "source":"official-manager-ci-release",
+        "tag":str(release.get("tag_name") or "manager-ci"),
+        "published_at":str(release.get("published_at") or ""),
+        "release_url":str(release.get("html_url") or ""),
+        "commit":commit,
+        "commit_url":"https://github.com/SukiSU-Nova/SukiSU-Nova/commit/"+commit,
+        "asset":asset,
+        "variant":"release",
+        "channel":"rolling manager-ci",
+    }
+
+
+def download_verified_release_asset(asset: dict, artifact_dir: Path, manager: str, release_tag: str) -> dict:
+    digest=str(asset.get("digest") or "")
+    if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}",digest):
+        return {"status":"skipped-unverified","asset":asset.get("name",""),
+                "reason":"The upstream asset did not publish a SHA-256 digest."}
+    data,final=request_download(str(asset["browser_download_url"]),120*1024*1024)
+    actual=hashlib.sha256(data).hexdigest()
+    if actual.lower()!=digest.split(":",1)[1].lower():
+        die(manager+" manager APK checksum mismatch.")
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        die(manager+" manager asset is not a valid APK/ZIP archive.")
+    target_dir=artifact_dir/manager
+    target_dir.mkdir(parents=True,exist_ok=True)
+    target=target_dir/Path(str(asset.get("name") or (manager+"-manager.apk"))).name
+    target.write_bytes(data)
+    return {"status":"verified","release":release_tag,"asset":target.name,
+            "sha256":actual,"path":str(target),"source_url":final}
+
+
+def resolve_actions_manager_ci(repo_api: str, branch: str, artifact_name: str,
+                               variant: str, manager: str) -> dict:
+    """Find a successful official manager CI run with the exact requested artifact."""
+    api=repo_api.rstrip("/")
+    try:
+        payload=read_json_url(api+"/actions/runs?branch="+urllib.parse.quote(branch)+"&per_page=100",12*1024*1024)
+    except Exception as exc:
+        die("Could not inspect "+manager+" official manager CI runs: "+str(exc))
+    candidates=[]
+    for item in payload.get("workflow_runs",[]):
+        name=str(item.get("name") or "").lower()
+        path=str(item.get("path") or "").lower()
+        if "build manager" not in name and not path.endswith(("build-manager.yml","build.yml")):
+            continue
+        if item.get("status")!="completed" or item.get("conclusion")!="success":
+            continue
+        if str(item.get("head_branch") or "")!=branch:
+            continue
+        candidates.append(item)
+    candidates.sort(key=lambda x:(str(x.get("created_at") or ""),int(x.get("run_number") or 0)),reverse=True)
+    for run_info in candidates:
+        run_id=str(run_info.get("id") or "")
+        commit=str(run_info.get("head_sha") or "").lower()
+        if not re.fullmatch(r"\d+",run_id) or not re.fullmatch(r"[0-9a-f]{40}",commit):
+            continue
+        try:
+            artifact_data=read_json_url(api+"/actions/runs/"+run_id+"/artifacts",8*1024*1024)
+        except Exception:
+            continue
+        found=next((x for x in artifact_data.get("artifacts",[])
+                    if x.get("name")==artifact_name and not x.get("expired")
+                    and x.get("archive_download_url")),None)
+        if not found:
+            continue
+        repo_path=api.removeprefix("https://api.github.com/repos/")
+        return {
+            "source":"official-github-actions-ci",
+            "manager":manager,"variant":variant,"artifact":artifact_name,
+            "workflow_run_id":run_id,"workflow_url":str(run_info.get("html_url") or ""),
+            "date":str(run_info.get("created_at") or ""),
+            "commit":commit,"commit_url":"https://github.com/"+repo_path+"/commit/"+commit,
+            "artifact_id":found.get("id"),"archive_download_url":found["archive_download_url"],
+            "artifact_size":found.get("size_in_bytes"),
+        }
+    die("No successful "+manager+" manager CI run has the requested "+artifact_name+
+        " artifact on "+branch+". No other build type or release was substituted.")
+
+
+def download_actions_manager_ci_artifact(ci_metadata: dict, artifact_dir: Path, manager: str) -> dict:
+    url=str(ci_metadata.get("archive_download_url") or "")
+    if not url:
+        return {"status":"not-available","reason":"The CI run did not expose an artifact download URL."}
+    try:
+        headers={}
+        if os.environ.get("GITHUB_TOKEN"):
+            headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],
+                     "Accept":"application/vnd.github+json"}
+        archive_data,_=request_download(url,160*1024*1024,headers)
+        temp=Path(tempfile.mkdtemp(prefix="jarvis-"+manager+"-manager-ci-"))
+        extract_archive(archive_data,temp)
+        apks=[p for p in temp.rglob("*.apk") if p.is_file()]
+        if not apks:
+            return {"status":"empty-artifact","artifact":ci_metadata.get("artifact"),
+                    "reason":"The official CI artifact contained no APK."}
+        apks.sort(key=lambda p:(0 if "arm64" in p.name.lower() or "arm64" in str(p).lower() else 1,
+                                len(p.name),p.name.lower()))
+        selected=apks[0]
+        try:
+            with zipfile.ZipFile(selected) as apk:
+                if "AndroidManifest.xml" not in apk.namelist():
+                    return {"status":"invalid-apk","reason":"The selected artifact lacks AndroidManifest.xml."}
+        except zipfile.BadZipFile:
+            return {"status":"invalid-apk","reason":"The selected CI artifact is not a valid APK archive."}
+        destination_dir=artifact_dir/manager
+        destination_dir.mkdir(parents=True,exist_ok=True)
+        destination=destination_dir/selected.name
+        shutil.copy2(selected,destination)
+        return {"status":"downloaded-ci-artifact","variant":ci_metadata.get("variant",""),
+                "artifact":ci_metadata.get("artifact"),"apk":destination.name,
+                "sha256":hashlib.sha256(destination.read_bytes()).hexdigest(),
+                "path":str(destination),"upstream_run_id":ci_metadata.get("workflow_run_id"),
+                "upstream_commit":ci_metadata.get("commit"),
+                "workflow_url":ci_metadata.get("workflow_url")}
+    except Exception as exc:
+        return {"status":"unavailable","reason":"Could not download the selected official CI artifact: "+str(exc)}
+
+
 def download_release_apk(repo_api: str, artifact_dir: Path, manager: str) -> dict:
     if not repo_api: return {"status":"no-release-api"}
     try: release=read_json_url(repo_api.rstrip("/")+"/releases/latest")
@@ -876,7 +1015,7 @@ def main():
     p.add_argument("--manager-url",default="")
     p.add_argument("--manager-ref",default="")
     p.add_argument("--manager-mode",default="latest",choices=["latest","latest-dev","ci-latest"])
-    p.add_argument("--manager-variant",default="",choices=["","normal","spoofed"])
+    p.add_argument("--manager-variant",default="",choices=["","normal","spoofed","release","debug"])
     p.add_argument("--ksunext-ci-channel",default="https://t.me/ksunext_ci")
     p.add_argument("--manager-file",default="")
     p.add_argument("--artifact-dir",default="")
@@ -1070,14 +1209,28 @@ def main():
         manager_path=Path(repo_url.split(":",1)[1])
         sync={"path":str(manager_path),"ref":"user-archive","commit":"","synced":True,"updated_existing_checkout":False}
     elif kind=="boot-image" or kind=="kpm-engine":
+        effective_ref=a.manager_ref
+        effective_mode=a.manager_mode
+        ci_metadata={}
+        if selected=="apatch" and a.manager_mode=="ci-latest":
+            variant=a.manager_variant or "release"
+            if variant not in {"release","debug"}:
+                die("APatch CI provides Release or Debug manager APK artifacts.")
+            ci_metadata=resolve_actions_manager_ci(repo_api,branch,"APatch-"+variant.capitalize(),variant,selected)
+            effective_ref=ci_metadata["commit"]
+            effective_mode="latest-dev"
         repo_path=source/".jarvis-root-managers"/selected
-        sync=sync_git_repo(repo_url,repo_api,branch,a.manager_ref,a.manager_mode,repo_path)
+        sync=sync_git_repo(repo_url,repo_api,branch,effective_ref,effective_mode,repo_path)
         report["manager"]={"id":selected,"kind":kind,"repository":repo_url,**sync}
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if kind=="boot-image":
             if supplied_apk is None:
-                report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
-            report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when the upstream release publishes a verifiable SHA-256 digest.")
+                if ci_metadata:
+                    report["manager"]["ci_channel"]=ci_metadata
+                    report["manager_apk"]=download_actions_manager_ci_artifact(ci_metadata,artifact_dir,selected)
+                else:
+                    report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
+            report["notes"].append("This manager operates through boot/init_boot image patching; it is not injected as a CONFIG_KSU kernel driver. Its matching APK is packaged only when its source commit and selected official release/CI artifact can be verified.")
         else:
             report["notes"].append("KernelPatch is the engine used for KPM modules; it is not a CONFIG_KSU root manager.")
         report["result"]="synced-tooling"
@@ -1093,12 +1246,26 @@ def main():
         manager_source_role="official-upstream"
         susfs_fork_comparison={}
         if selected=="kernelsu-next" and a.manager_mode=="ci-latest":
-            if not a.manager_variant:
-                die("KernelSU Next has Normal and Spoofed manager builds. Ask the user which variant they prefer before building.")
-            ci_metadata=resolve_ksunext_ci(a.ksunext_ci_channel,a.manager_variant)
+            variant=a.manager_variant or "normal"
+            if variant not in {"normal","spoofed"}:
+                die("KernelSU Next CI supports Normal or Spoofed manager APKs.")
+            ci_metadata=resolve_ksunext_ci(a.ksunext_ci_channel,variant)
             effective_mode="latest-dev"
             if not (a.susfs_enabled and not a.manager_url and not a.manager_ref):
                 effective_ref=ci_metadata["commit"]
+        elif selected=="sukisu-nova" and a.manager_mode=="ci-latest":
+            if a.manager_variant not in {"","release"}:
+                die("SukiSU Nova manager-ci publishes a Release manager APK only; there is no Normal/Spoofed flavour.")
+            ci_metadata=resolve_sukisu_manager_ci(repo_api)
+            effective_ref=ci_metadata["commit"]
+            effective_mode="latest-dev"
+        elif selected=="bakasu" and a.manager_mode=="ci-latest":
+            variant=a.manager_variant or "release"
+            if variant not in {"release","debug"}:
+                die("BakaSU CI provides Release or Debug manager APK artifacts.")
+            ci_metadata=resolve_actions_manager_ci(repo_api,branch,"Manager-"+variant,variant,selected)
+            effective_ref=ci_metadata["commit"]
+            effective_mode="latest-dev"
         if selected=="kernelsu-next" and a.susfs_enabled and not a.manager_url and not a.manager_ref:
             sync_repo_url=definition.get("susfs_repo",sync_repo_url)
             sync_repo_api=definition.get("susfs_api",sync_repo_api)
@@ -1182,7 +1349,12 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
-            report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),a.manager_variant,artifact_dir)
+            if selected=="kernelsu-next":
+                report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),ci_metadata.get("variant",a.manager_variant or "normal"),artifact_dir)
+            elif selected=="sukisu-nova":
+                report["manager_apk"]=download_verified_release_asset(ci_metadata["asset"],artifact_dir,selected,ci_metadata.get("tag","manager-ci"))
+            elif selected=="bakasu":
+                report["manager_apk"]=download_actions_manager_ci_artifact(ci_metadata,artifact_dir,selected)
         elif supplied_apk is None:
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
