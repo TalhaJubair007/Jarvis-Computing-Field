@@ -11,6 +11,11 @@ on:
         description: "Feature Set"
         required: false
         type: string
+      susfs_version_mode:
+        description: "SUSFS source mode (verified, latest-compatible, manual-sha)"
+        required: false
+        type: string
+        default: verified
       ksu_branch:
         description: "KernelSU branch or commit (empty = latest dev)"
         required: false
@@ -329,6 +334,7 @@ jobs:
       os_patch_level: ${{ matrix.os_patch_level }}
       variant: ${{ matrix.variant }}
       feature_set: ${{ inputs.feature_set }}
+      susfs_version_mode: ${{ inputs.susfs_version_mode }}
       ksu_branch: ${{ inputs.ksu_branch }}
       susfs_commit: ${{ inputs.susfs_commit }}
       root_flavor: ${{ inputs.root_flavor }}
