@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      boot_image_url:
+        description: "Optional direct boot.img/init_boot.img/vendor_boot.img or public Jarvis temporary upload link. Used as a baseline reference, not as kernel source."
+        required: false
+        type: string
+        default: ""
       generated_files_json:
         description: "Internal input populated by the Jarvis builder brain. Leave empty when launching manually."
         required: false
@@ -132,6 +137,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       detected_task: ${{ steps.detect.outputs.task }}
+      compile_allowed: ${{ steps.source_state.outputs.compile_allowed }}
     steps:
       - name: Checkout Jarvis build helpers
         uses: actions/checkout@v4
@@ -142,13 +148,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
+          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd mkbootimg android-sdk-libsparse-utils lz4
 
       - name: Fetch an existing source or create a clean starter
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
           TASK: ${{ inputs.task }}
           SOURCE_URL: ${{ inputs.source_url }}
+          BOOT_IMAGE_URL: ${{ inputs.boot_image_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
@@ -239,6 +246,19 @@ jobs:
             exit 2
           fi
 
+          if [[ -n "$BOOT_IMAGE_URL" ]]; then
+            mkdir -p "$DEST/manual-boot-reference"
+            BOOT_NAME="$(python3 - "$BOOT_IMAGE_URL" <<'PY'
+          import pathlib,sys,urllib.parse
+          name=pathlib.PurePosixPath(urllib.parse.urlsplit(sys.argv[1]).path).name or "uploaded-boot-image.img"
+          clean="".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)[:100]
+          print(clean or "uploaded-boot-image.img")
+          PY
+          )"
+            python3 scripts/fetch_source.py --url "$BOOT_IMAGE_URL" --dest "$RUNNER_TEMP/boot-image-download" \
+              --metadata "$RUNNER_TEMP/boot-image-metadata.json" --raw-output "$DEST/manual-boot-reference/$BOOT_NAME" --purpose kernel
+          fi
+
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
           if [[ "$TASK" == "kernel" ]]; then
             SOURCE_KIND="$(python3 - "$META" <<'PY'
@@ -247,7 +267,7 @@ jobs:
           except Exception: print("")
           PY
           )"
-            if [[ "$SOURCE_KIND" != "rom-package" ]]; then
+            if [[ "$SOURCE_KIND" != "rom-package" && "$SOURCE_KIND" != "raw-file" && "$SOURCE_KIND" != "android-image" ]]; then
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
@@ -285,6 +305,50 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(json.dumps({"source_kind":sys.argv[3],"source_label":"Jarvis generated starter","source_revision_or_digest":"generated-from-zero","source_root":str(root)},indent=2),encoding="utf-8")
           PY
           fi
+          echo "Inspecting Android firmware, partition and boot-image inputs across the entire source tree..."
+          python3 scripts/android_image_intake.py --root "$DEST" --output "$DEST/.jarvis-inspection/android-image-intake"
+          if [[ -f "$RUNNER_TEMP/boot-image-metadata.json" ]]; then
+            cp "$RUNNER_TEMP/boot-image-metadata.json" "$RUNNER_TEMP/prep-reports/boot-image-source-metadata.json"
+          fi
+
+      - name: Determine whether a real project source exists
+        id: source_state
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/source" "$RUNNER_TEMP/source-metadata.json" "$TASK" "$GITHUB_OUTPUT" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          meta=json.load(open(sys.argv[2],encoding="utf-8"))
+          task=sys.argv[3]
+          kind=str(meta.get("source_kind",""))
+          buildable=True
+          reason=""
+          if task=="kernel":
+              sys.path.insert(0,"scripts")
+              from universal_build import detect_task
+              try:
+                  detected, project_root=detect_task(root,"kernel")
+                  buildable=(detected=="kernel")
+              except Exception as exc:
+                  buildable=False
+                  reason=str(exc)
+              if kind in {"rom-package","raw-file","android-image","boot-image-reference"}:
+                  buildable=False
+                  reason="Only a prebuilt Android image or ROM package was provided. It is available as a baseline reference, but a matching kernel source tree and configuration are required for a kernel rebuild."
+          with open(sys.argv[4],"a",encoding="utf-8") as out:
+              out.write("compile_allowed="+("true" if buildable else "false")+"\\n")
+          state={"build_state":"source-ready" if buildable else "inspection-only",
+                 "task":task,"source_kind":kind,"compile_allowed":buildable,
+                 "reason":reason,"source_profile":meta.get("source_profile","")}
+          p=root/".jarvis-inspection"/"source-build-readiness.json"
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text(json.dumps(state,indent=2),encoding="utf-8")
+          print(json.dumps(state,indent=2))
+          if not buildable:
+              print("::warning::Jarvis completed source inspection, but no compilation was started. "+reason)
+          PY
 
       - name: Detect project type
         id: detect
@@ -318,7 +382,7 @@ jobs:
           retention-days: 3
 
   compile:
-    if: inputs.task != 'aosp'
+    if: inputs.task != 'aosp' && needs.prepare.outputs.compile_allowed == 'true'
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -489,6 +553,43 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+
+  inspection-only:
+    if: inputs.task != 'aosp' && needs.prepare.outputs.compile_allowed != 'true'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download source and image inspection
+        uses: actions/download-artifact@v4
+        with:
+          name: jarvis-source-inspection-${{ github.run_number }}
+          path: ${{ runner.temp }}/inspection
+      - name: Publish explicit inspection-only result
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/result"
+          cat > "$RUNNER_TEMP/result/BUILD-STATUS.md" <<'EOF'
+          # Source inspection completed, compilation not started
+
+          Jarvis identified the supplied input as an Android ROM, prebuilt partition/boot image, or a source tree without a supported buildable kernel project.
+
+          Boot/vendor-boot/init_boot images and OTA payload partitions are preserved as inspection references where extractable. No unrelated generic kernel was substituted, and no build artifact is claimed.
+
+          To compile a device kernel, provide the matching kernel source tree in the source field. A manually uploaded boot image can remain attached as the baseline reference.
+          EOF
+          if [ -d "$RUNNER_TEMP/inspection/source/.jarvis-inspection" ]; then
+            cp -a "$RUNNER_TEMP/inspection/source/.jarvis-inspection" "$RUNNER_TEMP/result/"
+          fi
+          if [ -f "$RUNNER_TEMP/inspection/source-metadata.json" ]; then
+            cp "$RUNNER_TEMP/inspection/source-metadata.json" "$RUNNER_TEMP/result/"
+          fi
+      - name: Upload inspection-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-source-inspection-only-${{ github.run_number }}
+          path: ${{ runner.temp }}/result/**
+          if-no-files-found: warn
+          retention-days: 14
 
   aosp:
     if: inputs.task == 'aosp'
