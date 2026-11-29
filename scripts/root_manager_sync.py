@@ -875,10 +875,22 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
         apks=list(temp.rglob("*.apk"))
         if not apks:
             return {"status":"empty-artifact","reason":"The selected CI artifact contained no APK."}
+        valid_apks=[]
+        for candidate in apks:
+            try:
+                with zipfile.ZipFile(candidate) as archive:
+                    if "AndroidManifest.xml" in archive.namelist():
+                        valid_apks.append(candidate)
+            except zipfile.BadZipFile:
+                continue
+        if not valid_apks:
+            return {"status":"invalid-apk","reason":"The selected CI artifact contains no structurally valid Android APK."}
+        valid_apks.sort(key=lambda path:(0 if "kernel" in path.name.lower() else 1,len(path.name),path.name.lower()))
+        selected_apk=valid_apks[0]
         destination_dir=artifact_dir/"KernelSU-Next"
         destination_dir.mkdir(parents=True,exist_ok=True)
-        destination=destination_dir/apks[0].name
-        shutil.copy2(apks[0],destination)
+        destination=destination_dir/selected_apk.name
+        shutil.copy2(selected_apk,destination)
         return {"status":"downloaded","variant":variant,"artifact":expected,"apk":destination.name,
                 "sha256":hashlib.sha256(destination.read_bytes()).hexdigest(),"path":str(destination),"upstream_run_id":run_id}
     except Exception as exc:
