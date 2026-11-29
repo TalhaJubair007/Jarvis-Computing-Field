@@ -182,7 +182,7 @@ runs:
             fi
             state="Disabled"
             has_feature "SUSFS_$feature" && state="Enabled"
-            printf '| %s | %s | verified |\\n' "$feature" "$state" >> "$GITHUB_STEP_SUMMARY"
+            printf '| %s | %s | verified |\n' "$feature" "$state" >> "$GITHUB_STEP_SUMMARY"
           done
         fi
 
