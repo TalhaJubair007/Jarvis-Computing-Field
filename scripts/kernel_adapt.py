@@ -529,6 +529,12 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     installed_susfs_version=parse_susfs_header(read_small(kbuild/"include/linux/susfs.h"))
     upgrade_report={}
     if installed_susfs_version and installed_susfs_version!=discovery["selected_version"]:
+        installed_tuple=tuple(int(x) for x in re.findall(r"\\d+",installed_susfs_version))
+        target_tuple=tuple(int(x) for x in re.findall(r"\\d+",discovery["selected_version"]))
+        if installed_tuple>target_tuple:
+            die("The uploaded source already contains SUSFS "+installed_susfs_version+
+                ", which is newer than the latest compatible version currently verified by Jarvis ("+
+                discovery["selected_version"]+"). Automatic downgrade is blocked. Keep the newer integration or select a verified newer compatibility matrix entry.")
         upgrade_report=safely_upgrade_existing_susfs(
             root,kbuild,installed_susfs_version,discovery,report_root
         )
