@@ -676,6 +676,53 @@ def resolve_ksunext_actions_ci(variant: str) -> dict:
     die("The official KernelSU Next Build Manager CI has no successful dev run with the required "+artifact_name+" artifact. No stable release or different variant was substituted.")
 
 
+def resolve_ksunext_ci_run_for_commit(commit: str, variant: str) -> dict:
+    """Find the successful Manager CI artifact produced by this exact source SHA."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}",commit):
+        die("KernelSU-Next Telegram release did not resolve to a complete immutable SHA.")
+    api="https://api.github.com/repos/KernelSU-Next/KernelSU-Next"
+    payload=read_json_url(api+"/actions/runs?branch=dev&per_page=100",12*1024*1024)
+    expected="manager-spoofed" if variant=="spoofed" else "manager"
+    candidates=[]
+    for item in payload.get("workflow_runs",[]):
+        name=str(item.get("name","")).lower()
+        path=str(item.get("path","")).lower()
+        if not ("build manager ci" in name or path.endswith("build-manager-ci.yml")):
+            continue
+        if item.get("status")!="completed" or item.get("conclusion")!="success":
+            continue
+        if str(item.get("head_branch") or "")!="dev":
+            continue
+        if str(item.get("head_sha") or "").lower()!=commit.lower():
+            continue
+        candidates.append(item)
+    candidates.sort(key=lambda x:(str(x.get("created_at","")),int(x.get("run_number",0))),reverse=True)
+    for item in candidates:
+        run_id=str(item.get("id",""))
+        if not re.fullmatch(r"\\d+",run_id):
+            continue
+        try:
+            artifact_data=read_json_url(api+"/actions/runs/"+run_id+"/artifacts",6*1024*1024)
+        except Exception:
+            continue
+        artifact=next((x for x in artifact_data.get("artifacts",[])
+                       if str(x.get("name","")).casefold()==expected.casefold()
+                       and not x.get("expired") and x.get("archive_download_url")),None)
+        if artifact:
+            return {
+                "workflow_run_id":run_id,
+                "workflow_url":str(item.get("html_url","")),
+                "commit":commit.lower(),
+                "variant":variant,
+                "artifact":expected,
+                "artifact_id":artifact.get("id"),
+                "date":str(item.get("created_at","")),
+                "source":"exact-commit-manager-ci"
+            }
+    die("Telegram selected KernelSU-Next commit "+commit+
+        " has no successful matching "+variant+" Manager CI artifact on the official dev branch. Jarvis will not substitute an APK built from a different source commit.")
+
+
 def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     variant=variant.lower().strip()
     if variant not in {"normal","spoofed"}:
@@ -787,6 +834,19 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             "status":"public-preview-unavailable-or-unmatched"
         }
         return fallback
+    if selected.get("workflow_run_id"):
+        run_info=read_json_url("https://api.github.com/repos/KernelSU-Next/KernelSU-Next/actions/runs/"+selected["workflow_run_id"],4*1024*1024)
+        run_sha=str(run_info.get("head_sha") or "").lower()
+        if run_sha!=selected["commit"].lower():
+            die("KernelSU-Next Telegram post links a workflow run whose source SHA differs from the Telegram commit. No mismatched manager APK will be packaged.")
+        exact_artifact=resolve_ksunext_ci_run_for_commit(selected["commit"],variant)
+        if exact_artifact["workflow_run_id"]!=selected["workflow_run_id"]:
+            die("KernelSU-Next Telegram workflow and exact-commit artifact lookup disagree. No manager APK was selected.")
+    else:
+        exact_artifact=resolve_ksunext_ci_run_for_commit(selected["commit"],variant)
+        selected["workflow_run_id"]=exact_artifact["workflow_run_id"]
+        selected["workflow_url"]=exact_artifact["workflow_url"]
+        selected["artifact_name"]=exact_artifact["artifact"]
     selected["source"]="telegram-ci"
     selected["channel_url"]=preview
     selected["pages_searched"]=pages+1
@@ -801,7 +861,7 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
     except Exception as exc:
         return {"status":"unavailable","reason":str(exc)}
     expected="manager-spoofed" if variant=="spoofed" else "manager"
-    artifacts=[x for x in data.get("artifacts",[]) if x.get("name")==expected and not x.get("expired")]
+    artifacts=[x for x in data.get("artifacts",[]) if str(x.get("name","")).casefold()==expected.casefold() and not x.get("expired")]
     if not artifacts:
         return {"status":"not-available","reason":"The selected "+variant+" CI artifact is no longer retained upstream."}
     try:
