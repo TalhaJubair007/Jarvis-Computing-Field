@@ -331,14 +331,23 @@ jobs:
                 if [[ -d "$DEST/rom-reference" ]]; then cp -a "$DEST/rom-reference" "$RUNNER_TEMP/primary-kernel-input/"; fi
                 if [[ -f "$RUNNER_TEMP/kernel-input-inspection.json" ]]; then cp "$RUNNER_TEMP/kernel-input-inspection.json" "$RUNNER_TEMP/primary-kernel-input/"; fi
                 if [[ -f "$RUNNER_TEMP/rom-reference-manifest.json" ]]; then cp "$RUNNER_TEMP/rom-reference-manifest.json" "$RUNNER_TEMP/primary-kernel-input/"; fi
-                echo "Primary input is a binary/image or ROM package, not source. Resolving the official Onyx source branch while preserving the uploaded image as a build reference."
+                AUTO_SOURCE_URL="$(sed -n 's/^JARVIS_AUTO_SOURCE_URL=//p' <<< "$PROJECT_BRIEF" | head -1)"
+                AUTO_SOURCE_REF="$(sed -n 's/^JARVIS_AUTO_SOURCE_REF=//p' <<< "$PROJECT_BRIEF" | head -1)"
+                AUTO_SOURCE_PROFILE="$(sed -n 's/^JARVIS_AUTO_SOURCE_PROFILE=//p' <<< "$PROJECT_BRIEF" | head -1)"
+                printf '%s' "$PROJECT_BRIEF" > "$RUNNER_TEMP/project-brief.txt"
+                if [[ -z "$AUTO_SOURCE_URL" ]]; then
+                  AUTO_SOURCE_URL="https://github.com/onyx-oss/konoha-kernel-gki.git"
+                  AUTO_SOURCE_REF="d6b71af752d00499a238ceff5bab30592cc8d0a8"
+                  AUTO_SOURCE_PROFILE="community-konoha-gki"
+                fi
+                echo "Primary input is a compiled image/binary, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
                 rm -rf "$DEST"
-                python3 scripts/fetch_source.py --url "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git" --ref "onyx-v-oss" --dest "$DEST" --metadata "$META" --purpose kernel
+                python3 scripts/fetch_source.py --url "$AUTO_SOURCE_URL" --ref "$AUTO_SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
                 if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
                   mkdir -p "$DEST/rom-reference"
                   cp -a "$RUNNER_TEMP/primary-kernel-input/rom-reference/." "$DEST/rom-reference/"
                 fi
-                python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" <<'PY'
+                python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" "$RUNNER_TEMP/project-brief.txt" <<'PY'
           import json,pathlib,sys
           meta_path=pathlib.Path(sys.argv[1]); meta=json.loads(meta_path.read_text(encoding="utf-8"))
           input_root=pathlib.Path(sys.argv[2])
@@ -346,7 +355,15 @@ jobs:
           if detail.is_file(): meta["primary_image_input"]=json.loads(detail.read_text(encoding="utf-8"))
           manifest=input_root/"rom-reference-manifest.json"
           if manifest.is_file(): meta["primary_rom_input"]=json.loads(manifest.read_text(encoding="utf-8"))
-          meta["source_discovery"]={"method":"device-aware-fallback","device":"onyx","repository":"https://github.com/MiCode/Xiaomi_Kernel_OpenSource","ref":"onyx-v-oss","reason":"The submitted input was a compiled image/ROM rather than a kernel source tree."}
+          brief=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8") if len(sys.argv)>1 else ""
+          def brief_value(key):
+              for line in brief.splitlines():
+                  if line.startswith(key+"="): return line.split("=",1)[1].strip()
+              return ""
+          chosen_url=brief_value("JARVIS_AUTO_SOURCE_URL") or "https://github.com/onyx-oss/konoha-kernel-gki.git"
+          chosen_ref=brief_value("JARVIS_AUTO_SOURCE_REF") or "d6b71af752d00499a238ceff5bab30592cc8d0a8"
+          chosen_profile=brief_value("JARVIS_AUTO_SOURCE_PROFILE") or "community-konoha-gki"
+          meta["source_discovery"]={"method":"device-aware-fallback","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"The submitted input was a compiled image/ROM rather than a kernel source tree."}
           meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
           PY
               else
