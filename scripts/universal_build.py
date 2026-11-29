@@ -201,7 +201,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         if not build_config.is_file():
             continue
         text_config = build_config.read_text(encoding="utf-8", errors="ignore")
-        match = re.search(r"(?m)^\\s*DEFCONFIG\\s*=\\s*['\\\"]?([A-Za-z0-9_./-]+)", text_config)
+        match = re.search(r"(?m)^\s*DEFCONFIG\s*=\s*['\"]?([A-Za-z0-9_./-]+)", text_config)
         if match:
             candidate = match.group(1).removeprefix("arch/arm64/configs/").strip("/")
             if candidate in configs:
