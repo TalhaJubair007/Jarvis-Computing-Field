@@ -1,4 +1,5 @@
 import importlib.util
+import gzip
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,6 +112,39 @@ class AndroidImageIntakeTests(unittest.TestCase):
                 "simg2img-not-installed",
             )
 
+
+    def test_compressed_boot_image_is_expanded_by_content_signature(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "boot.img.gz"
+            with gzip.open(source, "wb") as handle:
+                handle.write(b"ANDROID!" + b"\\0" * 4096)
+            target, details = IMAGE.decompress_image_candidate(
+                source, root / "out", {"lz4": "", "zstd": ""}
+            )
+            self.assertEqual(IMAGE.signature(target)["kind"], "android-boot-image")
+            self.assertEqual(details["format"], ".gz")
+
+    def test_nested_zip_is_extracted_for_image_discovery(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            nested = root / "ota.zip"
+            with zipfile.ZipFile(nested, "w") as archive:
+                archive.writestr("images/boot.img", b"ANDROID!" + b"\\0" * 128)
+            result = IMAGE.expand_nested_archives(root, root / "inspection")
+            self.assertEqual(result[0]["status"], "extracted")
+            candidates = IMAGE.find_candidates(root / "inspection")
+            self.assertTrue(any(p.name == "boot.img" for p in candidates))
+
+    def test_nested_zip_traversal_is_skipped_without_writing_outside(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            nested = root / "unsafe.zip"
+            with zipfile.ZipFile(nested, "w") as archive:
+                archive.writestr("../../escape.img", b"ANDROID!" + b"\\0" * 128)
+            result = IMAGE.expand_nested_archives(root, root / "inspection")
+            self.assertEqual(result[0]["status"], "skipped")
+            self.assertFalse((root / "escape.img").exists())
 
 if __name__ == "__main__":
     unittest.main()
