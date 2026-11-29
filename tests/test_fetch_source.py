@@ -31,6 +31,10 @@ class SourceForgeIntakeTests(unittest.TestCase):
         url = "https://sourceforge.net/projects/example/files/onyx/DerpFest/17/"
         self.assertEqual(self.normalize_without_dns(url), url)
 
+    def test_dotted_sourceforge_folder_is_not_mistaken_for_an_archive(self):
+        url = "https://sourceforge.net/projects/example/files/releases/v2.4.0/"
+        self.assertEqual(self.normalize_without_dns(url), url)
+
     def test_folder_resolution_rom_reference_becomes_an_archive_without_git_probe(self):
         folder = "https://sourceforge.net/projects/fakhrads-builds/files/onyx/DerpFest/17/"
         candidate = {
