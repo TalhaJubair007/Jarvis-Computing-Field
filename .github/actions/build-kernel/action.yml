@@ -159,6 +159,13 @@ runs:
             [SUS_MAP]=CONFIG_KSU_SUSFS_SUS_MAP
             [OPEN_REDIRECT]=CONFIG_KSU_SUSFS_OPEN_REDIRECT
           )
+          {
+            echo
+            echo "### Final SUSFS .config verification"
+            echo
+            echo "| Feature | Requested | Result |"
+            echo "|---|---:|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
           for feature in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG SUS_MAP OPEN_REDIRECT; do
             config="${SUSFS_CONFIGS[$feature]}"
             if has_feature "SUSFS_$feature"; then
@@ -167,23 +174,16 @@ runs:
                 echo "The selected SUSFS branch/root integration may not support it, or a Kconfig dependency disabled it." >&2
                 exit 1
               fi
-              printf '| %s | enabled | verified |\n' "$feature" >> "$GITHUB_STEP_SUMMARY"
             else
               if grep -qx "$config=y" "$CONFIG_FILE"; then
                 echo "ERROR: SUSFS feature $feature was not selected but is enabled in final .config ($config)." >&2
                 exit 1
               fi
-              printf '| %s | disabled | verified |\n' "$feature" >> "$GITHUB_STEP_SUMMARY"
             fi
+            state="Disabled"
+            has_feature "SUSFS_$feature" && state="Enabled"
+            printf '| %s | %s | verified |\\n' "$feature" "$state" >> "$GITHUB_STEP_SUMMARY"
           done
-          {
-            echo
-            echo "### Final SUSFS .config verification"
-            echo
-            echo "| Feature | Requested | Result |"
-            echo "|---|---:|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          # The feature rows above are appended after the header block below.
         fi
 
         # Root/susfs config probe: the Kleaf config stage has been observed to
