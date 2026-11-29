@@ -213,7 +213,7 @@ def sourceforge_rss_files(url: str) -> tuple[list[dict], str]:
     except ET.ParseError:
         die("SourceForge returned a browser/login page instead of its folder RSS listing.")
     files, seen = [], set()
-    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
+    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4", ".7z", ".rar")
     for item in root.iter():
         if item.tag.rsplit("}", 1)[-1].lower() != "item":
             continue
@@ -442,8 +442,6 @@ def copy_raw_input(archive: Path, dest: Path, download_name: str, profile: str) 
 def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str:
     """Unwrap a standalone gzip/xz/bzip2 file without confusing compressed TARs."""
     lower = download_name.lower()
-    if lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4")):
-        return ""
     suffixes = ((".img.gz", gzip.open), (".bin.gz", gzip.open), (".gz", gzip.open),
                 (".img.xz", lzma.open), (".bin.xz", lzma.open), (".xz", lzma.open),
                 (".img.bz2", bz2.open), (".bin.bz2", bz2.open), (".bz2", bz2.open))
@@ -506,8 +504,63 @@ def extract_7z_archive(archive: Path, dest: Path) -> bool:
     return True
 
 
-def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
-    dest.mkdir(parents=True, exist_ok=True)
+def extract_compressed_tar(archive: Path, dest: Path, download_name: str) -> bool:
+    lower = download_name.lower()
+    if lower.endswith(".tar.zst"):
+        tool = shutil.which("zstd")
+        command_prefix = [tool, "-d", "-q", "-f", "-o"] if tool else None
+    elif lower.endswith(".tar.lz4"):
+        tool = shutil.which("lz4")
+        command_prefix = [tool, "-d", "-q", "-f"] if tool else None
+    else:
+        return False
+    if not tool:
+        die("This compressed TAR requires the zstd/lz4 utility, which is not installed on the runner.")
+    temporary = Path(tempfile.mkstemp(prefix="jarvis-decompressed-", suffix=".tar")[1])
+    try:
+        if lower.endswith(".tar.zst"):
+            result = subprocess.run(command_prefix + [str(temporary), str(archive)], capture_output=True, text=True, timeout=900)
+        else:
+            result = subprocess.run(command_prefix + [str(archive), str(temporary)], capture_output=True, text=True, timeout=900)
+        if result.returncode:
+            die("Could not decompress the TAR container: " + (result.stdout + result.stderr)[-1000:])
+        if temporary.stat().st_size > MAX_BYTES:
+            die("The decompressed TAR exceeds the 6 GB extraction limit.")
+        return safe_extract(temporary, dest, "source.tar") == "tar"
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str:
+    lower = download_name.lower()
+    if lower.endswith((".img.zst", ".bin.zst", ".payload.zst", ".zst",
+                       ".img.lz4", ".bin.lz4", ".payload.lz4", ".lz4")):
+        is_zstd = lower.endswith(".zst")
+        tool = shutil.which("zstd" if is_zstd else "lz4")
+        if not tool:
+            die("This compressed image requires the " + ("zstd" if is_zstd else "lz4") + " utility.")
+        suffix = ".zst" if is_zstd else ".lz4"
+        output_name = download_name[:-len(suffix)]
+        source_dir = dest / "source-input"
+        source_dir.mkdir(parents=True, exist_ok=True)
+        target = source_dir / safe_source_name(output_name)
+        command = ([tool, "-d", "-q", "-f", "-o", str(target), str(archive)] if is_zstd
+                   else [tool, "-d", "-q", "-f", str(archive), str(target)])
+        result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+        if result.returncode:
+            die("Could not decompress the uploaded image: " + (result.stdout + result.stderr)[-900:])
+        if target.stat().st_size > MAX_BYTES:
+            target.unlink(missing_ok=True)
+            die("The decompressed image exceeds the 6 GB intake limit.")
+        profile = raw_android_profile(target)
+        if profile == "html-error-page":
+            target.unlink(missing_ok=True)
+            die("The download host returned HTML instead of the requested file.")
+        return "android-image" if profile.startswith("android-") else "raw-file"
+    if lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4")):
+        return ""
+    if extract_compressed_tar(archive, dest, download_name):
+        return "tar"
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             infos = z.infolist()
