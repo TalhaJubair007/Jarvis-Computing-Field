@@ -449,6 +449,7 @@ def safely_upgrade_existing_susfs(root: Path, kbuild: Path, installed_version: s
         die("The exact previous SUSFS integration could not be reversed after its dry-run. No unrelated source was intentionally overwritten:\n"+
             (reverse.stdout+reverse.stderr)[-2000:])
     removed=[]
+    replaced=[]
     for rel,old_source in old_sources.items():
         target=kbuild/rel[0]/rel[1]
         new_source=new_sources.get(rel)
@@ -463,6 +464,9 @@ def safely_upgrade_existing_susfs(root: Path, kbuild: Path, installed_version: s
         if new_source is None:
             target.unlink()
             removed.append(str(target.relative_to(kbuild)))
+        else:
+            shutil.copy2(new_source,target)
+            replaced.append(str(target.relative_to(kbuild)))
     new_patch=Path(target_discovery["primary_source"]["branch_url"])
     del new_patch
     new_patch_path=report_root/"susfs-upstream"/"kernel_patches"/("50_add_susfs_in_"+target_discovery["susfs_branch"]+".patch")
@@ -480,6 +484,7 @@ def safely_upgrade_existing_susfs(root: Path, kbuild: Path, installed_version: s
         "previous_patch_reversed":True,
         "replaced_or_preserved_files":backed_up,
         "removed_old_only_files":removed,
+        "updated_existing_files":replaced,
         "backup_directory":str(backup_root),
         "target_patch_state_after_reverse":new_state
     }
