@@ -773,7 +773,7 @@ def main():
         "source_label": label,
         "source_profile": "android-rom-package" if kind == "rom-package" else ("android-image" if kind == "android-image" else ("kernel-source-archive" if kind == "archive" and "zip_profile" in locals() and zip_profile.get("profile") == "kernel-source-archive" else ("single-file" if kind == "raw-file" else "source"))),
         "source_revision_or_digest": revision,
-        "source_url_redacted": re.sub(r"\?.*$", "?[redacted]", original),
+        "source_url_redacted": redact_source_url(original),
         "source_ref_requested": ref or None,
         "source_root": str(dest),
     }
