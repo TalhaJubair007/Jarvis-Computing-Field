@@ -80,7 +80,8 @@ def normalize_download_url(raw: str) -> str:
             if relative.endswith("/download"):
                 relative = relative[:-len("/download")].rstrip("/")
             is_file_path = bool(Path(relative).suffix)
-            if relative and is_file_path:
+            is_folder_path = path.endswith("/")
+            if relative and is_file_path and not is_folder_path:
                 return "https://downloads.sourceforge.net/project/" + urllib.parse.quote(project, safe="") + "/" + urllib.parse.quote(relative, safe="/")
     if host.endswith("dropbox.com"):
         q = urllib.parse.parse_qs(query, keep_blank_values=True)
