@@ -708,7 +708,7 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
         all_posts.extend(parser.posts)
         ids=[]
         for post in parser.posts:
-            match=re.search(r"/(\\d+)$",str(post.get("post","")))
+            match=re.search(r"/(\d+)$",str(post.get("post","")))
             if match:ids.append(int(match.group(1)))
         if not ids:break
         next_before=str(min(ids))
@@ -723,7 +723,7 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             low=combined.lower()
             is_variant=("spoofed" in low) if variant=="spoofed" else ("spoofed" not in low and bool(re.search(r"(?i)normal|manager",low)))
             has_manager=bool(re.search(r"(?i)kernel.?su.?next|manager",low))
-            has_link=any(re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/(?:commit|actions/runs)/",x,re.I) for x in post.get("links",[]))
+            has_link=any(re.search(r"github\.com/KernelSU-Next/KernelSU-Next/(?:commit|actions/runs)/",x,re.I) for x in post.get("links",[]))
             if is_variant and has_manager and has_link:
                 found=True;break
         if found:break
@@ -732,9 +732,9 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     matches=[]
     for post in parser_posts:
         text_value=" ".join(" ".join(post.get("raw_text",[])+post["text"]+post["documents"]+post.get("filename_candidates",[])).split())
-        apk_candidates=re.findall(r"(?i)([A-Za-z0-9_.+-]*KernelSU[_-]Next[A-Za-z0-9_.+-]*\\.apk|[A-Za-z0-9_.+-]*manager[A-Za-z0-9_.+-]*\\.apk)",text_value)
-        apk_match=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\\.apk)",text_value)
-        if not apk_match and not apk_candidates and not re.search(r"(?i)\\bmanager\\b|#ci[_\\s-]?\\d+",text_value):
+        apk_candidates=re.findall(r"(?i)([A-Za-z0-9_.+-]*KernelSU[_-]Next[A-Za-z0-9_.+-]*\.apk|[A-Za-z0-9_.+-]*manager[A-Za-z0-9_.+-]*\.apk)",text_value)
+        apk_match=re.search(r"(?i)(KernelSU_Next_[A-Za-z0-9._+-]+\.apk)",text_value)
+        if not apk_match and not apk_candidates and not re.search(r"(?i)\bmanager\b|#ci[_\s-]?\d+",text_value):
             continue
         if re.search(r"(?i)spoofed",text_value) or any("spoofed" in x.lower() for x in apk_candidates):
             post_variant="spoofed"
@@ -744,10 +744,10 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             continue
         if post_variant!=variant:continue
         links=post["links"]
-        commit_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/commit/[0-9a-f]{7,40}",x,re.I)),"")
-        run_url=next((x for x in links if re.search(r"github\\.com/KernelSU-Next/KernelSU-Next/actions/runs/\\d+",x,re.I)),"")
+        commit_url=next((x for x in links if re.search(r"github\.com/KernelSU-Next/KernelSU-Next/commit/[0-9a-f]{7,40}",x,re.I)),"")
+        run_url=next((x for x in links if re.search(r"github\.com/KernelSU-Next/KernelSU-Next/actions/runs/\d+",x,re.I)),"")
         commit_match=re.search(r"/commit/([0-9a-f]{7,40})",commit_url,re.I)
-        run_match=re.search(r"/actions/runs/(\\d+)",run_url)
+        run_match=re.search(r"/actions/runs/(\d+)",run_url)
         run_id=run_match.group(1) if run_match else ""
         commit=commit_match.group(1) if commit_match else ""
         if run_id and len(commit)<40:
@@ -757,8 +757,8 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
             except Exception:
                 pass
         filename=apk_match.group(1) if apk_match else (apk_candidates[0] if apk_candidates else (post.get("filename_candidates") or [""])[0])
-        build_match=re.search(r"_(\\d+)-release\\.apk",filename,re.I)
-        ci_match=re.search(r"#ci[_\\s-]?(\\d+)",text_value,re.I)
+        build_match=re.search(r"_(\d+)-release\.apk",filename,re.I)
+        ci_match=re.search(r"#ci[_\s-]?(\d+)",text_value,re.I)
         matches.append({
             "post":post["post"],"date":post["date"],"variant":variant,"filename":filename,
             "manager_build_number":build_match.group(1) if build_match else "",
