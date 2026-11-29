@@ -655,6 +655,7 @@ jobs:
             NOMOUNT_SHA="N/A"
           fi
           SUSFS_SHA="${SUSFS_COMMIT:-${{ inputs.susfs_commit }}}"
+          SUSFS_MODE="${{ inputs.susfs_version_mode || 'verified' }}"
 
           # Get SUSFS version from susfs.h if available
           SUSFS_VER="N/A"
@@ -679,6 +680,7 @@ jobs:
             echo "| **Root Version** | ${ROOT_VERSION} |"
             echo "| **Root Commit** | ${ROOT_SHA} |"
             echo "| **SUSFS Version** | ${SUSFS_VER} |"
+            echo "| **SUSFS Source Mode** | ${SUSFS_MODE} |"
             echo "| **SUSFS Commit** | ${SUSFS_SHA} |"
             echo "| **NoMount Commit** | ${NOMOUNT_SHA} |"
             echo "| **Feature Set** | ${{ inputs.feature_set }} |"
@@ -693,6 +695,16 @@ jobs:
               echo
             fi
           } > "$SUMMARY_FILE"
+
+          {
+            echo "### Jarvis SUSFS build provenance"
+            echo
+            echo "- **Selected source mode:** ${SUSFS_MODE}"
+            echo "- **Detected version:** ${SUSFS_VER}"
+            echo "- **Resolved commit:** ${SUSFS_SHA}"
+            echo "- **Requested switches:** ${{ inputs.feature_set }}"
+            echo "- **Validation:** final .config feature-by-feature verification runs before artifacts are published."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Artifacts
         id: kernel-artifact
