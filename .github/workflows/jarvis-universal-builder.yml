@@ -106,6 +106,37 @@ on:
         required: false
         type: string
         default: ""
+      susfs_userspace_version:
+        description: "Independent SUSFS userspace companion release tag, or latest."
+        required: false
+        type: string
+        default: "latest"
+      susfs_profile:
+        description: "Kernel-side SUSFS feature profile."
+        required: false
+        type: choice
+        options: [core, recommended, all, custom]
+        default: recommended
+      susfs_features:
+        description: "Comma-separated feature keys. Used only with the custom profile."
+        required: false
+        type: string
+        default: ""
+      susfs_package_userspace:
+        description: "Package a separate SUSFS userspace module when manager compatibility is verified."
+        required: false
+        type: boolean
+        default: true
+      boot_image_url:
+        description: "Optional boot.img reference URL. It does not replace matching kernel source."
+        required: false
+        type: string
+        default: ""
+      init_boot_image_url:
+        description: "Optional init_boot.img reference URL. It does not replace matching kernel source."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -150,6 +181,13 @@ jobs:
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
           SUSFS_VERSION: ${{ inputs.susfs_version }}
           SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION: ${{ inputs.susfs_userspace_version }}
+          SUSFS_PROFILE: ${{ inputs.susfs_profile }}
+          SUSFS_FEATURES: ${{ inputs.susfs_features }}
+          SUSFS_PACKAGE_USERSPACE: ${{ inputs.susfs_package_userspace }}
+          BOOT_IMAGE_URL: ${{ inputs.boot_image_url }}
+          INIT_BOOT_IMAGE_URL: ${{ inputs.init_boot_image_url }}
+          MODE: ${{ inputs.mode }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -227,7 +265,37 @@ jobs:
           fi
 
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
+          if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) ]]; then
+            mkdir -p "$DEST/rom-reference" "$RUNNER_TEMP/prep-reports"
+            fetch_reference_image() {
+              local label="$1" url="$2" expected="$3" output="$DEST/rom-reference/$label.img"
+              local work="$RUNNER_TEMP/image-intake-$label"
+              mkdir -p "$work"
+              python3 scripts/fetch_source.py --url "$url" --dest "$work/source" \
+                --metadata "$work/metadata.json" --raw-output "$output" --purpose kernel \
+                --max-bytes 536870912
+              python3 - "$output" "$expected" "$label" "$RUNNER_TEMP/prep-reports/$label-image.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          path=pathlib.Path(sys.argv[1]); expected=sys.argv[2].encode(); label=sys.argv[3]
+          with path.open("rb") as f: header=f.read(len(expected))
+          if header != expected:
+              raise SystemExit(label+" image has an unexpected Android boot-image magic header; expected "+expected.decode())
+          digest=hashlib.sha256()
+          with path.open("rb") as f:
+              for chunk in iter(lambda:f.read(1024*1024),b""): digest.update(chunk)
+          report={"image_type":label,"filename":path.name,"size":path.stat().st_size,"sha256":digest.hexdigest(),"header":expected.decode(),"reference_only":True}
+          pathlib.Path(sys.argv[4]).write_text(json.dumps(report,indent=2),encoding="utf-8")
+          print(json.dumps(report,indent=2))
+          PY
+            }
+            if [[ -n "$BOOT_IMAGE_URL" ]]; then fetch_reference_image "boot" "$BOOT_IMAGE_URL" "ANDROID!"; fi
+            if [[ -n "$INIT_BOOT_IMAGE_URL" ]]; then fetch_reference_image "init_boot" "$INIT_BOOT_IMAGE_URL" "ANDROID!"; fi
+          fi
           if [[ "$TASK" == "kernel" ]]; then
+            if [[ "$SOURCE_MODE" == "from-zero" && "$MODE" == "inspect" ]]; then
+              printf '%s\n' '{"inspection_only":true,"reason":"No matching device kernel source was supplied. Generic source is used only for a harmless inspection pass; no root manager or SUSFS patch is applied."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
+              printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"susfs_configuration":{"requested":false},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+            else
             SOURCE_KIND="$(python3 - "$META" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
@@ -258,11 +326,19 @@ jobs:
                 python3 scripts/kernel_adapt.py --source "$DEST" --brief "$PROJECT_BRIEF" \
                   --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
                   --susfs-version "$SUSFS_VERSION" --manager "$ACTUAL_MANAGER" \
+                  --susfs-profile "$SUSFS_PROFILE" --susfs-features "$SUSFS_FEATURES" --susfs-enabled \
                   --apply --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+                if [[ "$SUSFS_PACKAGE_USERSPACE" == "true" ]]; then
+                  python3 scripts/fetch_susfs_userspace.py --manager "$ACTUAL_MANAGER" \
+                    --version "$SUSFS_USERSPACE_VERSION" --output "$RUNNER_TEMP/prep-reports/susfs-userspace-module.zip" \
+                    --report "$RUNNER_TEMP/prep-reports/susfs-userspace-report.json" \
+                    --kernel-version "$SUSFS_VERSION"
+                fi
               fi
             else
               echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
               printf '%s\n' '{"build_state":"needs-matching-kernel-source","changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
+            fi
             fi
           fi
           if [[ ! -f "$META" ]]; then
@@ -279,11 +355,18 @@ jobs:
           TASK: ${{ inputs.task }}
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/source" "$TASK" <<'PY'
-          import pathlib,sys
-          sys.path.insert(0,"scripts")
-          from universal_build import detect_task
-          task,_=detect_task(pathlib.Path(sys.argv[1]),sys.argv[2])
+          python3 - "$RUNNER_TEMP/source" "$TASK" "$RUNNER_TEMP/source-metadata.json" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); requested=sys.argv[2]
+          meta_path=pathlib.Path(sys.argv[3])
+          metadata=json.loads(meta_path.read_text()) if meta_path.exists() else {}
+          if requested=="kernel" and metadata.get("source_kind")=="rom-package":
+              print("ROM/OTA package detected. Its boot/init_boot images are preserved as reference evidence; a matching kernel source tree is still required.")
+              task="kernel"
+          else:
+              sys.path.insert(0,"scripts")
+              from universal_build import detect_task
+              task,_=detect_task(root,requested)
           with open(__import__("os").environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as f:
               f.write("task="+task+"\n")
           print("Jarvis identified project type:",task)
@@ -412,6 +495,16 @@ jobs:
           PROJECT_BRIEF: ${{ inputs.project_brief }}
         run: |
           set -euo pipefail
+          SOURCE_KIND="$(python3 - "$RUNNER_TEMP/prepared/source-metadata.json" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
+          except Exception: print("")
+          PY
+          )"
+          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" ]]; then
+            echo "This input is a ROM/OTA package, not a kernel source tree. Boot images were retained as references, but compiling SUSFS requires the matching device kernel source repository/archive." >&2
+            exit 2
+          fi
           python3 scripts/universal_build.py \
             --source "$RUNNER_TEMP/source" \
             --task "$TASK" \
