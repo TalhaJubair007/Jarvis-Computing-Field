@@ -68,9 +68,11 @@ def inspect(path: Path) -> dict:
     if version in (3, 4):
         if len(header) < 24:
             raise ValueError("Truncated Android boot v3/v4 header.")
-        kernel_size, ramdisk_size, header_size = struct.unpack_from("<III", header, 8)
+        kernel_size, ramdisk_size, os_version = struct.unpack_from("<III", header, 8)
+        header_size = struct.unpack_from("<I", header, 20)[0]
         result.update({"page_size": PAGE_SIZE_V3, "kernel_size": kernel_size,
-                       "ramdisk_size": ramdisk_size, "header_size": header_size})
+                       "ramdisk_size": ramdisk_size, "os_version": os_version,
+                       "header_size": header_size})
         if version == 4 and len(header) >= 1584:
             result["boot_signature_size"] = struct.unpack_from("<I", header, 1580)[0]
         if kernel_size > 0:
