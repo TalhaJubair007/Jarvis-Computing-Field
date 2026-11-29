@@ -669,9 +669,9 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
     text = installer.read_text(encoding="utf-8", errors="ignore")
     # Provider package was permissive (device.name fields blank, do.devicecheck=0).
     # Restrict the generated first-build package to the explicitly selected Onyx device.
-    text = re.sub(r"(?m)^do\\.devicecheck=0\\s*$", "do.devicecheck=1", text, count=1)
+    text = re.sub(r"(?m)^do\.devicecheck=0\s*$", "do.devicecheck=1", text, count=1)
     for index in range(1, 6):
-        text = re.sub(rf"(?m)^device\\.name{index}=\\s*$",
+        text = re.sub(rf"(?m)^device\.name{index}=\s*$",
                       "device.name" + str(index) + ("=onyx" if index == 1 else "="),
                       text, count=1)
     installer.write_text(text, encoding="utf-8")
@@ -691,7 +691,7 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
                 z.write(item, item.relative_to(package).as_posix())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / "AnyKernel3-onyx.zip.sha256").write_text(
-        digest + "  AnyKernel3-onyx.zip\\n", encoding="utf-8"
+        digest + "  AnyKernel3-onyx.zip\n", encoding="utf-8"
     )
     metadata["anykernel_package"] = {
         "available": True,
