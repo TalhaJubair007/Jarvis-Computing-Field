@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
+import argparse, bz2, gzip, hashlib, ipaddress, json, lzma, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
@@ -174,7 +174,7 @@ def resolve_mediafire(url: str) -> str:
     die("MediaFire did not expose a public direct-download link. Use its direct download URL or another public file host.")
 
 def sourceforge_file_candidates(files: list[dict], purpose: str) -> list[dict]:
-    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
+    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".7z", ".rar")
     reject = ("derpfest", "evolution", "lineage", "rom-", "rom_", "official-stable",
               "official-beta", "boot.img", "vendor_boot", "recovery", "dtbo", "init_boot",
               "anykernel", "ota", "factory", "super.img")
@@ -291,7 +291,26 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
     die("No unambiguous archive was found in the SourceForge folder. Listing: " + feed + ". Entries: " + visible)
 
 
+def looks_like_git_repository(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower().rstrip("/")
+    if path.endswith(".git"):
+        return True
+    if host in {"github.com", "gitlab.com", "android.googlesource.com"}:
+        parts = [part for part in path.split("/") if part]
+        if host == "github.com" and len(parts) == 2 and not any(part in {"archive", "releases", "raw"} for part in parts):
+            return True
+        if host == "gitlab.com" and len(parts) >= 2 and not any(part in {"-/archive", "-/raw", "-/releases"} for part in parts):
+            return True
+        if host == "android.googlesource.com" and len(parts) >= 1:
+            return True
+    return False
+
+
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
+    if not looks_like_git_repository(url):
+        return False, ""
     env = git_environment(url)
     try:
         probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=45, env=env)
@@ -349,8 +368,8 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         for info in z.infolist():
             name = info.filename.replace("\\", "/")
             base = name.rsplit("/", 1)[-1].lower()
-            if base in {"boot.img", "vendor_boot.img", "init_boot.img", "dtbo.img", "recovery.img"}:
-                if info.file_size <= 0 or info.file_size > max_image:
+            if base in {"boot.img", "vendor_boot.img", "vendor_kernel_boot.img", "init_boot.img", "dtbo.img", "recovery.img", "vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "payload.bin"}:
+                if info.file_size <= 0 or info.file_size > (MAX_BYTES if base == "payload.bin" else max_image):
                     continue
                 target = reference / base
                 with z.open(info) as source, target.open("wb") as output:
@@ -374,28 +393,153 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
     return result
 
 
-def safe_extract(archive: Path, dest: Path) -> str:
+def raw_android_profile(path: Path) -> str:
+    """Classify common Android binary inputs from magic bytes, never filename alone."""
+    with path.open("rb") as handle:
+        head = handle.read(4096)
+        handle.seek(1080)
+        ext4_magic = handle.read(2)
+    if head.startswith(b"ANDROID!"): return "android-boot-image"
+    if head.startswith(b"VNDRBOOT"): return "android-vendor-boot-image"
+    if head.startswith(b"CrAU"): return "android-ota-payload"
+    if head.startswith(b"\\x3a\\xff\\x26\\xed"): return "android-sparse-image"
+    if head.startswith(b"AVB0"): return "android-vbmeta"
+    if ext4_magic == b"\\x53\\xef": return "android-ext4-image"
+    if head.startswith(b"\\x7fELF"): return "elf-binary"
+    if head.startswith(b"PK\\x03\\x04"): return "zip-container"
+    if head.startswith(b"\\x1f\\x8b"): return "gzip-stream"
+    if head.startswith(b"\\xfd7zXZ\\x00"): return "xz-stream"
+    if head.startswith(b"\\x28\\xb5\\x2f\\xfd"): return "zstd-stream"
+    if head.startswith(b"\\x04\\x22\\x4d\\x18"): return "lz4-stream"
+    if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<head", b"<body")): return "html-error-page"
+    return "unknown-binary"
+
+
+def safe_source_name(value: str, fallback: str = "source-input.bin") -> str:
+    name = Path(str(value or "")).name
+    name = re.sub(r"[^A-Za-z0-9._()+ -]", "_", name).strip(" .")
+    return name[:120] or fallback
+
+
+def copy_raw_input(archive: Path, dest: Path, download_name: str, profile: str) -> str:
+    source_dir = dest / "source-input"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    name = safe_source_name(download_name)
+    if profile == "android-boot-image" and not name.lower().endswith(".img"): name = "boot.img"
+    elif profile == "android-vendor-boot-image" and not name.lower().endswith(".img"): name = "vendor_boot.img"
+    elif profile == "android-ota-payload" and name.lower() != "payload.bin": name = "payload.bin"
+    target = source_dir / name
+    if target.exists():
+        target = source_dir / (target.stem + "-" + sha256_file(archive)[:10] + target.suffix)
+    shutil.copy2(archive, target)
+    return str(target.relative_to(dest))
+
+
+def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str:
+    """Unwrap a standalone compressed file without confusing compressed TARs."""
+    lower = download_name.lower()
+    if lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4")):
+        return ""
+    suffixes = ((".img.gz", gzip.open), (".bin.gz", gzip.open), (".gz", gzip.open),
+                (".img.xz", lzma.open), (".bin.xz", lzma.open), (".xz", lzma.open),
+                (".img.bz2", bz2.open), (".bin.bz2", bz2.open), (".bz2", bz2.open))
+    opener = None
+    output_name = download_name
+    for suffix, candidate in suffixes:
+        if lower.endswith(suffix):
+            opener = candidate
+            output_name = download_name[:-len(suffix)]
+            break
+    if opener is None:
+        return ""
+    source_dir = dest / "source-input"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    target = source_dir / safe_source_name(output_name)
+    total = 0
+    with opener(archive, "rb") as source, target.open("wb") as output:
+        while True:
+            block = source.read(1024 * 1024)
+            if not block: break
+            total += len(block)
+            if total > MAX_BYTES:
+                die("The decompressed source file exceeds the 6 GB safety limit.")
+            output.write(block)
+    profile = raw_android_profile(target)
+    if profile == "html-error-page":
+        target.unlink(missing_ok=True)
+        die("The host returned an HTML page instead of the requested file. Check the public download link/permissions.")
+    return "android-image" if profile.startswith("android-") else "raw-file"
+
+
+def extract_7z_archive(archive: Path, dest: Path) -> bool:
+    tool = shutil.which("7zz") or shutil.which("7z")
+    if not tool:
+        return False
+    listing = subprocess.run([tool, "l", "-slt", str(archive)], capture_output=True, text=True, timeout=120)
+    if listing.returncode:
+        return False
+    blocks = re.split(r"\\r?\\n\\s*\\r?\\n", listing.stdout)
+    for block in blocks:
+        match = re.search(r"(?m)^Path = (.+)$", block)
+        if not match: continue
+        name = match.group(1).strip()
+        if name == str(archive) or name == archive.name: continue
+        p = PurePosixPath(name.replace("\\\\", "/"))
+        attrs = re.search(r"(?m)^Attributes = (.+)$", block)
+        if p.is_absolute() or not p.parts or any(x in {"", ".", ".."} for x in p.parts) or (attrs and "L" in attrs.group(1)):
+            die("The 7z/RAR archive contains an unsafe path or symbolic link; extraction was stopped.")
+        if p.parts and ":" in p.parts[0]:
+            die("The 7z/RAR archive contains a drive-qualified path; extraction was stopped.")
+    result = subprocess.run([tool, "x", "-y", "-o" + str(dest), str(archive)], capture_output=True, text=True, timeout=900)
+    if result.returncode:
+        die("The 7z/RAR archive could not be extracted: " + (result.stdout + result.stderr)[-1200:])
+    return True
+
+
+def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
+    dest.mkdir(parents=True, exist_ok=True)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
+            if len(z.infolist()) > 100000:
+                die("The ZIP contains too many entries to inspect safely.")
+            total = sum(item.file_size for item in z.infolist())
+            if total > 12 * 1024 * 1024 * 1024:
+                die("The ZIP expands beyond the 12 GB extraction safety limit.")
             for item in z.infolist():
-                p = PurePosixPath(item.filename)
+                p = PurePosixPath(item.filename.replace("\\\\", "/"))
                 mode = (item.external_attr >> 16) & 0o170000
-                if p.is_absolute() or ".." in p.parts or mode == 0o120000:
+                if p.is_absolute() or ".." in p.parts or mode == 0o120000 or (p.parts and ":" in p.parts[0]):
                     die("The ZIP contains an unsafe path or symbolic link and was not extracted.")
             z.extractall(dest)
         return "zip"
     try:
         with tarfile.open(archive, "r:*") as tf:
             members = tf.getmembers()
+            if len(members) > 100000 or sum(max(0, item.size) for item in members) > 12 * 1024 * 1024 * 1024:
+                die("The TAR exceeds the entry-count or expanded-size safety limit.")
             for item in members:
-                p = PurePosixPath(item.name)
-                if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev():
+                p = PurePosixPath(item.name.replace("\\\\", "/"))
+                if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev() or (p.parts and ":" in p.parts[0]):
                     die("The TAR contains an unsafe path, link or device entry.")
             tf.extractall(dest, members=members)
         return "tar"
     except tarfile.ReadError:
-        die("The link did not return a supported source archive. Use a direct ZIP, TAR, TAR.GZ, TGZ, TAR.XZ or TAR.BZ2 download.")
-    return "unknown"
+        pass
+
+    if download_name.lower().endswith((".7z", ".rar")) and extract_7z_archive(archive, dest):
+        return "7z-or-rar"
+    profile = raw_android_profile(archive)
+    if profile == "html-error-page":
+        with archive.open("rb") as handle:
+            excerpt = handle.read(350).decode("utf-8", "replace")
+        excerpt = re.sub(r"(?is)<script.*?</script>|<style.*?</style>", " ", excerpt)
+        excerpt = re.sub(r"<[^>]+>", " ", excerpt)
+        excerpt = re.sub(r"\\s+", " ", excerpt).strip()[:220]
+        die("The download host returned HTML instead of a file (likely a landing page, permission screen or anti-bot response). " + excerpt)
+    compressed_kind = decompress_single_file(archive, dest, download_name)
+    if compressed_kind:
+        return compressed_kind
+    return "android-image" if profile.startswith("android-") else "raw-file"
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -473,9 +617,13 @@ def main():
                     (metadata_path.parent / "rom-reference-manifest.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("ROM package recognized. Boot references were preserved; no kernel source was replaced and compilation requires the matching source tree.")
                 else:
-                    archive_type = safe_extract(archive, dest)
+                    archive_type = safe_extract(archive, dest, label)
                     revision = archive_type + "-sha256:" + sha256_file(archive)
-                    kind = "archive"
+                    kind = archive_type if archive_type in {"raw-file", "android-image"} else "archive"
+                    if kind == "android-image":
+                        label = "Android image or OTA payload (baseline reference)"
+                    elif kind == "raw-file":
+                        label = "Single file preserved for source/image inspection"
                 if ref:
                     print("NOTE: source_ref is ignored for archive downloads; archives do not contain a selected Git branch or commit.")
             finally:
@@ -483,7 +631,7 @@ def main():
     data = {
         "source_kind": kind,
         "source_label": label,
-        "source_profile": "android-rom-package" if kind == "rom-package" else ("kernel-source-archive" if kind == "archive" and "zip_profile" in locals() and zip_profile.get("profile") == "kernel-source-archive" else "source"),
+        "source_profile": "android-rom-package" if kind == "rom-package" else ("android-image" if kind == "android-image" else ("kernel-source-archive" if kind == "archive" and "zip_profile" in locals() and zip_profile.get("profile") == "kernel-source-archive" else ("single-file" if kind == "raw-file" else "source"))),
         "source_revision_or_digest": revision,
         "source_url_redacted": re.sub(r"\?.*$", "?[redacted]", original),
         "source_ref_requested": ref or None,
