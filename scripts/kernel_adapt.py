@@ -369,6 +369,122 @@ def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_
             "patches":states,"changed_manager_files":copied}
 
 
+def safely_upgrade_existing_susfs(root: Path, kbuild: Path, installed_version: str,
+                                   target_discovery: dict, report_root: Path) -> dict:
+    """Reverse only an exact, still-unmodified SUSFS integration and replace its managed files."""
+    discovery_script=Path(__file__).with_name("feature_discovery.py")
+    old_version=installed_version.lstrip("vV")
+    old_report=report_root/"susfs-previous-version-discovery.json"
+    result=run([
+        sys.executable,str(discovery_script),"--feature","susfs",
+        "--kernel-version",parse_version(root),
+        "--android-version",str(target_discovery.get("android_version") or ""),
+        "--manager",str(target_discovery.get("manager") or "kernelsu-next"),
+        "--version",old_version,"--output",str(old_report)
+    ],timeout=240)
+    if result.returncode:
+        die("The existing SUSFS header reports "+installed_version+
+            ", but Jarvis could not resolve that exact historical release/patch. The provider source was preserved; no guessed downgrade or overwrite was attempted:\n"+
+            (result.stdout+result.stderr)[-2400:])
+    old_discovery=json.loads(old_report.read_text(encoding="utf-8"))
+    if old_discovery.get("susfs_branch")!=target_discovery.get("susfs_branch"):
+        die("The installed SUSFS version belongs to a different Android/GKI branch. Jarvis will not reverse a patch from another branch.")
+    old_commit=old_discovery["primary_source"]["commit"]
+    old_checkout=git_checkout_commit(
+        "https://gitlab.com/simonpunk/susfs4ksu.git",old_commit,
+        report_root/"susfs-previous-upstream"
+    )
+    old_kp=old_checkout/"kernel_patches"
+    old_patch=old_kp/("50_add_susfs_in_"+old_discovery["susfs_branch"]+".patch")
+    if not old_patch.is_file():
+        die("The exact previous SUSFS version has no matching kernel integration patch. Existing source was preserved.")
+    old_state=patch_state(old_patch,kbuild)
+    if old_state!="already-applied":
+        die("The SUSFS header reports "+installed_version+
+            " but its exact upstream integration patch is not fully present in the supplied kernel tree. This may be a forked or locally modified integration. It was preserved; automatic replacement was blocked.")
+    new_kp=report_root/"susfs-upstream"/"kernel_patches"
+    new_sources={}
+    for source in sorted((new_kp/"fs").glob("*.c")):
+        new_sources[("fs",source.name)]=source
+    for source in sorted((new_kp/"include/linux").glob("*.h")):
+        new_sources[("include/linux",source.name)]=source
+    old_sources={}
+    for source in sorted((old_kp/"fs").glob("*.c")):
+        old_sources[("fs",source.name)]=source
+    for source in sorted((old_kp/"include/linux").glob("*.h")):
+        old_sources[("include/linux",source.name)]=source
+    if not old_sources or not new_sources:
+        die("The previous or target SUSFS release lacks the managed source file inventory. No files were changed.")
+    for rel,old_source in old_sources.items():
+        target=kbuild/rel[0]/rel[1]
+        new_source=new_sources.get(rel)
+        if not target.exists():
+            continue
+        current=target.read_bytes()
+        if current==old_source.read_bytes():
+            continue
+        if new_source is not None and current==new_source.read_bytes():
+            continue
+        die("SUSFS-managed file "+str(target.relative_to(kbuild))+
+            " differs from both the exact previous upstream version and target version. It may contain local modifications; Jarvis preserved it and stopped.")
+    for rel,new_source in new_sources.items():
+        target=kbuild/rel[0]/rel[1]
+        old_source=old_sources.get(rel)
+        if target.exists() and target.read_bytes()!=new_source.read_bytes() and (
+            old_source is None or target.read_bytes()!=old_source.read_bytes()
+        ):
+            die("Target SUSFS file "+str(target.relative_to(kbuild))+
+                " already exists with unrelated content. It was preserved; upgrade stopped.")
+    backup_root=report_root/"susfs-upgrade-backup"/installed_version.lstrip("vV")
+    backed_up=[]
+    for rel,old_source in old_sources.items():
+        target=kbuild/rel[0]/rel[1]
+        if target.is_file() and target.read_bytes()==old_source.read_bytes():
+            backup=backup_root/rel[0]/rel[1]
+            backup.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(target,backup)
+            backed_up.append(str(target.relative_to(kbuild)))
+    reverse=run(["patch","--batch","--reverse","--forward","-p1","-i",str(old_patch)],cwd=kbuild,timeout=180)
+    if reverse.returncode:
+        die("The exact previous SUSFS integration could not be reversed after its dry-run. No unrelated source was intentionally overwritten:\n"+
+            (reverse.stdout+reverse.stderr)[-2000:])
+    removed=[]
+    for rel,old_source in old_sources.items():
+        target=kbuild/rel[0]/rel[1]
+        new_source=new_sources.get(rel)
+        if not target.is_file():
+            continue
+        current=target.read_bytes()
+        if new_source is not None and current==new_source.read_bytes():
+            continue
+        if current!=old_source.read_bytes():
+            die("After reversing the previous integration, "+str(target.relative_to(kbuild))+
+                " no longer matches its recorded old source. The uploaded baseline is unchanged; inspect the upgrade report.")
+        if new_source is None:
+            target.unlink()
+            removed.append(str(target.relative_to(kbuild)))
+    new_patch=Path(target_discovery["primary_source"]["branch_url"])
+    del new_patch
+    new_patch_path=report_root/"susfs-upstream"/"kernel_patches"/("50_add_susfs_in_"+target_discovery["susfs_branch"]+".patch")
+    new_state=patch_state(new_patch_path,kbuild)
+    if new_state not in {"applicable","already-applied"}:
+        die("The target SUSFS integration does not apply after removing the exact prior version. No version was silently substituted.")
+    return {
+        "status":"upgraded-existing-susfs",
+        "from_version":installed_version,
+        "to_version":target_discovery["selected_version"],
+        "previous_gitlab_commit":old_commit,
+        "target_gitlab_commit":target_discovery["primary_source"]["commit"],
+        "previous_kernel_patch":old_patch.name,
+        "target_kernel_patch":new_patch_path.name,
+        "previous_patch_reversed":True,
+        "replaced_or_preserved_files":backed_up,
+        "removed_old_only_files":removed,
+        "backup_directory":str(backup_root),
+        "target_patch_state_after_reverse":new_state
+    }
+
+
 def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
                                 android_version: str, requested_susfs_version: str,
                                 manager: str, report_root: Path,
@@ -405,6 +521,12 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
     has_manager_susfs=bool(re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$",read_small(ksu_kconfig)))
     manager_root=manager_repository_root(current)
 
+    installed_susfs_version=parse_susfs_header(read_small(kbuild/"include/linux/susfs.h"))
+    upgrade_report={}
+    if installed_susfs_version and installed_susfs_version!=discovery["selected_version"]:
+        upgrade_report=safely_upgrade_existing_susfs(
+            root,kbuild,installed_susfs_version,discovery,report_root
+        )
     kernel_state=patch_state(kernel_patch,kbuild)
     ksu_state="already-integrated" if has_manager_susfs else "not-required"
     if not has_manager_susfs:
@@ -464,6 +586,7 @@ def apply_susfs_to_existing_ksu(root: Path, current: dict, version: str,
         "manager_family":manager,
         "manager_source_path":str(ksu_path),
         "manager_compatibility":compat,
+        "existing_version_upgrade":upgrade_report,
         "config_symbols":sorted(set(re.findall(r"(?m)^\s*config\s+(KSU_SUSFS[A-Z0-9_]*)\s*$",refreshed_kconfig))),
         "installed_header_version":actual_version or "version macro not found",
         "discovery_report":str(feature_report_path),
