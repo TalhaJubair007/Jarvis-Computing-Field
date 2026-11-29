@@ -355,7 +355,7 @@ jobs:
           if detail.is_file(): meta["primary_image_input"]=json.loads(detail.read_text(encoding="utf-8"))
           manifest=input_root/"rom-reference-manifest.json"
           if manifest.is_file(): meta["primary_rom_input"]=json.loads(manifest.read_text(encoding="utf-8"))
-          brief=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8") if len(sys.argv)>1 else ""
+          brief=pathlib.Path(sys.argv[3]).read_text(encoding="utf-8") if len(sys.argv)>3 else ""
           def brief_value(key):
               for line in brief.splitlines():
                   if line.startswith(key+"="): return line.split("=",1)[1].strip()
