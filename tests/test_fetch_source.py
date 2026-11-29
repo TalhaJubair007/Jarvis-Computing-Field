@@ -1,8 +1,10 @@
+import io
 import tempfile
 import unittest
 import urllib.parse
 import zipfile
 from pathlib import Path
+from email.message import Message
 from unittest.mock import patch
 
 import scripts.fetch_source as source
@@ -47,6 +49,47 @@ class SourceForgeIntakeTests(unittest.TestCase):
         direct = self.normalize_without_dns(resolved)
         self.assertEqual(direct, "https://downloads.sourceforge.net/project/fakhrads-builds/onyx/DerpFest/17/DerpFest-v17-onyx.zip")
         self.assertTrue(source.is_archive_url(direct))
+
+    def test_original_sourceforge_rom_input_is_preserved_without_git_probe(self):
+        folder = "https://sourceforge.net/projects/fakhrads-builds/files/onyx/DerpFest/17/"
+        candidate = {
+            "name": "DerpFest-v17-onyx.zip",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/DerpFest/17/DerpFest-v17-onyx.zip/download",
+            "text": "DerpFest-v17-onyx.zip",
+        }
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, payload):
+                super().__init__(payload)
+                self.headers = Message()
+                self.headers["Content-Length"] = str(len(payload))
+                self.headers["Content-Type"] = "application/zip"
+
+            def geturl(self):
+                return "https://downloads.sourceforge.net/project/fakhrads-builds/onyx/DerpFest/17/DerpFest-v17-onyx.zip"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload_path = root / "rom.zip"
+            with zipfile.ZipFile(payload_path, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
+                zipped.writestr("payload.bin", b"rom-payload")
+                zipped.writestr("boot.img", b"provider-boot-image")
+            payload = payload_path.read_bytes()
+            output = root / "prepared"
+            metadata = root / "source-metadata.json"
+            with patch.object(source, "check_public_url", side_effect=urllib.parse.urlsplit), \
+                 patch.object(source, "sourceforge_rss_files", return_value=([candidate], "fixture-feed")), \
+                 patch.object(source, "git_checkout", side_effect=AssertionError("archive must not be probed as Git")), \
+                 patch.object(source, "open_url", return_value=FakeResponse(payload)), \
+                 patch("sys.argv", ["fetch_source.py", "--url", folder, "--dest", str(output),
+                                    "--metadata", str(metadata), "--purpose", "kernel"]):
+                source.main()
+
+            result = __import__("json").loads(metadata.read_text(encoding="utf-8"))
+            self.assertEqual(result["source_kind"], "rom-package")
+            self.assertEqual(result["source_profile"], "android-rom-package")
+            self.assertTrue((output / "rom-reference" / "boot.img").is_file())
+            self.assertEqual((output / "rom-reference" / "boot.img").read_bytes(), b"provider-boot-image")
 
     def test_archive_url_classifier_handles_supported_archive_suffixes(self):
         for suffix in (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst"):
