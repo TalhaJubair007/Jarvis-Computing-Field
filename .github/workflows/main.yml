@@ -1,4 +1,4 @@
-name: Build Kernels
+name: Jarvis · GKI SUSFS Kernel Builder
 
 permissions:
   contents: write
@@ -51,7 +51,7 @@ on:
       brand_name:
         description: "Kernel Branding (empty = stock version string)"
         type: string
-        default: Wild
+        default: Jarvis
       keep_kmi:
         description: "Keep stock KMI generation suffix in kernel version (fix #265)"
         type: boolean
@@ -118,6 +118,31 @@ on:
         description: "Performance"
         type: boolean
         default: false
+      device_codename:
+        description: "Your Android device codename (optional; Jarvis can inspect supplied firmware to identify it)."
+        required: false
+        type: string
+        default: ""
+      firmware_url:
+        description: "Direct/public firmware, OTA, payload.bin, boot.img, init_boot.img, vendor_boot.img, or archive URL. Jarvis scans it for matching partitions."
+        required: false
+        type: string
+        default: ""
+      firmware_upload_id:
+        description: "Jarvis staged upload reference (internal; do not enter a local file path)."
+        required: false
+        type: string
+        default: ""
+      image_patch_mode:
+        description: "Device image handling: auto-detect the correct operation, inspect only, prepare kernel boot image, or prepare root ramdisk."
+        required: true
+        type: choice
+        options:
+          - auto
+          - inspect-only
+          - kernel-boot
+          - root-ramdisk
+        default: auto
       test_release_notes:
         description: "Render release notes preview only (skip all builds + release)"
         type: boolean
@@ -900,7 +925,7 @@ jobs:
       ksu_branch: ${{ needs.resolve-sources.outputs.kernelsu_commit }}
       anykernel3_commit: ${{ needs.resolve-sources.outputs.anykernel3_commit }}
       droidspaces_commit: ${{ needs.resolve-sources.outputs.droidspaces_commit }}
-      brand_name: ${{ inputs.brand_name || 'Wild' }}
+      brand_name: ${{ inputs.brand_name || 'Jarvis' }}
       keep_kmi: ${{ inputs.keep_kmi || false }}
       os_patch_level: ${{ inputs.os_patch_level || 'All' }}
       allow_version_mismatch: ${{ inputs.allow_version_mismatch || false }}
