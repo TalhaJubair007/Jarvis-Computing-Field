@@ -79,6 +79,11 @@ on:
         required: false
         type: string
         default: ""
+      root_manager_ci_channel:
+        description: "KernelSU-Next public Telegram CI channel. Used only for CI Manager Normal/Spoofed APK selection."
+        required: false
+        type: string
+        default: "https://t.me/ksunext_ci"
       root_manager_mode:
         description: "Manager source selection: latest stable release, latest development branch, or project CI build."
         required: false
@@ -176,6 +181,7 @@ jobs:
           ROOT_MANAGER: ${{ inputs.root_manager }}
           ROOT_MANAGER_URL: ${{ inputs.root_manager_url }}
           ROOT_MANAGER_REF: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_CI_CHANNEL: ${{ inputs.root_manager_ci_channel }}
           ROOT_MANAGER_MODE: ${{ inputs.root_manager_mode }}
           ROOT_MANAGER_VARIANT: ${{ inputs.root_manager_variant }}
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
@@ -309,6 +315,7 @@ jobs:
                          --artifact-dir "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
                          --output "$RUNNER_TEMP/prep-reports/root-manager-report.json")
               if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
+              if [[ -n "$ROOT_MANAGER_CI_CHANNEL" ]]; then ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"); fi
               if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
               if [[ "$SUSFS_REQUESTED" == "true" ]] || grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then
                 ROOT_ARGS+=(--susfs-enabled)
