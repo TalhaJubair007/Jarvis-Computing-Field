@@ -402,16 +402,17 @@ def raw_android_profile(path: Path) -> str:
     if head.startswith(b"ANDROID!"): return "android-boot-image"
     if head.startswith(b"VNDRBOOT"): return "android-vendor-boot-image"
     if head.startswith(b"CrAU"): return "android-ota-payload"
-    if head.startswith(b"\\x3a\\xff\\x26\\xed"): return "android-sparse-image"
+    if head.startswith(bytes([0x3a, 0xff, 0x26, 0xed])): return "android-sparse-image"
     if head.startswith(b"AVB0"): return "android-vbmeta"
-    if ext4_magic == b"\\x53\\xef": return "android-ext4-image"
-    if head.startswith(b"\\x7fELF"): return "elf-binary"
-    if head.startswith(b"PK\\x03\\x04"): return "zip-container"
-    if head.startswith(b"\\x1f\\x8b"): return "gzip-stream"
-    if head.startswith(b"\\xfd7zXZ\\x00"): return "xz-stream"
-    if head.startswith(b"\\x28\\xb5\\x2f\\xfd"): return "zstd-stream"
-    if head.startswith(b"\\x04\\x22\\x4d\\x18"): return "lz4-stream"
-    if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<head", b"<body")): return "html-error-page"
+    if ext4_magic == bytes([0x53, 0xef]): return "android-ext4-image"
+    if head.startswith(bytes([0x7f]) + b"ELF"): return "elf-binary"
+    if head.startswith(b"PK" + bytes([0x03, 0x04])): return "zip-container"
+    if head.startswith(bytes([0x1f, 0x8b])): return "gzip-stream"
+    if head.startswith(bytes([0xfd]) + b"7zXZ" + bytes([0x00])): return "xz-stream"
+    if head.startswith(bytes([0x28, 0xb5, 0x2f, 0xfd])): return "zstd-stream"
+    if head.startswith(bytes([0x04, 0x22, 0x4d, 0x18])): return "lz4-stream"
+    if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<head", b"<body")):
+        return "html-error-page"
     return "unknown-binary"
 
 
@@ -425,9 +426,12 @@ def copy_raw_input(archive: Path, dest: Path, download_name: str, profile: str) 
     source_dir = dest / "source-input"
     source_dir.mkdir(parents=True, exist_ok=True)
     name = safe_source_name(download_name)
-    if profile == "android-boot-image" and not name.lower().endswith(".img"): name = "boot.img"
-    elif profile == "android-vendor-boot-image" and not name.lower().endswith(".img"): name = "vendor_boot.img"
-    elif profile == "android-ota-payload" and name.lower() != "payload.bin": name = "payload.bin"
+    if profile == "android-boot-image" and not name.lower().endswith(".img"):
+        name = "boot.img"
+    elif profile == "android-vendor-boot-image" and not name.lower().endswith(".img"):
+        name = "vendor_boot.img"
+    elif profile == "android-ota-payload" and name.lower() != "payload.bin":
+        name = "payload.bin"
     target = source_dir / name
     if target.exists():
         target = source_dir / (target.stem + "-" + sha256_file(archive)[:10] + target.suffix)
@@ -436,7 +440,7 @@ def copy_raw_input(archive: Path, dest: Path, download_name: str, profile: str) 
 
 
 def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str:
-    """Unwrap a standalone compressed file without confusing compressed TARs."""
+    """Unwrap a standalone gzip/xz/bzip2 file without confusing compressed TARs."""
     lower = download_name.lower()
     if lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4")):
         return ""
@@ -458,12 +462,13 @@ def decompress_single_file(archive: Path, dest: Path, download_name: str) -> str
     total = 0
     with opener(archive, "rb") as source, target.open("wb") as output:
         while True:
-            block = source.read(1024 * 1024)
-            if not block: break
-            total += len(block)
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
             if total > MAX_BYTES:
                 die("The decompressed source file exceeds the 6 GB safety limit.")
-            output.write(block)
+            output.write(chunk)
     profile = raw_android_profile(target)
     if profile == "html-error-page":
         target.unlink(missing_ok=True)
@@ -478,19 +483,24 @@ def extract_7z_archive(archive: Path, dest: Path) -> bool:
     listing = subprocess.run([tool, "l", "-slt", str(archive)], capture_output=True, text=True, timeout=120)
     if listing.returncode:
         return False
-    blocks = re.split(r"\\r?\\n\\s*\\r?\\n", listing.stdout)
+    blocks = listing.stdout.split(chr(10) * 2)
     for block in blocks:
-        match = re.search(r"(?m)^Path = (.+)$", block)
-        if not match: continue
-        name = match.group(1).strip()
-        if name == str(archive) or name == archive.name: continue
-        p = PurePosixPath(name.replace("\\\\", "/"))
-        attrs = re.search(r"(?m)^Attributes = (.+)$", block)
-        if p.is_absolute() or not p.parts or any(x in {"", ".", ".."} for x in p.parts) or (attrs and "L" in attrs.group(1)):
+        values = {}
+        for line in block.splitlines():
+            if " = " in line:
+                key, value = line.split(" = ", 1)
+                values[key.strip()] = value.strip()
+        name = values.get("Path", "")
+        if not name or name in {str(archive), archive.name}:
+            continue
+        p = PurePosixPath(name.replace(chr(92), "/"))
+        attrs = values.get("Attributes", "")
+        if p.is_absolute() or not p.parts or any(x in {"", ".", ".."} for x in p.parts) or "L" in attrs:
             die("The 7z/RAR archive contains an unsafe path or symbolic link; extraction was stopped.")
         if p.parts and ":" in p.parts[0]:
             die("The 7z/RAR archive contains a drive-qualified path; extraction was stopped.")
-    result = subprocess.run([tool, "x", "-y", "-o" + str(dest), str(archive)], capture_output=True, text=True, timeout=900)
+    result = subprocess.run([tool, "x", "-y", "-o" + str(dest), str(archive)],
+                            capture_output=True, text=True, timeout=900)
     if result.returncode:
         die("The 7z/RAR archive could not be extracted: " + (result.stdout + result.stderr)[-1200:])
     return True
@@ -500,13 +510,13 @@ def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
     dest.mkdir(parents=True, exist_ok=True)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
-            if len(z.infolist()) > 100000:
+            infos = z.infolist()
+            if len(infos) > 100000:
                 die("The ZIP contains too many entries to inspect safely.")
-            total = sum(item.file_size for item in z.infolist())
-            if total > 12 * 1024 * 1024 * 1024:
+            if sum(item.file_size for item in infos) > 12 * 1024 * 1024 * 1024:
                 die("The ZIP expands beyond the 12 GB extraction safety limit.")
-            for item in z.infolist():
-                p = PurePosixPath(item.filename.replace("\\\\", "/"))
+            for item in infos:
+                p = PurePosixPath(item.filename.replace(chr(92), "/"))
                 mode = (item.external_attr >> 16) & 0o170000
                 if p.is_absolute() or ".." in p.parts or mode == 0o120000 or (p.parts and ":" in p.parts[0]):
                     die("The ZIP contains an unsafe path or symbolic link and was not extracted.")
@@ -518,7 +528,7 @@ def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
             if len(members) > 100000 or sum(max(0, item.size) for item in members) > 12 * 1024 * 1024 * 1024:
                 die("The TAR exceeds the entry-count or expanded-size safety limit.")
             for item in members:
-                p = PurePosixPath(item.name.replace("\\\\", "/"))
+                p = PurePosixPath(item.name.replace(chr(92), "/"))
                 if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev() or (p.parts and ":" in p.parts[0]):
                     die("The TAR contains an unsafe path, link or device entry.")
             tf.extractall(dest, members=members)
@@ -532,13 +542,13 @@ def safe_extract(archive: Path, dest: Path, download_name: str = "") -> str:
     if profile == "html-error-page":
         with archive.open("rb") as handle:
             excerpt = handle.read(350).decode("utf-8", "replace")
-        excerpt = re.sub(r"(?is)<script.*?</script>|<style.*?</style>", " ", excerpt)
-        excerpt = re.sub(r"<[^>]+>", " ", excerpt)
-        excerpt = re.sub(r"\\s+", " ", excerpt).strip()[:220]
+        excerpt = excerpt.replace("<", " ").replace(">", " ")
+        excerpt = " ".join(excerpt.split())[:220]
         die("The download host returned HTML instead of a file (likely a landing page, permission screen or anti-bot response). " + excerpt)
     compressed_kind = decompress_single_file(archive, dest, download_name)
     if compressed_kind:
         return compressed_kind
+    copy_raw_input(archive, dest, download_name, profile)
     return "android-image" if profile.startswith("android-") else "raw-file"
 
 def sha256_file(path: Path) -> str:
