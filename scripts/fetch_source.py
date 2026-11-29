@@ -685,6 +685,14 @@ def main():
             else:
                 with open_url(download_url) as response:
                     label = stream_to_file(response, temp_file)
+            resolved_page = resolve_public_download_page(download_url, args.purpose)
+            if resolved_page != download_url:
+                print("Public page resolved to a direct image/file asset.")
+                if "drive.google.com" in (urllib.parse.urlsplit(resolved_page).hostname or ""):
+                    label = google_drive_download(resolved_page, temp_file)
+                else:
+                    with open_url(resolved_page) as response:
+                        label = stream_to_file(response, temp_file)
             raw_output = Path(args.raw_output).resolve()
             raw_output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(temp_file, raw_output)
