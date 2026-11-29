@@ -554,6 +554,8 @@ jobs:
           pathlib.Path(os.environ["RUNNER_TEMP"]+"/result/run-info.json").write_text(json.dumps(info,indent=2),encoding="utf-8")
           PY
           if [ -f "$RUNNER_TEMP/prepared/source-metadata.json" ]; then cp "$RUNNER_TEMP/prepared/source-metadata.json" "$RUNNER_TEMP/result/"; fi
+          if [ -d "$RUNNER_TEMP/prepared/prep-reports" ]; then mkdir -p "$RUNNER_TEMP/result/preparation"; cp -a "$RUNNER_TEMP/prepared/prep-reports/." "$RUNNER_TEMP/result/preparation/"; fi
+          if [ -d "$RUNNER_TEMP/source/rom-reference" ]; then mkdir -p "$RUNNER_TEMP/result/rom-reference"; cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"; fi
 
       - name: Upload compiled artifact, logs and inspection results
         if: always()
