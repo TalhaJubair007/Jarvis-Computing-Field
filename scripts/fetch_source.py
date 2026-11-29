@@ -174,7 +174,8 @@ def resolve_mediafire(url: str) -> str:
     die("MediaFire did not expose a public direct-download link. Use its direct download URL or another public file host.")
 
 def sourceforge_file_candidates(files: list[dict], purpose: str) -> list[dict]:
-    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".7z", ".rar")
+    archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2",
+                   ".tar.zst", ".tar.lz4", ".7z", ".rar")
     reject = ("derpfest", "evolution", "lineage", "rom-", "rom_", "official-stable",
               "official-beta", "boot.img", "vendor_boot", "recovery", "dtbo", "init_boot",
               "anykernel", "ota", "factory", "super.img")
@@ -509,12 +510,9 @@ def extract_compressed_tar(archive: Path, dest: Path, download_name: str) -> boo
     if lower.endswith(".tar.zst"):
         tool = shutil.which("zstd")
         command = [tool, "-d", "-q", "-f", "-o"] if tool else []
-        command += [] if not tool else []
-        args = [str(archive)]
     elif lower.endswith(".tar.lz4"):
         tool = shutil.which("lz4")
         command = [tool, "-d", "-q", "-f"] if tool else []
-        args = [str(archive)]
     else:
         return False
     if not tool:
@@ -676,6 +674,15 @@ def sha256_file(path: Path) -> str:
             digest.update(block)
     return digest.hexdigest()
 
+def redact_source_url(value: str) -> str:
+    parsed = urllib.parse.urlsplit(str(value or ""))
+    path = parsed.path
+    if "/api/cloud-builder/source/" in path:
+        path = "/api/cloud-builder/source/[temporary-upload]"
+    query = "[redacted]" if parsed.query else ""
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, query, ""))
+
+
 def main():
     global MAX_BYTES
     parser = argparse.ArgumentParser()
@@ -709,6 +716,11 @@ def main():
             else:
                 with open_url(download_url) as response:
                     label = stream_to_file(response, temp_file)
+            profile = raw_android_profile(temp_file)
+            if profile == "html-error-page":
+                with temp_file.open("rb") as handle:
+                    excerpt = " ".join(handle.read(350).decode("utf-8", "replace").replace("<", " ").replace(">", " ").split())[:220]
+                die("The host returned an HTML landing/error page instead of the requested file. " + excerpt)
             raw_output = Path(args.raw_output).resolve()
             raw_output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(temp_file, raw_output)
