@@ -743,6 +743,13 @@ jobs:
           summary_file="/tmp/build-summary-${SUMMARY_BASE}.md"
           artifacts_api="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100"
 
+          SUSFS_VER="N/A"
+          if [ -f "${GITHUB_WORKSPACE}/kernel/common/include/linux/susfs.h" ]; then
+            SUSFS_VER="$(grep '#define SUSFS_VERSION' "${GITHUB_WORKSPACE}/kernel/common/include/linux/susfs.h" | awk -F'"' '{print $2}' || echo "N/A")"
+          fi
+          SUSFS_MODE="${{ inputs.susfs_version_mode || 'verified' }}"
+          SUSFS_FEATURE_SET="${{ inputs.feature_set }}"
+
           resolve_artifact() {
             local artifact_name="$1"
             local page=1
@@ -816,6 +823,9 @@ jobs:
             --arg root_version "${ROOT_VERSION:-${KSU_GIT_TAG:-N/A}}" \
             --arg root_commit "${ROOT_COMMIT:-${KSU_COMMIT:-N/A}}" \
             --arg susfs_commit "${SUSFS_COMMIT:-N/A}" \
+            --arg susfs_version "$SUSFS_VER" \
+            --arg susfs_source_mode "$SUSFS_MODE" \
+            --arg susfs_feature_set "$SUSFS_FEATURE_SET" \
             --arg nomount_commit "${NOMOUNT_COMMIT:-N/A}" \
             --arg android_branch "${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.os_patch_level }}" \
             --arg kmi "${{ inputs.android_version }}-${{ inputs.kernel_version }}" \
@@ -841,6 +851,12 @@ jobs:
                 commit: $root_commit
               },
               susfs_revision: $susfs_commit,
+              susfs: {
+                detected_version: $susfs_version,
+                source_mode: $susfs_source_mode,
+                commit: $susfs_commit,
+                requested_feature_set: $susfs_feature_set
+              },
               nomount_commit: $nomount_commit,
               android_branch: $android_branch,
               kmi: $kmi,
