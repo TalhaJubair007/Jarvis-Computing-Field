@@ -27,6 +27,11 @@ on:
       feature_set:
         required: true
         type: string
+      susfs_version_mode:
+        description: "SUSFS source mode used for this build"
+        required: false
+        type: string
+        default: verified
       ksu_branch:
         required: false
         type: string
