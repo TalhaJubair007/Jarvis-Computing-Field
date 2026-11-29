@@ -317,6 +317,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
     susfs_validation = {"requested": False, "profile": "", "features": [], "feature_states": {}}
+    finasu_hook_validation = {"requested": False, "backend": "not-requested"}
     if susfs_requested:
         for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
             if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
@@ -353,6 +354,50 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             "kernel_susfs_commit": next((item.get("gitlab_source_commit", "") for item in changes if item.get("gitlab_source_commit")), ""),
         }
         (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
+
+    finasu_match = re.search(r"(?m)^JARVIS_FINASU_HOOK_BACKEND=(tracepoint|susfs-inline)$", getattr(args, "brief", ""))
+    if finasu_match:
+        backend = finasu_match.group(1)
+        expected = {
+            "tracepoint": {
+                "CONFIG_KSU_HOOK_TRACEPOINT": "y",
+                "CONFIG_KSU_HOOK_SUSFS_INLINE": "n",
+            },
+            "susfs-inline": {
+                "CONFIG_KSU_HOOK_TRACEPOINT": "n",
+                "CONFIG_KSU_HOOK_SUSFS_INLINE": "y",
+            },
+        }[backend]
+        states = {}
+        for symbol, wanted in expected.items():
+            match = re.search(r"(?m)^" + re.escape(symbol) + r"=([ymn])$", final_config)
+            actual = match.group(1) if match else "n"
+            states[symbol] = actual
+            if actual != wanted:
+                raise RuntimeError(
+                    "FinaSU hook backend selection did not survive olddefconfig: "
+                    + symbol + " expected " + wanted + ", got " + actual
+                    + ". Compilation was not started."
+                )
+        if backend == "susfs-inline":
+            for symbol in ("CONFIG_ARM64", "CONFIG_KSU", "CONFIG_KSU_SUSFS"):
+                if not re.search(r"(?m)^" + re.escape(symbol) + r"=y$", final_config):
+                    raise RuntimeError(
+                        "FinaSU SUSFS Inline requires " + symbol
+                        + "=y (ARM64, built-in KernelSU and SUSFS). Compilation was not started."
+                    )
+        finasu_hook_validation = {
+            "requested": True,
+            "backend": backend,
+            "config_states": states,
+            "built_in_ksu_required": backend == "susfs-inline",
+            "arm64_required": backend == "susfs-inline",
+            "susfs_required": backend == "susfs-inline",
+        }
+        (out / "finasu-hook-validation.json").write_text(
+            json.dumps(finasu_hook_validation, indent=2), encoding="utf-8"
+        )
+
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
@@ -392,6 +437,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "requested_susfs": susfs_requested,
         "verified_susfs_config": not susfs_requested or bool(susfs_validation.get("all_requested_features_enabled")) and (bool(susfs_validation.get("unselected_supported_features_disabled"))),
         "susfs_feature_validation": susfs_validation,
+        "finasu_hook_validation": finasu_hook_validation,
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
     }
