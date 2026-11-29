@@ -17,7 +17,7 @@ on:
         options: [source, generated, from-zero]
         default: source
       source_url:
-        description: "Optional public Git URL or direct download/share link. Required only for Source mode."
+        description: "Git repository, firmware/OTA, image, archive, public share or release-page URL. Jarvis inspects content and resolves assets where possible."
         required: false
         type: string
         default: ""
@@ -167,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd
+          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd lz4 libarchive-tools p7zip-full
 
       - name: Fetch an existing source or create a clean starter
         env:
@@ -293,15 +293,67 @@ jobs:
           pathlib.Path(sys.argv[4]).write_text(json.dumps(report,indent=2),encoding="utf-8")
           print(json.dumps(report,indent=2))
           PY
+              python3 scripts/kernel_image_intake.py --image "$output" --expected-role "$label" --report "$RUNNER_TEMP/prep-reports/$label-image-layout.json"
             }
             if [[ -n "$BOOT_IMAGE_URL" ]]; then fetch_reference_image "boot" "$BOOT_IMAGE_URL" "ANDROID!"; fi
             if [[ -n "$INIT_BOOT_IMAGE_URL" ]]; then fetch_reference_image "init_boot" "$INIT_BOOT_IMAGE_URL" "ANDROID!"; fi
+            if [[ -d "$DEST/rom-reference" ]]; then
+              for image_file in "$DEST"/rom-reference/*.img; do
+                [[ -f "$image_file" ]] || continue
+                image_name="$(basename "$image_file")"
+                case "$image_name" in
+                  boot.img|init_boot.img|recovery.img)
+                    expected_role="$(basename "$image_file" .img)"
+                    python3 scripts/kernel_image_intake.py --image "$image_file" --expected-role "$expected_role" --report "$RUNNER_TEMP/prep-reports/$expected_role-primary-image-layout.json"
+                    ;;
+                  vendor_boot.img)
+                    python3 scripts/kernel_image_intake.py --image "$image_file" --expected-role vendor_boot --report "$RUNNER_TEMP/prep-reports/vendor_boot-primary-image-layout.json"
+                    ;;
+                esac
+              done
+            fi
           fi
           if [[ "$TASK" == "kernel" ]]; then
             if [[ "$SOURCE_MODE" == "from-zero" && "$MODE" == "inspect" ]]; then
               printf '%s\n' '{"inspection_only":true,"reason":"No matching device kernel source was supplied. Generic source is used only for a harmless inspection pass; no root manager or SUSFS patch is applied."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
               printf '%s\n' '{"inspection":{"requested_features":{"susfs":false}},"susfs_configuration":{"requested":false},"changes":[]}' > "$RUNNER_TEMP/prep-reports/kernel-adaptation.json"
             else
+            SOURCE_KIND="$(python3 - "$META" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
+          except Exception: print("")
+          PY
+          )"
+            if [[ "$SOURCE_KIND" == "kernel-image" || "$SOURCE_KIND" == "opaque-input" || "$SOURCE_KIND" == "rom-package" ]]; then
+              DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ]]; then
+                mkdir -p "$RUNNER_TEMP/primary-kernel-input"
+                if [[ -d "$DEST/rom-reference" ]]; then cp -a "$DEST/rom-reference" "$RUNNER_TEMP/primary-kernel-input/"; fi
+                if [[ -f "$RUNNER_TEMP/kernel-input-inspection.json" ]]; then cp "$RUNNER_TEMP/kernel-input-inspection.json" "$RUNNER_TEMP/primary-kernel-input/"; fi
+                if [[ -f "$RUNNER_TEMP/rom-reference-manifest.json" ]]; then cp "$RUNNER_TEMP/rom-reference-manifest.json" "$RUNNER_TEMP/primary-kernel-input/"; fi
+                echo "Primary input is a binary/image or ROM package, not source. Resolving the official Onyx source branch while preserving the uploaded image as a build reference."
+                rm -rf "$DEST"
+                python3 scripts/fetch_source.py --url "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git" --ref "onyx-v-oss" --dest "$DEST" --metadata "$META" --purpose kernel
+                if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
+                  mkdir -p "$DEST/rom-reference"
+                  cp -a "$RUNNER_TEMP/primary-kernel-input/rom-reference/." "$DEST/rom-reference/"
+                fi
+                python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" <<'PY'
+          import json,pathlib,sys
+          meta_path=pathlib.Path(sys.argv[1]); meta=json.loads(meta_path.read_text(encoding="utf-8"))
+          input_root=pathlib.Path(sys.argv[2])
+          detail=input_root/"kernel-input-inspection.json"
+          if detail.is_file(): meta["primary_image_input"]=json.loads(detail.read_text(encoding="utf-8"))
+          manifest=input_root/"rom-reference-manifest.json"
+          if manifest.is_file(): meta["primary_rom_input"]=json.loads(manifest.read_text(encoding="utf-8"))
+          meta["source_discovery"]={"method":"device-aware-fallback","device":"onyx","repository":"https://github.com/MiCode/Xiaomi_Kernel_OpenSource","ref":"onyx-v-oss","reason":"The submitted input was a compiled image/ROM rather than a kernel source tree."}
+          meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
+          PY
+              else
+                echo "The uploaded primary input is a binary/image, not a kernel source tree. Automatic source discovery is currently configured for Onyx. Supply the matching kernel source repository/archive for this device." >&2
+                exit 2
+              fi
+            fi
             SOURCE_KIND="$(python3 - "$META" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
@@ -536,6 +588,25 @@ jobs:
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
             --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
             --output "$RUNNER_TEMP/result"
+          if [[ "$TASK" == "kernel" && -d "$RUNNER_TEMP/source/rom-reference" ]]; then
+            mkdir -p "$RUNNER_TEMP/result/rom-reference"
+            cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"
+            BOOT_REFERENCE="$RUNNER_TEMP/source/rom-reference/boot.img"
+            INIT_REFERENCE="$RUNNER_TEMP/source/rom-reference/init_boot.img"
+            COMPILED_KERNEL="$RUNNER_TEMP/result/kernel-output/Image"
+            if [[ -f "$INIT_REFERENCE" ]]; then
+              cp "$INIT_REFERENCE" "$RUNNER_TEMP/result/kernel-output/init_boot.img"
+            fi
+            if [[ -f "$BOOT_REFERENCE" && -f "$COMPILED_KERNEL" ]]; then
+              if python3 scripts/kernel_image_intake.py --repack-boot-image "$BOOT_REFERENCE" --kernel-image "$COMPILED_KERNEL" --output "$RUNNER_TEMP/result/kernel-output/boot.img" > "$RUNNER_TEMP/result/boot-image-assembly.json" 2> "$RUNNER_TEMP/result/boot-image-assembly-error.txt"; then
+                echo "Repacked the supplied boot.img with the newly compiled kernel. Original init_boot.img remains unchanged."
+              else
+                echo "Kernel compilation succeeded, but safe boot.img repacking was blocked by image signing/layout validation. Compiled kernel and original images are preserved."
+              fi
+            elif [[ -f "$INIT_REFERENCE" ]]; then
+              printf '%s\n' '{"status":"kernel-compiled-image-not-assembled","reason":"init_boot.img contains the generic ramdisk, not the kernel. A matching boot.img is required to assemble the new kernel into a bootable image.","init_boot_preserved":true}' > "$RUNNER_TEMP/result/boot-image-assembly.json"
+            fi
+          fi
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
             cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
           fi
