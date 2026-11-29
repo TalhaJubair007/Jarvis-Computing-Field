@@ -220,6 +220,12 @@ jobs:
       - name: Resolve latest component commits
         id: resolve
         shell: bash
+        env:
+          SUSFS_VERSION_MODE: ${{ inputs.susfs_version_mode || 'verified' }}
+          SUSFS_CUSTOM_COMMIT: ${{ inputs.susfs_custom_commit || '' }}
+          INPUT_KERNEL_BUILD_VERSION: ${{ inputs.kernel_build_version || 'All' }}
+          INPUT_ROOT_FLAVOR: ${{ inputs.root_flavor || 'All (KernelSU-Next + KernelSU + BakaSU)' }}
+          SUSFS_ENABLED: ${{ inputs.use_susfs || false }}
         run: |
           set -euo pipefail
 
@@ -233,6 +239,30 @@ jobs:
             COMMIT_MODE="${{ inputs.commit_mode || 'verified' }}"
           fi
           echo "commit_mode=${COMMIT_MODE}"
+
+          SUSFS_VERSION_MODE="${SUSFS_VERSION_MODE:-verified}"
+          case "$SUSFS_VERSION_MODE" in
+            verified|latest-compatible) ;;
+            manual-sha)
+              if ! [[ "${SUSFS_CUSTOM_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "ERROR: manual-sha mode requires a full 40-character SUSFS commit SHA." >&2
+                exit 2
+              fi
+              if [ "$INPUT_KERNEL_BUILD_VERSION" = "All" ] || [[ "$INPUT_ROOT_FLAVOR" == "All"* ]]; then
+                echo "ERROR: manual SUSFS commit mode requires exactly one GKI family and one root flavor." >&2
+                exit 2
+              fi
+              if [ "$SUSFS_ENABLED" != "true" ]; then
+                echo "ERROR: SUSFS commit selection was supplied while SUSFS is disabled." >&2
+                exit 2
+              fi
+              ;;
+            *)
+              echo "ERROR: unsupported SUSFS version mode '$SUSFS_VERSION_MODE'." >&2
+              exit 2
+              ;;
+          esac
+          echo "SUSFS version mode: $SUSFS_VERSION_MODE"
 
           retry() {
             local n=0
@@ -460,11 +490,28 @@ jobs:
             [susfs_commit_android16_6_12]="gki-android16-6.12"
           )
           for key in "${!SUSFS_BRANCHES[@]}"; do
-            emit "$key" "$(pick "${PIN_SUSFS[$key]}" https://gitlab.com/simonpunk/susfs4ksu.git refs/heads/"${SUSFS_BRANCHES[$key]}")"
-            # Per-flavor BakaSU SUSFS pin (same branch, own pin set).
-            emit "${key}_bakasu" "$(pick "${PIN_SUSFS_BAKASU[$key]}" https://gitlab.com/simonpunk/susfs4ksu.git refs/heads/"${SUSFS_BRANCHES[$key]}")"
-            # Per-flavor SukiSU-Ultra SUSFS pin (same branch, own pin set).
-            emit "${key}_sukisu_ultra" "$(pick "${PIN_SUSFS_SUKISU_ULTRA[$key]}" https://gitlab.com/simonpunk/susfs4ksu.git refs/heads/"${SUSFS_BRANCHES[$key]}")"
+            branch="${SUSFS_BRANCHES[$key]}"
+            repo="https://gitlab.com/simonpunk/susfs4ksu.git"
+            case "$SUSFS_VERSION_MODE" in
+              verified)
+                base_susfs="${PIN_SUSFS[$key]}"
+                bakasu_susfs="${PIN_SUSFS_BAKASU[$key]}"
+                sukisu_susfs="${PIN_SUSFS_SUKISU_ULTRA[$key]}"
+                ;;
+              latest-compatible)
+                base_susfs="$(resolve_sha "$repo" "refs/heads/$branch")"
+                bakasu_susfs="$base_susfs"
+                sukisu_susfs="$base_susfs"
+                ;;
+              manual-sha)
+                base_susfs="$SUSFS_CUSTOM_COMMIT"
+                bakasu_susfs="$SUSFS_CUSTOM_COMMIT"
+                sukisu_susfs="$SUSFS_CUSTOM_COMMIT"
+                ;;
+            esac
+            emit "$key" "$base_susfs"
+            emit "${key}_bakasu" "$bakasu_susfs"
+            emit "${key}_sukisu_ultra" "$sukisu_susfs"
           done
 
           # Tracked build helpers (resolved automatically, before the run)
@@ -641,6 +688,8 @@ jobs:
       - name: Compose requested feature set
         id: features
         shell: bash
+        env:
+          SUSFS_OPTIONS: ${{ inputs.susfs_options || 'Recommended' }}
         run: |
           set -euo pipefail
 
@@ -680,7 +729,70 @@ jobs:
           [ "$F_UNICODE" = "true" ] && FEATURES="${FEATURES}Unicode+"
           [ "$F_BPF" = "true" ] && FEATURES="${FEATURES}BPF+"
           [ "$F_PERF" = "true" ] && FEATURES="${FEATURES}Perf+"
+
+          # SUSFS feature selection. The profile string is parsed as data (env),
+          # never interpolated into shell source. Only supported current v2.x
+          # GKI switches are accepted; legacy v1.x knobs are not silently reused.
+          VALID_SUSFS=(SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG SUS_MAP OPEN_REDIRECT)
+          case "$SUSFS_OPTIONS" in
+            ""|Recommended)
+              SELECTED_SUSFS=(SUS_PATH SUS_MOUNT SUS_KSTAT HIDE_KSU_SUSFS_SYMBOLS SUS_MAP)
+              SUSFS_PROFILE="Recommended"
+              ;;
+            "Upstream Full")
+              SELECTED_SUSFS=(SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG SUS_MAP OPEN_REDIRECT)
+              SUSFS_PROFILE="Upstream Full"
+              ;;
+            Minimal)
+              SELECTED_SUSFS=(SUS_PATH SUS_MOUNT SUS_KSTAT)
+              SUSFS_PROFILE="Minimal"
+              ;;
+            Custom:*)
+              SUSFS_PROFILE="Custom"
+              raw="${SUSFS_OPTIONS#Custom:}"
+              IFS=',' read -r -a SELECTED_SUSFS <<< "$raw"
+              ;;
+            *)
+              echo "ERROR: Unknown SUSFS profile '$SUSFS_OPTIONS'. Use Recommended, Upstream Full, Minimal, or Custom:<comma-separated-feature-keys>." >&2
+              exit 2
+              ;;
+          esac
+
+          CLEAN_SUSFS=()
+          for feature in "${SELECTED_SUSFS[@]}"; do
+            feature="$(printf '%s' "$feature" | xargs | tr '[:lower:]' '[:upper:]')"
+            [ -n "$feature" ] || continue
+            found=false
+            for allowed in "${VALID_SUSFS[@]}"; do [ "$feature" = "$allowed" ] && found=true; done
+            if [ "$found" != "true" ]; then
+              echo "ERROR: Unsupported SUSFS feature '$feature'. Allowed: ${VALID_SUSFS[*]}" >&2
+              exit 2
+            fi
+            duplicate=false
+            for prior in "${CLEAN_SUSFS[@]}"; do [ "$prior" = "$feature" ] && duplicate=true; done
+            [ "$duplicate" = "false" ] || { echo "ERROR: Duplicate SUSFS feature '$feature'." >&2; exit 2; }
+            CLEAN_SUSFS+=("$feature")
+          done
+
+          if [ "$F_SUSFS" = "true" ]; then
+            for feature in "${CLEAN_SUSFS[@]}"; do FEATURES="${FEATURES}SUSFS_${feature}+"; done
+          fi
           echo "feature_set=${FEATURES%+}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Jarvis SUSFS selection"
+            echo
+            echo "- **Profile:** $SUSFS_PROFILE"
+            echo "- **Version mode:** $SUSFS_VERSION_MODE"
+            echo
+            echo "| Feature | Selected |"
+            echo "|---|---:|"
+            for feature in "${VALID_SUSFS[@]}"; do
+              enabled=false
+              for selected in "${CLEAN_SUSFS[@]}"; do [ "$selected" = "$feature" ] && enabled=true; done
+              printf '| %s | %s |\n' "$feature" "$([ "$enabled" = true ] && echo Enabled || echo Disabled)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clone shared source repos once
         if: inputs.use_nomount && !inputs.test_release_notes
