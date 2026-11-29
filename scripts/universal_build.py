@@ -390,7 +390,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "config_hash_before_requested_changes": before_config_hash,
         "config_hash_after_requested_changes": final_config_hash,
         "requested_susfs": susfs_requested,
-        "verified_susfs_config": not susfs_requested or bool(susfs_validation.get("all_requested_features_enabled")) and bool(susfs_validation.get("unselected_supported_features_disabled")),\n        "susfs_feature_validation": susfs_validation,
+        "verified_susfs_config": not susfs_requested or bool(susfs_validation.get("all_requested_features_enabled")) and (bool(susfs_validation.get("unselected_supported_features_disabled"))),
+        "susfs_feature_validation": susfs_validation,
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
     }
