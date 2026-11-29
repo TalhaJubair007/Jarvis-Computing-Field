@@ -309,6 +309,16 @@ jobs:
           PY
           )"
             if [[ "$SOURCE_KIND" != "rom-package" ]]; then
+              KERNEL_OPERATION="$(sed -n 's/^JARVIS_KERNEL_OPERATION=//p' <<< "$PROJECT_BRIEF" | head -1)"
+              if [[ "$KERNEL_OPERATION" == "inspect-only" || "$MODE" == "inspect" ]]; then
+                printf '%s\\n' '{"inspection_only":true,"reason":"Root-manager synchronization and SUSFS patch application were intentionally skipped."}' > "$RUNNER_TEMP/prep-reports/root-manager-report.json"
+                KADAPT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --device "$DEVICE"
+                  --android-version "$SUSFS_ANDROID_VERSION" --susfs-version "$SUSFS_VERSION"
+                  --manager "$ROOT_MANAGER" --susfs-profile "$SUSFS_PROFILE"
+                  --susfs-features "$SUSFS_FEATURES" --output "$RUNNER_TEMP/prep-reports/kernel-adaptation.json")
+                if [[ "$SUSFS_REQUESTED" == "true" ]]; then KADAPT_ARGS+=(--susfs-enabled); fi
+                python3 scripts/kernel_adapt.py "${KADAPT_ARGS[@]}"
+              else
               ROOT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --manager "$ROOT_MANAGER"
                          --manager-mode "$ROOT_MANAGER_MODE" --manager-url "$ROOT_MANAGER_URL"
                          --manager-ref "$ROOT_MANAGER_REF"
@@ -341,6 +351,7 @@ jobs:
                     --report "$RUNNER_TEMP/prep-reports/susfs-userspace-report.json" \
                     --kernel-version "$SUSFS_VERSION"
                 fi
+              fi
               fi
             else
               echo "ROM package detected: its boot images will be preserved as the baseline; no root manager or kernel patch was added without matching source."
