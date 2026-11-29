@@ -1367,12 +1367,13 @@ def main():
         report["source_evidence"]=discover_manager_sources(selected,definition or {})
         if ci_metadata:
             report["manager"]["ci_channel"]=ci_metadata
-            if selected=="kernelsu-next":
-                report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),ci_metadata.get("variant",a.manager_variant or "normal"),artifact_dir)
-            elif selected=="sukisu-nova":
-                report["manager_apk"]=download_verified_release_asset(ci_metadata["asset"],artifact_dir,selected,ci_metadata.get("tag","manager-ci"))
-            elif selected=="bakasu":
-                report["manager_apk"]=download_actions_manager_ci_artifact(ci_metadata,artifact_dir,selected)
+            if supplied_apk is None:
+                if selected=="kernelsu-next":
+                    report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),ci_metadata.get("variant",a.manager_variant or "normal"),artifact_dir)
+                elif selected=="sukisu-nova":
+                    report["manager_apk"]=download_verified_release_asset(ci_metadata["asset"],artifact_dir,selected,ci_metadata.get("tag","manager-ci"))
+                elif selected=="bakasu":
+                    report["manager_apk"]=download_actions_manager_ci_artifact(ci_metadata,artifact_dir,selected)
         elif supplied_apk is None:
             report["manager_apk"]=download_release_apk(repo_api,artifact_dir,selected)
         if selected=="kowsu" and a.susfs_enabled:
