@@ -699,7 +699,7 @@ def resolve_ksunext_ci_run_for_commit(commit: str, variant: str) -> dict:
     candidates.sort(key=lambda x:(str(x.get("created_at","")),int(x.get("run_number",0))),reverse=True)
     for item in candidates:
         run_id=str(item.get("id",""))
-        if not re.fullmatch(r"\\d+",run_id):
+        if not re.fullmatch(r"\d+",run_id):
             continue
         try:
             artifact_data=read_json_url(api+"/actions/runs/"+run_id+"/artifacts",6*1024*1024)
