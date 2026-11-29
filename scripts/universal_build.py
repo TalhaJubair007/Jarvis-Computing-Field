@@ -170,13 +170,9 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b", getattr(args, "brief", "")))
 
     if kleaf:
-        result = kleaf_build(src, out, args, log, metadata)
         if susfs_requested:
-            result["requested_feature_state"] = "not-verified-by-generic-kleaf-path"
-            (out / "KLEAF-FEATURE-REVIEW-REQUIRED.txt").write_text(
-                "SUSFS was requested. The source adaptation ran before this build, but this generic Kleaf path cannot assume how this repository merges config fragments. Review the final .config and build log before treating SUSFS as enabled.\n",
-                encoding="utf-8")
-        return result
+            raise RuntimeError("SUSFS was requested, but this source is a Kleaf/Bazel workspace. The current universal build path cannot prove that the selected SUSFS options survive Kleaf's merged configuration, so it stops before compilation rather than delivering a kernel with unverified SUSFS flags.")
+        return kleaf_build(src, out, args, log, metadata)
 
     kbuild_root = config_dir.parents[2]
     if not (kbuild_root / "Makefile").is_file():
@@ -285,10 +281,30 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         symbols = set(ksu_report.get("config_symbols", []))
         for change in changes:
             symbols.update(change.get("config_symbols", []))
+        susfs_options = adaptation.get("susfs_configuration", {})
+        selected_features = susfs_options.get("selected_features") or ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"]
+        feature_map = {
+            "SUS_PATH": "KSU_SUSFS_SUS_PATH",
+            "SUS_MOUNT": "KSU_SUSFS_SUS_MOUNT",
+            "SUS_KSTAT": "KSU_SUSFS_SUS_KSTAT",
+            "SPOOF_UNAME": "KSU_SUSFS_SPOOF_UNAME",
+            "ENABLE_LOG": "KSU_SUSFS_ENABLE_LOG",
+            "HIDE_KSU_SUSFS_SYMBOLS": "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+            "SPOOF_CMDLINE_OR_BOOTCONFIG": "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+            "SUS_MAP": "KSU_SUSFS_SUS_MAP",
+            "OPEN_REDIRECT": "KSU_SUSFS_OPEN_REDIRECT",
+        }
+        unknown = sorted(set(selected_features) - set(feature_map))
+        if unknown:
+            raise RuntimeError("Unknown SUSFS feature key(s) in the adaptation report: " + ", ".join(unknown))
+        missing = sorted(feature_map[name] for name in selected_features if feature_map[name] not in symbols)
+        if missing:
+            raise RuntimeError("The selected SUSFS profile requests Kconfig option(s) absent from the patched source: " + ", ".join(missing) + ". No unsupported option was silently skipped.")
         command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for symbol in sorted(symbols):
-            if symbol.startswith("KSU_SUSFS_") and symbol != "KSU_SUSFS":
-                command += ["--enable", symbol]
+        for feature, symbol in feature_map.items():
+            if symbol not in symbols:
+                continue
+            command += ["--enable" if feature in selected_features else "--disable", symbol]
         run(command, env=build_env, log=log)
 
     for name, value in explicit_configs:
@@ -300,10 +316,43 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
+    susfs_validation = {"requested": False, "profile": "", "features": [], "feature_states": {}}
     if susfs_requested:
         for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
             if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
                 raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
+        susfs_options = adaptation.get("susfs_configuration", {})
+        selected_features = susfs_options.get("selected_features") or ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"]
+        feature_map = {
+            "SUS_PATH": "CONFIG_KSU_SUSFS_SUS_PATH",
+            "SUS_MOUNT": "CONFIG_KSU_SUSFS_SUS_MOUNT",
+            "SUS_KSTAT": "CONFIG_KSU_SUSFS_SUS_KSTAT",
+            "SPOOF_UNAME": "CONFIG_KSU_SUSFS_SPOOF_UNAME",
+            "ENABLE_LOG": "CONFIG_KSU_SUSFS_ENABLE_LOG",
+            "HIDE_KSU_SUSFS_SYMBOLS": "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+            "SPOOF_CMDLINE_OR_BOOTCONFIG": "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+            "SUS_MAP": "CONFIG_KSU_SUSFS_SUS_MAP",
+            "OPEN_REDIRECT": "CONFIG_KSU_SUSFS_OPEN_REDIRECT",
+        }
+        states = {}
+        for feature, symbol in feature_map.items():
+            if symbol not in symbols:
+                continue
+            enabled = bool(re.search(r"(?m)^" + symbol + r"=y$", final_config))
+            states[feature] = "enabled" if enabled else "disabled"
+            if (feature in selected_features) != enabled:
+                raise RuntimeError("SUSFS feature " + feature + " did not resolve as requested after olddefconfig (" + symbol + "). Compilation was not started.")
+        susfs_validation = {
+            "requested": True,
+            "profile": susfs_options.get("profile", "recommended"),
+            "features": selected_features,
+            "feature_states": states,
+            "all_requested_features_enabled": all(states.get(feature) == "enabled" for feature in selected_features),
+            "unselected_supported_features_disabled": all(state == "disabled" for feature, state in states.items() if feature not in selected_features),
+            "kernel_susfs_version": next((item.get("feature_version", "") for item in changes if item.get("feature_version")), ""),
+            "kernel_susfs_commit": next((item.get("gitlab_source_commit", "") for item in changes if item.get("gitlab_source_commit")), ""),
+        }
+        (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
@@ -341,7 +390,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "config_hash_before_requested_changes": before_config_hash,
         "config_hash_after_requested_changes": final_config_hash,
         "requested_susfs": susfs_requested,
-        "verified_susfs_config": not susfs_requested or ("CONFIG_KSU=y" in final_config and "CONFIG_KSU_SUSFS=y" in final_config),
+        "verified_susfs_config": not susfs_requested or bool(susfs_validation.get("all_requested_features_enabled")) and bool(susfs_validation.get("unselected_supported_features_disabled")),\n        "susfs_feature_validation": susfs_validation,
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
         "output_files": copied,
     }
