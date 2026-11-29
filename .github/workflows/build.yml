@@ -557,6 +557,7 @@ jobs:
         with:
           version: ${{ inputs.version }}
           page_size: ${{ inputs.page_size }}
+          feature_set: ${{ inputs.feature_set }}
 
       - name: Get Cache Stats
         uses: ./.github/actions/cache-stats
