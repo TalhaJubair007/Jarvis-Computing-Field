@@ -13,7 +13,7 @@ Jarvis keeps three different concepts separate: manager application flavour, man
 
 ## How Autopilot chooses
 
-When a kernel update request asks for the latest manager build, Autopilot uses the verified CI channel for KernelSU-Next, SukiSU-Nova, BakaSU and APatch. It selects Normal for KernelSU-Next and Release for the other manager families. A user can override the channel, exact ref, source URL or variant in the advanced controls.
+When a kernel update request asks for the latest manager build, Autopilot uses the verified CI channel for KernelSU-Next, SukiSU-Nova, BakaSU and APatch. It selects Normal for KernelSU-Next and Release for the other manager families. A user can override the channel, exact ref, source URL or variant in the advanced controls. The custom manager source/helper field also accepts a direct public HTTPS APK URL: choose the matching manager, then Jarvis validates the APK ZIP structure and `AndroidManifest.xml`, records its SHA-256, and packages it instead of the automatically discovered companion. This direct-file path is marked user-supplied because there is no maintainer-published digest to authenticate it; FinaSU's certificate-pinning requirement still refuses an unverified APK.
 
 For KernelSU-Next, the Telegram channel is separate from the manager Git repository URL. The resolver parses the public channel, extracts the requested variant's release evidence and resolves a full immutable commit. If Telegram's public preview is unavailable or lacks an exact commit, the helper may use the official successful GitHub Actions build for that same variant. It never substitutes Spoofed for Normal, or vice versa.
 
