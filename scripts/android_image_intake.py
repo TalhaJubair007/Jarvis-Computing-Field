@@ -10,6 +10,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import lzma
 import os
 import shutil
 import stat
@@ -36,8 +37,8 @@ IMAGE_NAMES = {
     "vbmeta_vendor.img", "super.img",
 }
 SKIP_DIRS = {".git", ".repo", "node_modules", "out", ".gradle", "build",
-             "vendor", "system", "product", "system_ext", "system_dlkm",
-             "vendor_dlkm", "obj", "dist", "target"}
+             ".jarvis-inspection", "vendor", "system", "product", "system_ext",
+             "system_dlkm", "vendor_dlkm", "obj", "dist", "target"}
 
 
 def sha256_file(path: Path) -> str:
@@ -111,6 +112,21 @@ def list_archive_images(path: Path) -> list[str]:
     return found
 
 
+def is_image_candidate_name(name: str) -> bool:
+    lower = name.lower()
+    suffixes = (".img", ".bin", ".payload", ".img.gz", ".img.xz", ".img.lz4",
+                ".img.zst", ".bin.gz", ".bin.xz", ".bin.lz4", ".bin.zst",
+                ".payload.gz", ".payload.xz", ".payload.lz4", ".payload.zst")
+    if lower in IMAGE_NAMES or lower == "payload.bin":
+        return True
+    stripped = lower
+    for suffix in (".gz", ".xz", ".lz4", ".zst"):
+        if stripped.endswith(suffix):
+            stripped = stripped[:-len(suffix)]
+            break
+    return stripped in IMAGE_NAMES or stripped == "payload.bin" or lower.endswith(suffixes)
+
+
 def find_candidates(root: Path) -> list[Path]:
     results = []
     for base, dirs, files in os.walk(root, followlinks=False):
@@ -121,18 +137,120 @@ def find_candidates(root: Path) -> list[Path]:
             continue
         for name in files:
             path = Path(base) / name
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink() or not path.is_file() or not is_image_candidate_name(name):
                 continue
-            lower = name.lower()
-            if lower in IMAGE_NAMES or lower == "payload.bin" or lower.endswith((".img", ".img.gz", ".img.xz", ".img.lz4", ".bin")):
-                try:
-                    if 0 < path.stat().st_size <= MAX_INPUT_BYTES:
-                        results.append(path)
-                except OSError:
-                    pass
+            try:
+                size = path.stat().st_size
+                if 0 < size <= MAX_INPUT_BYTES:
+                    results.append(path)
+            except OSError:
+                pass
             if len(results) >= 1000:
                 return results
     return results
+
+
+def decompress_image_candidate(path: Path, output: Path, tools: dict) -> tuple[Path, dict] | None:
+    lower = path.name.lower()
+    suffix = next((ext for ext in (".gz", ".xz", ".lz4", ".zst") if lower.endswith(ext)), "")
+    if not suffix:
+        return None
+    stem = path.name[:-len(suffix)]
+    target_dir = output / ("decompressed-" + hashlib.sha256(str(path).encode()).hexdigest()[:10])
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / stem
+    if suffix == ".gz":
+        opener = gzip.open
+        total = 0
+        with opener(path, "rb") as source, target.open("wb") as dest:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                limit = MAX_INPUT_BYTES if stem.lower() == "payload.bin" else MAX_IMAGE_BYTES
+                if total > limit:
+                    raise ValueError("decompressed image exceeds the configured safety limit")
+                dest.write(chunk)
+    elif suffix == ".xz":
+        total = 0
+        with lzma.open(path, "rb") as source, target.open("wb") as dest:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                limit = MAX_INPUT_BYTES if stem.lower() == "payload.bin" else MAX_IMAGE_BYTES
+                if total > limit:
+                    raise ValueError("decompressed image exceeds the configured safety limit")
+                dest.write(chunk)
+    else:
+        tool = tools.get("zstd" if suffix == ".zst" else "lz4")
+        if not tool:
+            return None
+        command = ([tool, "-d", "-q", "-f", "-o", str(target), str(path)] if suffix == ".zst"
+                   else [tool, "-d", "-q", "-f", str(path), str(target)])
+        run_checked(command, timeout=900)
+        limit = MAX_INPUT_BYTES if stem.lower() == "payload.bin" else MAX_IMAGE_BYTES
+        if target.stat().st_size > limit:
+            target.unlink(missing_ok=True)
+            raise ValueError("decompressed image exceeds the configured safety limit")
+    info = signature(target)
+    return target, {"source": str(path), "decompressed_to": str(target), "format": suffix,
+                    "kind": info["kind"], "size": info["size"], "sha256": info["sha256"]}
+
+
+def expand_nested_archives(root: Path, output: Path, max_archives: int = 20, max_depth: int = 5) -> list[dict]:
+    """Extract nested ZIP/TAR containers to a bounded inspection tree, never over the source tree."""
+    found = []
+    visited = set()
+    queue = [(root, 0)]
+    while queue and len(visited) < max_archives:
+        current, depth = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        for base, dirs, files in os.walk(current, followlinks=False):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (Path(base) / d).is_symlink()]
+            for name in files:
+                path = Path(base) / name
+                if path in visited or path.is_symlink() or not path.is_file():
+                    continue
+                lower = name.lower()
+                if not (lower.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"))):
+                    continue
+                visited.add(path)
+                if len(visited) > max_archives:
+                    break
+                target = output / ("nested-" + hashlib.sha256(str(path).encode()).hexdigest()[:12])
+                try:
+                    if zipfile.is_zipfile(path):
+                        with zipfile.ZipFile(path) as archive:
+                            infos = archive.infolist()
+                            if len(infos) > 50000 or sum(x.file_size for x in infos) > 3 * 1024 * 1024 * 1024:
+                                raise ValueError("nested ZIP exceeds entry or expanded-size limits")
+                            for item in infos:
+                                rel = safe_member_path(item.filename)
+                                mode = (item.external_attr >> 16) & 0o170000
+                                if mode == stat.S_IFLNK:
+                                    raise ValueError("nested ZIP contains a symbolic link")
+                            target.mkdir(parents=True, exist_ok=True)
+                            archive.extractall(target)
+                    else:
+                        with tarfile.open(path, "r:*") as archive:
+                            members = archive.getmembers()
+                            if len(members) > 50000 or sum(max(0, x.size) for x in members) > 3 * 1024 * 1024 * 1024:
+                                raise ValueError("nested TAR exceeds entry or expanded-size limits")
+                            for item in members:
+                                safe_member_path(item.name)
+                                if item.issym() or item.islnk() or item.isdev():
+                                    raise ValueError("nested TAR contains a link or device")
+                            target.mkdir(parents=True, exist_ok=True)
+                            archive.extractall(target, members=members)
+                    found.append({"archive": str(path), "status": "extracted", "output": str(target)})
+                    queue.append((target, depth + 1))
+                except Exception as exc:
+                    found.append({"archive": str(path), "status": "skipped", "reason": str(exc)[:700]})
+    return found
 
 
 def run_checked(command: list[str], timeout: int = 900) -> str:
@@ -311,10 +429,23 @@ def main() -> int:
     tools_root = Path(args.tools)
     tool = lambda name: shutil.which(name) or (str(tools_root / name) if (tools_root / name).is_file() else "")
     tool_map = {"unpack_bootimg": tool("unpack_bootimg"), "simg2img": tool("simg2img"),
-                "lz4": tool("lz4")}
-    candidates = find_candidates(root)[:max(1, min(args.max_files, 1000))]
+                "lz4": tool("lz4"), "zstd": tool("zstd")}
+    nested_archives = expand_nested_archives(root, output / "nested-archives")
+    # Extract supported compressed image files outside the original source tree.
+    decompressed = []
+    initial_candidates = find_candidates(root)
+    for candidate in initial_candidates:
+        try:
+            item = decompress_image_candidate(candidate, output / "decompressed-images", tool_map)
+            if item:
+                decompressed.append(item[1])
+        except Exception as exc:
+            decompressed.append({"source": str(candidate), "status": "error", "error": str(exc)[:700]})
+    candidates = (initial_candidates + find_candidates(output))[:max(1, min(args.max_files, 1000))]
     report = {"schema_version": 1, "source_root": str(root), "images": [],
-              "payloads": [], "warnings": [], "build_state": "source-not-classified"}
+              "payloads": [], "nested_archives": nested_archives,
+              "decompressed_images": decompressed, "warnings": [],
+              "build_state": "source-not-classified"}
     payloads = [p for p in candidates if p.name.lower() == "payload.bin" and signature(p)["kind"] == "android-ota-payload"]
     boot_images = [p for p in candidates if signature(p)["kind"] in {
         "android-boot-image", "android-vendor-boot-image"
