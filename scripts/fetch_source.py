@@ -508,13 +508,20 @@ def main():
             temp_file.unlink(missing_ok=True)
     else:
         source_url = resolve_sourceforge_folder(original, args.purpose)
-        ok, revision = git_checkout(source_url, ref, dest)
+        download_url = resolve_mediafire(normalize_download_url(source_url))
+        archive_source = is_archive_url(download_url)
+        if archive_source:
+            print("SOURCE INTAKE: resolved source is a file archive; skipping Git remote probing.", flush=True)
+            ok, revision = False, ""
+        else:
+            ok, revision = git_checkout(source_url, ref, dest)
         if ok:
             kind, label = "git", "Git repository"
         else:
             shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True, exist_ok=True)
-            download_url = resolve_mediafire(normalize_download_url(source_url))
+            if not archive_source:
+                download_url = resolve_mediafire(normalize_download_url(source_url))
             fd, temp_name = tempfile.mkstemp(prefix="jarvis-source-")
             os.close(fd)
             archive = Path(temp_name)
