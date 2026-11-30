@@ -66,7 +66,7 @@ def file_signature(path: Path) -> dict:
         return {"format": "android-sparse", "role": "partition"}
     if len(data) > 1082 and data[1080:1082] == b"\x53\xef":
         return {"format": "ext4", "role": "filesystem"}
-    if len(data) > 1028 and data[1024:1028] == b"EROFS":
+    if len(data) > 1028 and data[1024:1028] == bytes.fromhex("e2e1f5e0"):
         return {"format": "erofs", "role": "filesystem"}
     if data.startswith(b"AVB0"):
         return {"format": "android-vbmeta", "role": "verification-metadata"}
@@ -159,6 +159,7 @@ def extract_boot_segments(image: Path, out: Path, info: dict) -> dict:
 
 
 def decompress_blob(source: Path, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
     signature = file_signature(source)["format"]
     if signature == "cpio":
         return source
@@ -242,6 +243,7 @@ def extract_newc_cpio(archive: Path, destination: Path) -> dict:
 
 
 def kernel_evidence(kernel: Path, report_dir: Path) -> dict:
+    report_dir.mkdir(parents=True, exist_ok=True)
     data = kernel.read_bytes()
     text = data.decode("latin1", "ignore")
     releases = re.findall(r"Linux version\\s+([^\\s\\x00]+)", text)
