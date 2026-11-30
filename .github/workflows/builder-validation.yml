@@ -52,7 +52,7 @@ jobs:
           python - <<'PY'
           import gzip, json, os, struct, subprocess, sys, tempfile, zipfile
           from pathlib import Path
-          from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
+          from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference, copy_unrecognized_input
           from scripts.rom_dissection import (
               parse_boot_header, extract_boot_segments, kernel_evidence,
               source_candidates, file_signature, reconstruct_block_ota_partition, unpack_super,
@@ -102,6 +102,18 @@ jobs:
           extracted={Path(item["name"]).name for item in manifest["extracted_reference_files"]}
           assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
           assert file_signature(boot)["format"]=="android-boot-image"
+
+          # Direct partition URL downloads retain their original basename so
+          # content-driven ROM routing still recognizes super.img/payload.bin.
+          direct_file=root/"temporary-download"
+          direct_file.write_bytes(bytes.fromhex("3aff26ed")+bytes(256))
+          copied=copy_unrecognized_input(
+              direct_file,root/"direct-partition",
+              {"kind":"android-image","format":"android-sparse-image","image_role":"sparse-partition"},
+              "super.img"
+          )
+          direct_super=Path(root/"direct-partition"/"rom-reference"/"super.img")
+          assert direct_super.is_file() and direct_super.read_bytes().startswith(bytes.fromhex("3aff26ed")),copied
 
           # Test DTB recognition and the super.img -> lpunpack/lpdump orchestration.
           dtb_root=root/"dtb-fixture"
@@ -249,6 +261,7 @@ jobs:
               "dtbo_entry_count":len(dtbo_entries),
               "compressed_kernel_release":compressed_evidence["kernel_release_candidates"],
               "super_unpack":super_report["super_extraction"][0]["status"],
+              "direct_super_filename_preserved":direct_super.name,
               "rom_archive_profile":profile["profile"],
               "preserved_rom_members":sorted(extracted),
               "block_ota_reconstruction":block_report["status"],
