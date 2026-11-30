@@ -624,6 +624,34 @@ def unpack_super(image: Path, output: Path, report: dict) -> list[Path]:
     return files
 
 
+
+def source_candidates(release: str, localversion: str = "") -> list[dict]:
+    """Return only device source candidates with a distinctive Onyx release fingerprint."""
+    candidates = []
+    combined = (release + " " + localversion).lower()
+    if "6.6.56" in combined:
+        candidates.append({
+            "repository": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git",
+            "ref": "onyx-v-oss",
+            "commit": "58e48d87fdc02f1e2978547f75ea524962217cc5",
+            "profile": "xiaomi-official-onyx",
+            "match": "exact-kernel-release-family",
+            "confidence": "high",
+            "reason": "The public Onyx branch is based on Linux 6.6.56 and is the corresponding Xiaomi source drop."
+        })
+    if "6.6.143" in combined or "kono-ha-kernel" in combined or "konoha" in combined:
+        candidates.append({
+            "repository": "https://github.com/onyx-oss/konoha-kernel-gki.git",
+            "ref": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
+            "commit": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
+            "profile": "community-konoha-gki",
+            "match": "community-kernel-release-marker",
+            "confidence": "high",
+            "reason": "The Onyx community tree exposes a Konoha GKI profile; verify its exact release/config against the extracted ROM before using it."
+        })
+    return candidates
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="Directory containing extracted ROM, OTA or partition inputs.")
