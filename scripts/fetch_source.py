@@ -369,8 +369,12 @@ def inspect_archive_profile(archive: Path) -> dict:
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh",
                 ".jarvis-rom-cache.json","rom-dissection-report.json",
                 "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata",
-                "system.new.dat.br","vendor.new.dat.br","product.new.dat.br","system_ext.new.dat.br",
-                "odm.new.dat.br","system.transfer.list","vendor.transfer.list","product.transfer.list"}
+                "system.new.dat","system.new.dat.br","vendor.new.dat","vendor.new.dat.br",
+                "product.new.dat","product.new.dat.br","system_ext.new.dat","system_ext.new.dat.br",
+                "odm.new.dat","odm.new.dat.br","vendor_dlkm.new.dat","vendor_dlkm.new.dat.br",
+                "system_dlkm.new.dat","system_dlkm.new.dat.br","odm_dlkm.new.dat","odm_dlkm.new.dat.br",
+                "system.transfer.list","vendor.transfer.list","product.transfer.list","system_ext.transfer.list",
+                "odm.transfer.list","vendor_dlkm.transfer.list","system_dlkm.transfer.list","odm_dlkm.transfer.list"}
     source_tokens=("arch/arm64/configs/","common/arch/arm64/configs/","include/linux/",
                    "kernel/makefile","common/makefile","build.config.gki")
     rom_markers=sorted({token for token in rom_tokens if token in basenames or any(name.endswith("/"+token) for name in names)})
