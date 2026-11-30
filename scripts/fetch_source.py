@@ -367,7 +367,9 @@ def inspect_archive_profile(archive: Path) -> dict:
                 "vendor_kernel_boot.img","recovery.img","dtbo.img","vendor_dlkm.img",
                 "system_dlkm.img","system.new.dat","system.transfer.list",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh",
-                "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata"}
+                "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata",
+                "system.new.dat.br","vendor.new.dat.br","product.new.dat.br","system_ext.new.dat.br",
+                "odm.new.dat.br","system.transfer.list","vendor.transfer.list","product.transfer.list"}
     source_tokens=("arch/arm64/configs/","common/arch/arm64/configs/","include/linux/",
                    "kernel/makefile","common/makefile","build.config.gki")
     rom_markers=sorted({token for token in rom_tokens if token in basenames or any(name.endswith("/"+token) for name in names)})
@@ -404,6 +406,8 @@ def _rom_member_kind(name: str) -> str:
                 "recovery.img","dtbo.img","vendor_dlkm.img","system_dlkm.img","vendor.img",
                 "system.img","odm.img","product.img","vbmeta.img","vbmeta_system.img","vbmeta_vendor.img"}:
         return "partition"
+    if re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\\.(?:new\\.dat(?:\\.br)?|transfer\\.list|patch\\.dat(?:\\.br)?)",base):
+        return "block-ota"
     if base in {"build.prop","metadata","payload_properties.txt","android-info.txt",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh","flash_all_except_storage.sh"}:
         return "metadata"
@@ -446,6 +450,8 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
             target=reference/"partitions"/relative
         elif kind=="payload":
             target=reference/"payload.bin"
+        elif kind=="block-ota":
+            target=reference/"block-ota"/relative
         else:
             target=reference/"metadata"/relative
         target.parent.mkdir(parents=True,exist_ok=True)
