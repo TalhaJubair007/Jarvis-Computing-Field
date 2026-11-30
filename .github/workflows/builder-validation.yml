@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, struct, tempfile, zipfile
+          import json, struct, sys, tempfile, zipfile
           from pathlib import Path
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
           from scripts.rom_dissection import (
