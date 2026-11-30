@@ -317,60 +317,220 @@ def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
         shutil.rmtree(dest, ignore_errors=True)
         return False, ""
 
+def _rom_archive_names(archive: Path) -> tuple[list[dict], str]:
+    """List archive members without extracting the package."""
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as z:
+            return ([{"name":i.filename,"size":i.file_size,"type":"file",
+                      "mode":(i.external_attr >> 16) & 0o170000} for i in z.infolist()], "zip")
+    try:
+        with tarfile.open(archive,"r:*") as tf:
+            items=[]
+            for m in tf.getmembers():
+                items.append({"name":m.name,"size":m.size,
+                              "type":"file" if m.isfile() else "dir" if m.isdir() else "other",
+                              "mode":m.mode})
+            return items,"tar"
+    except (tarfile.ReadError,OSError,EOFError):
+        pass
+    tool=shutil.which("7z") or shutil.which("7zz")
+    if tool:
+        listing=subprocess.run([tool,"l","-slt",str(archive)],capture_output=True,text=True,timeout=120)
+        if listing.returncode==0:
+            items=[]
+            current={}
+            for line in listing.stdout.splitlines():
+                if not line.strip():
+                    if current.get("Path"): items.append(current)
+                    current={}
+                    continue
+                if " = " in line:
+                    key,value=line.split(" = ",1)
+                    if key in {"Path","Size","Folder","Attributes"}: current[key]=value
+            if current.get("Path"): items.append(current)
+            result=[]
+            for item in items:
+                if item.get("Path") and item["Path"] != str(archive):
+                    result.append({"name":item["Path"],"size":int(item.get("Size","0") or 0),
+                                   "type":"dir" if item.get("Folder")=="+" else "file",
+                                   "attributes":item.get("Attributes","")})
+            return result,"7z"
+    return [],"unknown"
+
+
+def inspect_archive_profile(archive: Path) -> dict:
+    """Detect kernel source bundles and Android ROMs across ZIP/TAR/7z by contents."""
+    entries,kind=_rom_archive_names(archive)
+    names=[str(x["name"]).replace("\\","/").lstrip("./").lower() for x in entries]
+    basenames={name.rsplit("/",1)[-1] for name in names}
+    rom_tokens={"payload.bin","super.img","boot.img","init_boot.img","vendor_boot.img",
+                "vendor_kernel_boot.img","recovery.img","dtbo.img","vendor_dlkm.img",
+                "system_dlkm.img","system.new.dat","system.transfer.list",
+                "flash_all.sh","flash_all.bat","flash_all_lock.sh",
+                "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata"}
+    source_tokens=("arch/arm64/configs/","common/arch/arm64/configs/","include/linux/",
+                   "kernel/makefile","common/makefile","build.config.gki")
+    rom_markers=sorted({token for token in rom_tokens if token in basenames or any(name.endswith("/"+token) for name in names)})
+    source_markers=sorted({token for token in source_tokens if any(token in name for name in names)})
+    profile="unknown"
+    if source_markers:
+        profile="kernel-source-archive"
+    elif "payload.bin" in basenames or "super.img" in basenames or len(rom_markers)>=2 or (
+        any(x in basenames for x in ("flash_all.sh","flash_all.bat","flash_all_lock.sh")) and
+        any(name.endswith(".img") for name in names)
+    ):
+        profile="android-rom-package"
+    return {"profile":profile,"container":kind,"entries":len(entries),
+            "rom_markers":rom_markers,"kernel_source_markers":source_markers,"members":entries}
+
+
 def inspect_zip_profile(archive: Path) -> dict:
-    """Classify a ZIP by central-directory metadata without unpacking it."""
-    result = {"profile": "unknown", "entries": 0, "rom_markers": [], "kernel_source_markers": []}
-    if not zipfile.is_zipfile(archive):
-        return result
-    with zipfile.ZipFile(archive) as z:
-        names = [item.filename.replace("\\", "/").lstrip("./").lower() for item in z.infolist()]
-    result["entries"] = len(names)
-    rom_tokens = ("payload.bin", "meta-inf/com/google/android/update-binary",
-                  "meta-inf/com/android/metadata", "system.new.dat", "system.transfer.list",
-                  "boot.img", "vendor_boot.img", "init_boot.img", "dtbo.img", "recovery.img")
-    source_tokens = ("arch/arm64/configs/", "common/arch/arm64/configs/",
-                     "include/linux/", "kernel/makefile", "common/makefile")
-    result["rom_markers"] = sorted({token for token in rom_tokens if any(token in name for name in names)})
-    result["kernel_source_markers"] = sorted({token for token in source_tokens if any(token in name for name in names)})
-    if result["kernel_source_markers"]:
-        result["profile"] = "kernel-source-archive"
-    elif "payload.bin" in names or len(result["rom_markers"]) >= 2:
-        result["profile"] = "android-rom-package"
-    return result
+    """Backward-compatible ZIP classifier, now shared with other archive formats."""
+    return inspect_archive_profile(archive)
+
+
+def _safe_rom_member(name: str) -> str:
+    normalized=name.replace("\\","/")
+    pure=PurePosixPath(normalized)
+    if pure.is_absolute() or ".." in pure.parts or not pure.parts:
+        raise ValueError("Unsafe ROM archive member path: "+name)
+    return pure.as_posix()
+
+
+def _rom_member_kind(name: str) -> str:
+    base=PurePosixPath(name.replace("\\","/")).name.lower()
+    if base=="payload.bin": return "payload"
+    if base in {"super.img","boot.img","init_boot.img","vendor_boot.img","vendor_kernel_boot.img",
+                "recovery.img","dtbo.img","vendor_dlkm.img","system_dlkm.img","vendor.img",
+                "system.img","odm.img","product.img","vbmeta.img","vbmeta_system.img","vbmeta_vendor.img"}:
+        return "partition"
+    if base in {"build.prop","metadata","payload_properties.txt","android-info.txt",
+                "flash_all.sh","flash_all.bat","flash_all_lock.sh","flash_all_except_storage.sh"}:
+        return "metadata"
+    return ""
 
 
 def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
-    """Extract only bounded boot reference images and small ROM metadata."""
-    reference = dest / "rom-reference"
-    reference.mkdir(parents=True, exist_ok=True)
-    extracted = []
-    max_image = 300 * 1024 * 1024
-    with zipfile.ZipFile(archive) as z:
-        for info in z.infolist():
-            name = info.filename.replace("\\", "/")
-            base = name.rsplit("/", 1)[-1].lower()
-            if base in {"boot.img", "vendor_boot.img", "init_boot.img", "dtbo.img", "recovery.img"}:
-                if info.file_size <= 0 or info.file_size > max_image:
+    """Extract the ROM payload, super image and every kernel-relevant partition."""
+    reference=dest/"rom-reference"
+    reference.mkdir(parents=True,exist_ok=True)
+    entries=profile.get("members") or _rom_archive_names(archive)[0]
+    container=profile.get("container") or _rom_archive_names(archive)[1]
+    extracted=[]
+    skipped=[]
+    total=0
+    max_member=MAX_BYTES
+    max_total=MAX_BYTES
+    selected=[]
+    for item in entries:
+        name=str(item.get("name",""))
+        kind=_rom_member_kind(name)
+        if not kind or item.get("type") not in {"file"}:
+            continue
+        try: safe_name=_safe_rom_member(name)
+        except ValueError:
+            skipped.append({"name":name,"reason":"unsafe-path"})
+            continue
+        size=int(item.get("size",0) or 0)
+        if size<=0 or size>max_member or total+size>max_total:
+            skipped.append({"name":safe_name,"size":size,"reason":"member-or-total-size-limit"})
+            continue
+        selected.append((safe_name,kind,size))
+        total+=size
+    total=0
+
+    def write_member(name: str, kind: str, expected_size: int, reader):
+        nonlocal total
+        relative=PurePosixPath(name)
+        if kind=="partition":
+            target=reference/"partitions"/relative
+        elif kind=="payload":
+            target=reference/"payload.bin"
+        else:
+            target=reference/"metadata"/relative
+        target.parent.mkdir(parents=True,exist_ok=True)
+        written=0
+        with target.open("wb") as output:
+            while True:
+                chunk=reader.read(1024*1024)
+                if not chunk: break
+                written+=len(chunk)
+                if written>expected_size or written>max_member:
+                    raise ValueError("Archive member expanded beyond its declared size: "+name)
+                output.write(chunk)
+        if written!=expected_size:
+            target.unlink(missing_ok=True)
+            raise ValueError("Archive member size mismatch: "+name)
+        total+=written
+        extracted.append({"name":name,"kind":kind,"bytes":written,
+                          "path":str(target.relative_to(dest)),"sha256":sha256_file(target)})
+
+    if container=="zip":
+        with zipfile.ZipFile(archive) as z:
+            by_name={i.filename:i for i in z.infolist()}
+            for name,kind,size in selected:
+                info=by_name.get(name)
+                if not info: continue
+                mode=(info.external_attr>>16)&0o170000
+                if mode==0o120000:
+                    skipped.append({"name":name,"reason":"symlink"})
                     continue
-                target = reference / base
-                with z.open(info) as source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output, length=1024*1024)
-                extracted.append({"name": base, "bytes": target.stat().st_size, "path": str(target.relative_to(dest))})
-            elif base in {"build.prop", "metadata", "payload_properties.txt"} and info.file_size <= 1024*1024:
-                target = reference / base
-                with z.open(info) as source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output, length=256*1024)
-                extracted.append({"name": base, "bytes": target.stat().st_size, "path": str(target.relative_to(dest))})
-    result = {
-        "profile": "android-rom-package",
-        "entries": profile.get("entries", 0),
-        "rom_markers": profile.get("rom_markers", []),
-        "kernel_source_markers": profile.get("kernel_source_markers", []),
-        "extracted_reference_files": extracted,
-        "build_state": "needs-matching-kernel-source",
-        "message": "This ROM contains compiled boot/kernel images, not a complete Linux kernel source tree. Its boot images are preserved as baseline references. Jarvis will not replace them with an unrelated clean kernel. A matching kernel source tree and configuration are required to add patches and rebuild."
+                with z.open(info) as source: write_member(name,kind,size,source)
+    elif container=="tar":
+        with tarfile.open(archive,"r:*") as tf:
+            by_name={m.name:m for m in tf.getmembers()}
+            for name,kind,size in selected:
+                member=by_name.get(name)
+                if not member or not member.isfile():
+                    skipped.append({"name":name,"reason":"non-regular-tar-entry"})
+                    continue
+                source=tf.extractfile(member)
+                if source:
+                    with source: write_member(name,kind,size,source)
+    elif container=="7z":
+        tool=shutil.which("7z") or shutil.which("7zz")
+        if not tool:
+            skipped.append({"reason":"7z-tool-unavailable"})
+        else:
+            for name,kind,size in selected:
+                target=reference/("payload.bin" if kind=="payload" else ("partitions" if kind=="partition" else "metadata"))/PurePosixPath(name)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                process=subprocess.Popen([tool,"x","-so",str(archive),name],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                written=0
+                try:
+                    with target.open("wb") as output:
+                        while True:
+                            chunk=process.stdout.read(1024*1024)
+                            if not chunk: break
+                            written+=len(chunk)
+                            if written>size or written>max_member:
+                                process.kill()
+                                raise ValueError("7z member expanded beyond its declared size: "+name)
+                            output.write(chunk)
+                    stderr=process.stderr.read().decode("utf-8","replace") if process.stderr else ""
+                    code=process.wait(timeout=300)
+                    if code!=0 or written!=size:
+                        target.unlink(missing_ok=True)
+                        skipped.append({"name":name,"reason":"7z-extract-failed","detail":stderr[-500:]})
+                    else:
+                        total+=written
+                        extracted.append({"name":name,"kind":kind,"bytes":written,
+                                          "path":str(target.relative_to(dest)),"sha256":sha256_file(target)})
+                finally:
+                    if process.poll() is None: process.kill()
+    else:
+        skipped.append({"reason":"unsupported-container","container":container})
+
+    result={
+        "profile":"android-rom-package","container":container,"entries":profile.get("entries",0),
+        "rom_markers":profile.get("rom_markers",[]),
+        "kernel_source_markers":profile.get("kernel_source_markers",[]),
+        "extracted_reference_files":extracted,"skipped_members":skipped[:500],
+        "total_bytes_extracted":total,
+        "build_state":"rom-dissection-required",
+        "message":"The ROM's payload, super image and kernel-related partitions are preserved for recursive dissection. A prebuilt kernel is not kernel source; Jarvis will extract its build evidence and seek a matching source revision before source patches or recompilation."
     }
-    (reference / "rom-reference-manifest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    (reference/"rom-reference-manifest.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
     return result
 
 
@@ -740,7 +900,7 @@ def main():
                     print("Public page resolved to a direct asset URL.")
                     with open_url(resolved_page) as response:
                         label = stream_to_file(response, archive)
-                zip_profile = inspect_zip_profile(archive)
+                archive_profile = inspect_archive_profile(archive)
                 raw_profile = classify_kernel_input(archive)
                 if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
                     rom_meta = copy_unrecognized_input(archive, dest, raw_profile)
@@ -749,8 +909,8 @@ def main():
                     label = "Android image/binary input (content-inspected; preserved as reference)"
                     (metadata_path.parent / "kernel-input-inspection.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("Binary input recognized and preserved. A boot/init_boot image is not compiled as source; matching source and boot layout are resolved separately.")
-                elif zip_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
-                    rom_meta = preserve_rom_reference(archive, dest, zip_profile)
+                elif archive_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
+                    rom_meta = preserve_rom_reference(archive, dest, archive_profile)
                     revision = "rom-reference-sha256:" + sha256_file(archive)
                     kind = "rom-package"
                     label = "Android ROM package (prebuilt baseline reference)"
@@ -767,7 +927,7 @@ def main():
     data = {
         "source_kind": kind,
         "source_label": label,
-        "source_profile": "android-rom-package" if kind == "rom-package" else ("kernel-source-archive" if kind == "archive" and "zip_profile" in locals() and zip_profile.get("profile") == "kernel-source-archive" else "source"),
+        "source_profile": "android-rom-package" if kind == "rom-package" else ("kernel-source-archive" if kind == "archive" and "archive_profile" in locals() and archive_profile.get("profile") == "kernel-source-archive" else "source"),
         "source_revision_or_digest": revision,
         "source_url_redacted": re.sub(r"\?.*$", "?[redacted]", original),
         "source_ref_requested": ref or None,
