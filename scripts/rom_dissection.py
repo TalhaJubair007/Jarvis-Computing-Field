@@ -362,6 +362,137 @@ def collect_input_files(root: Path) -> list[Path]:
     return files
 
 
+
+def reconstruct_block_ota_partition(data_file: Path, transfer_list: Path, output_image: Path) -> dict:
+    """Reconstruct legacy Android block-OTA .new.dat[.br] images.
+
+    Supports the new-block writes used by full block-based OTAs. Patch/stash
+    operations in *.patch.dat are not synthesized without their base partition.
+    """
+    lines=transfer_list.read_text(encoding="utf-8",errors="replace").splitlines()
+    if len(lines)<2:
+        raise ValueError("Transfer list is incomplete.")
+    version=int(lines[0].strip())
+    total_blocks=int(lines[1].strip())
+    if total_blocks<=0 or total_blocks>2_000_000_000:
+        raise ValueError("Transfer-list total block count is invalid.")
+    block_size=4096
+    command_start=4 if version>=2 else 2
+    if version not in (1,2,3,4,5):
+        raise ValueError("Unsupported block OTA transfer-list version: "+str(version))
+    new_ranges=[]
+    non_new=[]
+    for line in lines[command_start:]:
+        fields=line.strip().split(None,1)
+        if not fields:
+            continue
+        command=fields[0].lower()
+        if command!="new":
+            if command not in {"zero","erase","new","end","free","stash","move","bsdiff","imgdiff","abort"}:
+                non_new.append(command)
+            elif command in {"bsdiff","imgdiff","move","stash"}:
+                non_new.append(command)
+            continue
+        if len(fields)<2:
+            raise ValueError("A new transfer-list command is missing its ranges.")
+        numbers=[int(x) for x in re.split(r"[,\\s]+",fields[1].strip()) if x]
+        if not numbers:
+            continue
+        count=numbers[0]
+        if count<=0 or count%2 or len(numbers)<count+1:
+            raise ValueError("A new transfer-list range list is malformed.")
+        values=numbers[1:count+1]
+        for index in range(0,len(values),2):
+            start,end=values[index],values[index+1]
+            if start<0 or end<start or end>total_blocks:
+                raise ValueError("A new transfer-list range is outside the output partition.")
+            if end>start:
+                new_ranges.append((start,end))
+    total_new_blocks=sum(end-start for start,end in new_ranges)
+    expected_data=total_new_blocks*block_size
+    if data_file.stat().st_size!=expected_data:
+        raise ValueError(
+            "The .new.dat byte count does not match transfer-list new ranges "
+            f"(expected {expected_data}, found {data_file.stat().st_size})."
+        )
+    output_image.parent.mkdir(parents=True,exist_ok=True)
+    with data_file.open("rb") as source, output_image.open("wb") as target:
+        target.truncate(total_blocks*block_size)
+        for start,end in new_ranges:
+            target.seek(start*block_size)
+            remaining=(end-start)*block_size
+            while remaining:
+                chunk=source.read(min(1024*1024,remaining))
+                if not chunk:
+                    raise ValueError("The .new.dat file ended while rebuilding partition extents.")
+                target.write(chunk)
+                remaining-=len(chunk)
+        if source.read(1):
+            raise ValueError("The .new.dat file contains unreferenced trailing bytes.")
+    return {
+        "output":str(output_image),"size":output_image.stat().st_size,
+        "sha256":sha256(output_image),"block_size":block_size,
+        "total_blocks":total_blocks,"new_blocks":total_new_blocks,
+        "unsupported_operations":sorted(set(non_new)),
+        "status":"full-new-extents-reconstructed" if not non_new else "partial-new-extents-only",
+        "note":"Only new operations were reconstructed. Patch/move/stash operations require their base partition; no missing bytes are guessed."
+    }
+
+
+def expand_legacy_block_ota(root: Path, work_root: Path, report: dict) -> list[Path]:
+    """Decode Brotli .new.dat.br and apply matching transfer lists when possible."""
+    block_root=root/"block-ota"
+    if not block_root.exists():
+        return []
+    outputs=[]
+    work_root.mkdir(parents=True,exist_ok=True)
+    data_files={}
+    transfer_files={}
+    for path in block_root.rglob("*"):
+        if not path.is_file():
+            continue
+        name=path.name.lower()
+        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\\.new\\.dat(?:\\.br)?",name)
+        if match:
+            data_files[match.group(1)]=path
+        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\\.transfer\\.list",name)
+        if match:
+            transfer_files[match.group(1)]=path
+    for partition,data_file in data_files.items():
+        transfer=transfer_files.get(partition)
+        if not transfer:
+            report.setdefault("block_ota_extraction",[]).append({
+                "partition":partition,"status":"transfer-list-missing","data_file":str(data_file)
+            })
+            continue
+        decoded=data_file
+        if data_file.name.lower().endswith(".br"):
+            brotli=shutil.which("brotli")
+            if not brotli:
+                report.setdefault("block_ota_extraction",[]).append({
+                    "partition":partition,"status":"brotli-not-installed","data_file":str(data_file)
+                })
+                continue
+            decoded=work_root/(partition+".new.dat")
+            result=run_tool([brotli,"--decompress","--stdout",str(data_file)],timeout=900)
+            if result.returncode:
+                report.setdefault("block_ota_extraction",[]).append({
+                    "partition":partition,"status":"brotli-decompression-failed",
+                    "stderr_tail":result.stderr[-1500:]
+                })
+                continue
+            decoded.write_bytes(result.stdout.encode() if isinstance(result.stdout,str) else result.stdout)
+        image=work_root/(partition+".img")
+        try:
+            summary=reconstruct_block_ota_partition(decoded,transfer,image)
+            report.setdefault("block_ota_extraction",[]).append({"partition":partition,**summary})
+            outputs.append(image)
+        except Exception as exc:
+            report.setdefault("block_ota_extraction",[]).append({
+                "partition":partition,"status":"reconstruction-failed","reason":str(exc)[:1800]
+            })
+    return outputs
+
 def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
     """List the OTA first, then extract only present kernel-related partitions.
 
@@ -512,11 +643,23 @@ def main() -> int:
     if len(files) >= MAX_ENTRIES:
         report["limitations"].append("The input tree reached the file inventory cap.")
 
-    # Expand OTA payloads and Android dynamic-partition containers.
+    # Expand compressed partition images and legacy block-OTA data before scanning containers.
     work_root = output / "expanded"
     work_root.mkdir(parents=True, exist_ok=True)
     all_files = list(files)
-    payloads = [p for p in files if file_signature(p)["format"] == "android-ota-payload" or p.name.lower() == "payload.bin"]
+    for path in files:
+        sig=file_signature(path)["format"]
+        if sig in {"gzip","bzip2","xz","zstd","lz4"}:
+            decoded=work_root/(path.name+".decompressed")
+            try:
+                expanded=decompress_blob(path,decoded)
+                if expanded != path and expanded.is_file():
+                    all_files.append(expanded)
+            except Exception as exc:
+                report["limitations"].append("Could not decompress "+str(path.relative_to(root))+": "+str(exc)[:500])
+    block_outputs=expand_legacy_block_ota(root,work_root/"block-ota",report)
+    all_files.extend(block_outputs)
+    payloads = [p for p in all_files if file_signature(p)["format"] == "android-ota-payload" or p.name.lower() == "payload.bin"]
     for index, payload in enumerate(payloads[:8]):
         all_files.extend(unpack_payload(payload, work_root / ("payload-" + str(index)), report))
     supers = [p for p in files if find_partition_name(p) == "super" or (p.name.lower() == "super.img")]
