@@ -904,7 +904,12 @@ def main() -> int:
             if not candidate.is_file() or candidate.name.lower() not in {"kernel", "image", "image.gz", "image.lz4"}:
                 continue
             try:
-                evidence = kernel_evidence(candidate, output / "kernel-evidence")
+                decoded_kernel = decompress_blob(
+                    candidate,
+                    output / "working" / (candidate.name + ".cached-kernel-unpacked")
+                )
+                evidence = kernel_evidence(decoded_kernel, output / "kernel-evidence")
+                evidence["original_payload"] = str(candidate)
                 evidence["reused_from_rom_cache"] = True
                 cached_kernel_evidence.append(evidence)
             except (OSError, ValueError) as exc:
@@ -938,6 +943,11 @@ def main() -> int:
         str(path.relative_to(root)) for path in cached_ramdisk_root.rglob("*")
         if path.is_file()
     ] if cached_ramdisk_root.exists() else []
+    cached_dtbo_root = cache_root / "dtbos"
+    cached_device_tree_files = [
+        str(path.relative_to(root)) for path in cached_dtbo_root.rglob("*")
+        if path.is_file()
+    ] if cached_dtbo_root.exists() else []
 
     cached_module_root = cache_root / "modules"
     cached_module_inventory = inspect_modules(cached_module_root) if cached_module_root.exists() else {"count": 0, "modules": []}
@@ -960,6 +970,7 @@ def main() -> int:
             "cached_kernel_payloads": cached_kernel_evidence,
             "cached_config_files": cached_configs,
             "cached_ramdisk_file_count": len(cached_ramdisk_files),
+            "cached_device_tree_files": cached_device_tree_files,
             "cached_module_count": cached_module_inventory.get("count", 0),
             "status": "reused"
         }
