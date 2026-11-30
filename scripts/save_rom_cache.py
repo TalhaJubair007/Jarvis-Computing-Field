@@ -96,6 +96,7 @@ def main() -> int:
         (analysis_root / "unpacked-images", "analysis/unpacked-images"),
         (analysis_root / "kernel-evidence", "analysis/kernel-evidence"),
         (analysis_root / "ramdisks", "analysis/ramdisks"),
+        (analysis_root / "dtbos", "analysis/dtbos"),
     ):
         if folder.exists():
             for path in folder.rglob("*"):
