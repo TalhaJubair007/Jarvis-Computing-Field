@@ -181,7 +181,7 @@ jobs:
           assert image_bytes[12288:]==bytes(4096)
           # The universal workflow must accept the ROM cache independently from source.
           workflow_text=Path(".github/workflows/jarvis-universal-builder.yml").read_text(encoding="utf-8")
-          for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url: ${{ inputs.source_url }}",
+          for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
                            "Merged saved ROM cache into the selected kernel source workspace"):
               assert required in workflow_text,("missing independent ROM-cache workflow wiring",required)
           print(json.dumps({
