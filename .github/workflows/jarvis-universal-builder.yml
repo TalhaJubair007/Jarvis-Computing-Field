@@ -167,19 +167,21 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd lz4 liblz4-tool libarchive-tools p7zip-full erofs-utils android-sdk-libsparse-utils e2fsprogs kmod binutils cpio
+          sudo apt-get install -y --no-install-recommends git git-lfs curl ca-certificates python3 unzip xz-utils zstd lz4 liblz4-tool brotli libarchive-tools p7zip-full erofs-utils android-sdk-libsparse-utils e2fsprogs kmod binutils cpio
 
-      - name: Install payload and Android image tools
-        if: inputs.task == 'kernel'
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.0'
-      - name: Build pinned OTA payload extractor
+      - name: Install verified OTA payload extractor
         if: inputs.task == 'kernel'
         run: |
           set -euo pipefail
-          go install github.com/ssut/payload-dumper-go@v2.1.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          ASSET_URL="https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz"
+          EXPECTED_SHA256="bbbb53a71955c69272afdef7bc7e83a1bb1770f453d0c21dcaf61a3ba0463c11"
+          curl --fail --location --retry 3 --retry-all-errors "$ASSET_URL" -o "$RUNNER_TEMP/payload-dumper-go.tar.gz"
+          echo "$EXPECTED_SHA256  $RUNNER_TEMP/payload-dumper-go.tar.gz" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/payload-dumper-go"
+          tar -xzf "$RUNNER_TEMP/payload-dumper-go.tar.gz" -C "$RUNNER_TEMP/payload-dumper-go" --no-same-owner
+          BINARY="$(find "$RUNNER_TEMP/payload-dumper-go" -type f -name payload-dumper-go -print -quit)"
+          test -n "$BINARY"
+          sudo install -m 0755 "$BINARY" /usr/local/bin/payload-dumper-go
           payload-dumper-go --help >/dev/null
       - name: Fetch AOSP boot image dissection tool
         if: inputs.task == 'kernel'
