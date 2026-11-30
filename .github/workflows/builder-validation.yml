@@ -102,6 +102,42 @@ jobs:
           assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
           assert file_signature(boot)["format"]=="android-boot-image"
 
+          # Build a compact ROM cache and prove it can be selected/reopened next time.
+          import subprocess
+          cache_analysis=root/"cache-analysis"
+          cache_analysis.mkdir()
+          boot_copy=root/"prepared"/"rom-reference"/"partitions"/"images"/"boot.img"
+          cache_report={
+              "schema":"jarvis-rom-dissection-v1",
+              "kernel_release_candidates":["6.6.143-Kono-Ha"],
+              "partition_images":[{"path":str(boot_copy),"partition_hint":"boot"}],
+              "recommended_source":source_candidates("6.6.143-Kono-Ha")[0],
+              "kernel_candidates":[evidence],
+          }
+          (cache_analysis/"rom-dissection-report.json").write_text(json.dumps(cache_report,indent=2),encoding="utf-8")
+          source_meta=root/"source-metadata.json"
+          source_meta.write_text(json.dumps({
+              "source_kind":"rom-package",
+              "source_revision_or_digest":"fixture-rom",
+              "source_url_redacted":"https://example.invalid/onyx-rom.zip",
+              "source_discovery":{"method":"ROM-kernel-fingerprint-match","device":"onyx"}
+          }),encoding="utf-8")
+          cache_file=root/"ROM cache - onyx - 6.6.143.zip"
+          subprocess.run([
+              sys.executable,"scripts/save_rom_cache.py",
+              "--rom-root",str(root/"prepared"/"rom-reference"),
+              "--analysis-root",str(cache_analysis),
+              "--source-metadata",str(source_meta),
+              "--device","onyx",
+              "--output",str(cache_file)
+          ],check=True,capture_output=True,text=True)
+          cache_profile=inspect_archive_profile(cache_file)
+          assert cache_profile["profile"]=="android-rom-package",cache_profile
+          cache_restore=preserve_rom_reference(cache_file,root/"cache-restore",cache_profile)
+          cache_names={Path(item["name"]).name for item in cache_restore["extracted_reference_files"]}
+          assert ".jarvis-rom-cache.json" in cache_names and "boot.img" in cache_names,cache_restore
+          assert "rom-dissection-report.json" in cache_names,cache_restore
+
           # Verify legacy block-OTA reconstruction from new.dat + transfer.list.
           transfer=root/"system.transfer.list"
           transfer.write_text("4\n4\n0\n0\nnew 4,0,1,2,3\nzero 2,1,2,3,4\n",encoding="utf-8")
@@ -125,6 +161,8 @@ jobs:
               "rom_archive_profile":profile["profile"],
               "preserved_rom_members":sorted(extracted),
               "block_ota_reconstruction":block_report["status"],
+              "rom_cache_reopened":cache_profile["profile"],
+              "rom_cache_files":sorted(cache_names),
               "result":"passed"
           },indent=2))
           PY
