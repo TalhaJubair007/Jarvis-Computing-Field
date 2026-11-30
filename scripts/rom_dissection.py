@@ -258,9 +258,9 @@ def kernel_evidence(kernel: Path, report_dir: Path) -> dict:
     report_dir.mkdir(parents=True, exist_ok=True)
     data = kernel.read_bytes()
     text = data.decode("latin1", "ignore")
-    releases = re.findall(r"Linux version\\s+([^\\s\\x00]+)", text)
-    compilers = re.findall(r"(?:clang version|gcc version|GCC: \\([^)]*\\))[^\\x00\\n]{0,180}", text, flags=re.I)
-    build_tags = sorted(set(re.findall(r"(?:Kono-Ha|KernelSU|KSU|SUSFS|LTO=|clang-r\\d+)[^\\x00\\n]{0,100}", text, flags=re.I)))[:100]
+    releases = re.findall(r"Linux version\s+([^\s\x00]+)", text)
+    compilers = re.findall(r"(?:clang version|gcc version|GCC: \([^)]*\))[^\x00\n]{0,180}", text, flags=re.I)
+    build_tags = sorted(set(re.findall(r"(?:Kono-Ha|KernelSU|KSU|SUSFS|LTO=|clang-r\d+)[^\x00\n]{0,100}", text, flags=re.I)))[:100]
     result = {
         "file": str(kernel), "size": kernel.stat().st_size, "sha256": sha256(kernel),
         "kernel_release_candidates": sorted(set(releases))[:20],
