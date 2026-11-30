@@ -167,7 +167,26 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd lz4 libarchive-tools p7zip-full
+          sudo apt-get install -y --no-install-recommends git git-lfs curl python3 unzip xz-utils zstd lz4 liblz4-tool libarchive-tools p7zip-full erofs-utils android-sdk-libsparse-utils e2fsprogs kmod binutils cpio
+
+      - name: Install payload and Android image tools
+        if: inputs.task == 'kernel'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+      - name: Build pinned OTA payload extractor
+        if: inputs.task == 'kernel'
+        run: |
+          set -euo pipefail
+          go install github.com/ssut/payload-dumper-go@v2.1.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          payload-dumper-go --help >/dev/null
+      - name: Fetch AOSP boot image dissection tool
+        if: inputs.task == 'kernel'
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$RUNNER_TEMP/aosp-mkbootimg"
+          test -s "$RUNNER_TEMP/aosp-mkbootimg/unpack_bootimg.py"
 
       - name: Fetch an existing source or create a clean starter
         env:
@@ -203,10 +222,18 @@ jobs:
           META="$RUNNER_TEMP/source-metadata.json"
           if [[ "$SOURCE_MODE" == "source" ]]; then
             if [[ -z "$SOURCE_URL" ]]; then
-              echo "Paste a repository or download link, or choose From zero." >&2
-              exit 2
+              DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) && ( "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ) ]]; then
+                mkdir -p "$DEST"
+                printf '%s\\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
+                echo "No kernel tree URL supplied. Image-first Onyx intake will extract the kernel fingerprint and resolve an exact matching source."
+              else
+                echo "Provide a public kernel/ROM URL or upload a boot/init_boot image for the Onyx image-first path." >&2
+                exit 2
+              fi
+            else
+              python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
             fi
-            python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
           elif [[ "$SOURCE_MODE" == "generated" ]]; then
             if [[ -z "$GENERATED_FILES_JSON" ]]; then
               echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
@@ -313,6 +340,15 @@ jobs:
               done
             fi
           fi
+          if [[ "$TASK" == "kernel" && -d "$DEST/rom-reference" ]]; then
+            python3 scripts/rom_dissection.py \\
+              --root "$DEST/rom-reference" \\
+              --output "$RUNNER_TEMP/rom-analysis" \\
+              --unpack-bootimg "$RUNNER_TEMP/aosp-mkbootimg/unpack_bootimg.py"
+            mkdir -p "$RUNNER_TEMP/prep-reports"
+            cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$RUNNER_TEMP/prep-reports/rom-dissection-report.json"
+            cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/"
+          fi
           if [[ "$TASK" == "kernel" ]]; then
             if [[ "$SOURCE_MODE" == "from-zero" && "$MODE" == "inspect" ]]; then
               printf '%s\n' '{"inspection_only":true,"reason":"No matching device kernel source was supplied. Generic source is used only for a harmless inspection pass; no root manager or SUSFS patch is applied."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
@@ -335,12 +371,34 @@ jobs:
                 AUTO_SOURCE_REF="$(sed -n 's/^JARVIS_AUTO_SOURCE_REF=//p' <<< "$PROJECT_BRIEF" | head -1)"
                 AUTO_SOURCE_PROFILE="$(sed -n 's/^JARVIS_AUTO_SOURCE_PROFILE=//p' <<< "$PROJECT_BRIEF" | head -1)"
                 printf '%s' "$PROJECT_BRIEF" > "$RUNNER_TEMP/project-brief.txt"
-                if [[ -z "$AUTO_SOURCE_URL" ]]; then
-                  AUTO_SOURCE_URL="https://github.com/onyx-oss/konoha-kernel-gki.git"
-                  AUTO_SOURCE_REF="d6b71af752d00499a238ceff5bab30592cc8d0a8"
-                  AUTO_SOURCE_PROFILE="community-konoha-gki"
+                if [[ "$AUTO_SOURCE_PROFILE" == "auto" || -z "$AUTO_SOURCE_PROFILE" || -z "$AUTO_SOURCE_URL" ]]; then
+                  DISCOVERY="$(python3 - "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" <<'PY'
+          import json,sys
+          try:
+              data=json.load(open(sys.argv[1],encoding="utf-8"))
+              source=data.get("recommended_source") or {}
+              print(source.get("repository",""))
+              print(source.get("ref",""))
+              print(source.get("profile",""))
+              print(source.get("confidence",""))
+              print(source.get("match",""))
+          except Exception:
+              print("\\n\\n\\n\\n")
+          PY
+          )"
+                  mapfile -t DISCOVERY_FIELDS <<< "$DISCOVERY"
+                  if [[ -n "${DISCOVERY_FIELDS[0]:-}" && "${DISCOVERY_FIELDS[3]:-}" == "high" ]]; then
+                    AUTO_SOURCE_URL="${DISCOVERY_FIELDS[0]}"
+                    AUTO_SOURCE_REF="${DISCOVERY_FIELDS[1]}"
+                    AUTO_SOURCE_PROFILE="${DISCOVERY_FIELDS[2]}"
+                    echo "ROM kernel release matched a pinned Onyx source: $AUTO_SOURCE_PROFILE $AUTO_SOURCE_REF"
+                  elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
+                    echo "The ROM was dissected, but its kernel release did not map to an exact pinned Onyx source. The ROM report and recovered kernel evidence are being retained; Jarvis will not silently substitute a different kernel source." >&2
+                    printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
+                    exit 2
+                  fi
                 fi
-                echo "Primary input is a compiled image/binary, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
+                echo "Primary input is a compiled image/ROM, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
                 rm -rf "$DEST"
                 python3 scripts/fetch_source.py --url "$AUTO_SOURCE_URL" --ref "$AUTO_SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
                 if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
@@ -363,7 +421,9 @@ jobs:
           chosen_url=brief_value("JARVIS_AUTO_SOURCE_URL") or "https://github.com/onyx-oss/konoha-kernel-gki.git"
           chosen_ref=brief_value("JARVIS_AUTO_SOURCE_REF") or "d6b71af752d00499a238ceff5bab30592cc8d0a8"
           chosen_profile=brief_value("JARVIS_AUTO_SOURCE_PROFILE") or "community-konoha-gki"
-          meta["source_discovery"]={"method":"device-aware-fallback","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"The submitted input was a compiled image/ROM rather than a kernel source tree."}
+          rom_report=input_root/"rom-dissection-report.json"
+          rom_data=json.loads(rom_report.read_text(encoding="utf-8")) if rom_report.is_file() else {}
+          meta["source_discovery"]={"method":"ROM-kernel-fingerprint-match","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"Source was selected after extracting the kernel release and configuration evidence from the uploaded ROM/image.","rom_kernel_releases":rom_data.get("kernel_release_candidates",[]),"confidence":(rom_data.get("recommended_source") or {}).get("confidence","user-selected")}
           meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
           PY
               else
