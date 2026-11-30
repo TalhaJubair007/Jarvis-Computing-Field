@@ -474,19 +474,26 @@ def expand_legacy_block_ota(root: Path, work_root: Path, report: dict) -> list[P
                 })
                 continue
             decoded=work_root/(partition+".new.dat")
-            result=run_tool([brotli,"--decompress","--stdout",str(data_file)],timeout=900)
+            decoded.parent.mkdir(parents=True,exist_ok=True)
+            with decoded.open("wb") as output:
+                result=subprocess.run([brotli,"--decompress","--stdout",str(data_file)],
+                                      stdout=output,stderr=subprocess.PIPE,timeout=900,check=False)
             if result.returncode:
+                decoded.unlink(missing_ok=True)
+                detail=result.stderr.decode("utf-8","replace") if result.stderr else ""
                 report.setdefault("block_ota_extraction",[]).append({
                     "partition":partition,"status":"brotli-decompression-failed",
-                    "stderr_tail":result.stderr[-1500:]
+                    "stderr_tail":detail[-1500:]
                 })
                 continue
-            decoded.write_bytes(result.stdout.encode() if isinstance(result.stdout,str) else result.stdout)
         image=work_root/(partition+".img")
         try:
             summary=reconstruct_block_ota_partition(decoded,transfer,image)
             report.setdefault("block_ota_extraction",[]).append({"partition":partition,**summary})
-            outputs.append(image)
+            if summary.get("status")=="full-new-extents-reconstructed":
+                outputs.append(image)
+            else:
+                summary["image_used_for_kernel_analysis"]=False
         except Exception as exc:
             report.setdefault("block_ota_extraction",[]).append({
                 "partition":partition,"status":"reconstruction-failed","reason":str(exc)[:1800]
