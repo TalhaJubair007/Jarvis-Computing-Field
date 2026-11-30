@@ -25,12 +25,12 @@ from pathlib import Path, PurePosixPath
 
 PARTITIONS = {
     "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
-    "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "system", "odm",
+    "dtbo", "dtb", "vendor_dlkm", "system_dlkm", "odm_dlkm", "vendor", "system", "odm",
     "product", "vbmeta", "vbmeta_system", "vbmeta_vendor", "super",
 }
 KERNEL_PARTITIONS = {
     "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
-    "dtbo", "vendor_dlkm", "system_dlkm", "vendor",
+    "dtbo", "dtb", "vendor_dlkm", "system_dlkm", "odm_dlkm", "vendor",
 }
 MAX_ENTRIES = 50000
 MAX_EXTRACTED_BYTES = 12 * 1024 * 1024 * 1024
@@ -598,7 +598,7 @@ def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
     output.mkdir(parents=True, exist_ok=True)
     desired = {
         "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
-        "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "system", "odm",
+        "dtbo", "dtb", "vendor_dlkm", "system_dlkm", "odm_dlkm", "vendor", "system", "odm",
         "product", "vbmeta", "vbmeta_system", "vbmeta_vendor",
     }
     listing = run_tool([binary, "-l", str(payload)], timeout=300)
@@ -873,7 +873,7 @@ def main() -> int:
     fs_seen = set()
     for path in all_files:
         partition = find_partition_name(path)
-        if partition not in {"vendor_dlkm", "system_dlkm", "vendor", "system"} or not path.is_file():
+        if partition not in {"vendor_dlkm", "system_dlkm", "odm_dlkm", "vendor", "system"} or not path.is_file():
             continue
         sig = file_signature(path)["format"]
         if sig not in {"ext4", "erofs", "android-sparse"}:
