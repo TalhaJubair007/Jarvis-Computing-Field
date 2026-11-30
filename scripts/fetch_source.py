@@ -522,6 +522,20 @@ def copy_unrecognized_input(path: Path, dest: Path, profile: dict) -> dict:
     return report
 
 
+
+def infer_repository_ref_from_page(url: str) -> str:
+    """Infer a branch/tag from common GitHub or GitLab tree/blob page URLs."""
+    u=urllib.parse.urlsplit(url)
+    host=(u.hostname or "").lower()
+    parts=[urllib.parse.unquote(p) for p in u.path.split("/") if p]
+    if host in {"github.com","www.github.com"} and len(parts)>=4 and parts[2] in {"tree","blob"}:
+        return parts[3]
+    if host in {"gitlab.com","www.gitlab.com"} and "-" in parts:
+        marker=parts.index("-")
+        if len(parts)>marker+2 and parts[marker+1] in {"tree","blob"}:
+            return parts[marker+2]
+    return ""
+
 def resolve_repository_page(url: str, purpose: str) -> str:
     """Resolve common GitHub/GitLab tree/blob and public Telegram/XDA/release pages."""
     u=urllib.parse.urlsplit(url)
@@ -529,7 +543,7 @@ def resolve_repository_page(url: str, purpose: str) -> str:
     path=urllib.parse.unquote(u.path)
     if host in {"github.com","www.github.com"}:
         parts=[p for p in path.split("/") if p]
-        if len(parts)>=5 and parts[2]=="tree":
+        if len(parts)>=4 and parts[2]=="tree":
             return "https://github.com/"+parts[0]+"/"+parts[1]+".git"
         if len(parts)>=5 and parts[2]=="blob":
             raw="https://raw.githubusercontent.com/"+parts[0]+"/"+parts[1]+"/"+"/".join(parts[3:])
@@ -668,7 +682,7 @@ def main():
     MAX_BYTES = args.max_bytes
     original = args.url.strip()
     check_public_url(original)
-    ref = args.ref.strip()
+    ref = args.ref.strip() or infer_repository_ref_from_page(original)
     dest = Path(args.dest).resolve()
     metadata_path = Path(args.metadata).resolve()
     shutil.rmtree(dest, ignore_errors=True)
