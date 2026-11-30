@@ -367,6 +367,7 @@ def inspect_archive_profile(archive: Path) -> dict:
                 "vendor_kernel_boot.img","recovery.img","dtbo.img","vendor_dlkm.img",
                 "system_dlkm.img","system.new.dat","system.transfer.list",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh",
+                ".jarvis-rom-cache.json","rom-dissection-report.json",
                 "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata",
                 "system.new.dat.br","vendor.new.dat.br","product.new.dat.br","system_ext.new.dat.br",
                 "odm.new.dat.br","system.transfer.list","vendor.transfer.list","product.transfer.list"}
@@ -377,7 +378,7 @@ def inspect_archive_profile(archive: Path) -> dict:
     profile="unknown"
     if source_markers:
         profile="kernel-source-archive"
-    elif "payload.bin" in basenames or "super.img" in basenames or len(rom_markers)>=2 or (
+    elif ".jarvis-rom-cache.json" in basenames or "payload.bin" in basenames or "super.img" in basenames or len(rom_markers)>=2 or (
         any(x in basenames for x in ("flash_all.sh","flash_all.bat","flash_all_lock.sh")) and
         any(name.endswith(".img") for name in names)
     ):
@@ -408,7 +409,7 @@ def _rom_member_kind(name: str) -> str:
         return "partition"
     if re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\.(?:new\.dat(?:\.br)?|transfer\.list|patch\.dat(?:\.br)?)",base):
         return "block-ota"
-    if base in {"build.prop","metadata","payload_properties.txt","android-info.txt",
+    if base in {".jarvis-rom-cache.json","rom-dissection-report.json","build.prop","metadata","payload_properties.txt","android-info.txt",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh","flash_all_except_storage.sh"}:
         return "metadata"
     return ""
