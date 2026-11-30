@@ -195,6 +195,16 @@ jobs:
           git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$RUNNER_TEMP/aosp-mkbootimg"
           test -s "$RUNNER_TEMP/aosp-mkbootimg/unpack_bootimg.py"
 
+      - name: Install pinned Android logical partition tools
+        if: inputs.task == 'kernel'
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" install lp-tools-rs --version 0.2.0 --locked
+          "$HOME/.cargo/bin/lpunpack" --help >/dev/null
+          "$HOME/.cargo/bin/lpdump" --help >/dev/null
+
       - name: Fetch an existing source or create a clean starter
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
