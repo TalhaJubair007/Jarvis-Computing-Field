@@ -363,6 +363,12 @@ def collect_input_files(root: Path) -> list[Path]:
 
 
 def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
+    """List the OTA first, then extract only present kernel-related partitions.
+
+    This avoids failing a ROM just because it lacks one optional partition name.
+    Delta partitions that need previous-image data are reported and skipped unless
+    their exact base images were supplied separately.
+    """
     binary = shutil.which("payload-dumper-go")
     if not binary:
         report.setdefault("payload_extraction", []).append({
@@ -370,18 +376,60 @@ def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
         })
         return []
     output.mkdir(parents=True, exist_ok=True)
-    partitions = "boot,init_boot,vendor_boot,vendor_kernel_boot,recovery,dtbo,vendor_dlkm,system_dlkm,vendor,vbmeta,vbmeta_system,vbmeta_vendor"
-    command = [binary, "-c", "4", "-p", partitions, "-o", str(output), str(payload)]
+    desired = {
+        "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
+        "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "system", "odm",
+        "product", "vbmeta", "vbmeta_system", "vbmeta_vendor",
+    }
+    listing = run_tool([binary, "-l", str(payload)], timeout=300)
+    if listing.returncode:
+        report.setdefault("payload_extraction", []).append({
+            "file": str(payload), "status": "list-failed", "exit_code": listing.returncode,
+            "stdout_tail": listing.stdout[-3000:], "stderr_tail": listing.stderr[-3000:],
+        })
+        return []
+    listed_text = listing.stdout + "\n" + listing.stderr
+    found = {}
+    # The tool emits "Found partitions:" followed by "boot (67 MB), ..." rows.
+    for match in re.finditer(r"(?m)([A-Za-z0-9_]+)\s+\(([^)\n]+)\)", listed_text):
+        name, description = match.group(1), match.group(2)
+        if name in desired:
+            found[name] = description
+    # Machine-readable listing is a fallback for releases that change the human table.
+    if not found:
+        machine = run_tool([binary, "-l", "-m", str(payload)], timeout=300)
+        for line in machine.stdout.splitlines():
+            match = re.fullmatch(r"([A-Za-z0-9_]+):\d+", line.strip())
+            if match and match.group(1) in desired:
+                found[match.group(1)] = "size-only"
+    selected = sorted(found)
+    delta = sorted(name for name, description in found.items() if "delta" in description.lower())
+    if delta:
+        report.setdefault("payload_extraction", []).append({
+            "file": str(payload), "status": "delta-source-required",
+            "partitions_requiring_base_images": delta,
+            "note": "Incremental payload partitions marked delta require matching previous partition images. Those partitions are not extracted without their exact base images."
+        })
+        selected = [name for name in selected if name not in delta]
+    if not selected:
+        report.setdefault("payload_extraction", []).append({
+            "file": str(payload), "status": "no-extractable-kernel-partitions",
+            "available_kernel_related_partitions": sorted(found),
+            "note": "The payload did not include non-delta kernel-related partitions."
+        })
+        return []
+    command = [binary, "-c", "4", "-p", ",".join(selected), "-o", str(output), str(payload)]
     result = run_tool(command, timeout=2400)
-    found = [p for p in output.rglob("*") if p.is_file()]
+    found_files = [p for p in output.rglob("*") if p.is_file()]
     report.setdefault("payload_extraction", []).append({
         "file": str(payload), "status": "success" if result.returncode == 0 else "partial-or-failed",
-        "exit_code": result.returncode, "requested_partitions": partitions.split(","),
-        "outputs": [str(p) for p in found[:500]],
+        "exit_code": result.returncode, "available_kernel_related_partitions": sorted(found),
+        "selected_partitions": selected, "skipped_delta_partitions": delta,
+        "outputs": [str(p) for p in found_files[:500]],
         "stdout_tail": result.stdout[-4000:], "stderr_tail": result.stderr[-4000:],
-        "note": "Incremental/delta OTAs may require the exact previous full images; missing source extents are not synthesized."
+        "note": "The OTA may be incremental. Delta partitions are skipped unless their exact previous base images are provided; supported operations are verified by payload-dumper-go."
     })
-    return found
+    return found_files
 
 
 def unpack_super(image: Path, output: Path, report: dict) -> list[Path]:
