@@ -55,7 +55,7 @@ jobs:
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
           from scripts.rom_dissection import (
               parse_boot_header, extract_boot_segments, kernel_evidence,
-              source_candidates, file_signature
+              source_candidates, file_signature, reconstruct_block_ota_partition
           )
 
           root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
@@ -101,6 +101,22 @@ jobs:
           extracted={item["name"] for item in manifest["extracted_reference_files"]}
           assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
           assert file_signature(boot)["format"]=="android-boot-image"
+
+          # Verify legacy block-OTA reconstruction from new.dat + transfer.list.
+          transfer=root/"system.transfer.list"
+          transfer.write_text("4\\n4\\n0\\n0\\nnew 4,0,1,2,3\\nzero 2,1,2,3,4\\n",encoding="utf-8")
+          new_data=root/"system.new.dat"
+          first=b"A"*4096
+          second=b"B"*4096
+          new_data.write_bytes(first+second)
+          system_image=root/"system.img"
+          block_report=reconstruct_block_ota_partition(new_data,transfer,system_image)
+          assert block_report["status"]=="full-new-extents-reconstructed",block_report
+          image_bytes=system_image.read_bytes()
+          assert image_bytes[:4096]==first,image_bytes[:16]
+          assert image_bytes[4096:8192]==bytes(4096)
+          assert image_bytes[8192:12288]==second
+          assert image_bytes[12288:]==bytes(4096)
           print(json.dumps({
               "boot_image_role":boot_info["role"],
               "init_boot_role":init_info["role"],
@@ -108,6 +124,7 @@ jobs:
               "auto_source":source_candidates("6.6.143-Kono-Ha")[0]["profile"],
               "rom_archive_profile":profile["profile"],
               "preserved_rom_members":sorted(extracted),
+              "block_ota_reconstruction":block_report["status"],
               "result":"passed"
           },indent=2))
           PY
