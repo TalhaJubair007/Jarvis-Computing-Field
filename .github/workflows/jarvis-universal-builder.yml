@@ -373,6 +373,7 @@ jobs:
                 --source-metadata "$META" \
                 --device "$DEVICE" \
                 --output "$ROM_CACHE_FILE"; then
+                cp "$ROM_CACHE_FILE" "$RUNNER_TEMP/prep-reports/rom-cache-file.zip"
                 if python3 scripts/upload_rom_cache.py --file "$ROM_CACHE_FILE" --url "$ROM_CACHE_URL"; then
                   echo "Reusable ROM/kernel analysis cache saved to Jarvis private storage."
                 else
