@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import zipfile
-from datetime import datetime, timezone
 from pathlib import Path
 
 KEEP_PARTITIONS = {
@@ -154,7 +153,7 @@ def main() -> int:
         for name, path in sorted(items.items()):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.compresslevel = 6
+            info._compresslevel = 6
             info.external_attr = 0o100644 << 16
             with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as target:
                 import shutil
