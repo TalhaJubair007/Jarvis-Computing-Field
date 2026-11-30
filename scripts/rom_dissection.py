@@ -583,56 +583,45 @@ def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
 
 
 def unpack_super(image: Path, output: Path, report: dict) -> list[Path]:
-    source = image
-    if file_signature(image)["format"] == "android-sparse":
-        if not shutil.which("simg2img"):
-            report.setdefault("super_extraction", []).append({"status": "blocked", "reason": "simg2img is unavailable."})
-            return []
-        source = output / "super.raw.img"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        result = run_tool(["simg2img", str(image), str(source)], timeout=600)
-        if result.returncode:
-            report.setdefault("super_extraction", []).append({"status": "failed", "stderr": result.stderr[-2000:]})
-            return []
-    binary = shutil.which("lpunpack")
-    if not binary:
+    """Dump logical partitions from raw or sparse Android super.img."""
+    output.mkdir(parents=True, exist_ok=True)
+    dump = shutil.which("lpdump")
+    unpack = shutil.which("lpunpack")
+    if dump:
+        command = run_tool([dump, "--json", str(image)], timeout=180)
+        item = {
+            "file": str(image),
+            "status": "success" if command.returncode == 0 else "failed",
+            "exit_code": command.returncode,
+            "stderr_tail": command.stderr[-2000:],
+        }
+        if command.returncode == 0:
+            try:
+                item["metadata"] = json.loads(command.stdout)
+            except json.JSONDecodeError:
+                item["metadata_text"] = command.stdout[-12000:]
+        report.setdefault("super_metadata", []).append(item)
+    if not unpack:
         report.setdefault("super_extraction", []).append({
-            "status": "not-run", "reason": "AOSP lpunpack is unavailable; super.img was retained intact."
+            "status": "not-run",
+            "reason": "Pinned lpunpack is unavailable; super.img was retained intact."
         })
         return []
     destination = output / "super-partitions"
     destination.mkdir(parents=True, exist_ok=True)
-    result = run_tool([binary, str(source), str(destination)], timeout=1200)
+    # lp-tools-rs 0.2.0 is sparse-aware and reads the super image directly.
+    result = run_tool([unpack, str(image), str(destination)], timeout=1800)
     files = [p for p in destination.rglob("*") if p.is_file()]
     report.setdefault("super_extraction", []).append({
         "status": "success" if result.returncode == 0 else "failed",
-        "exit_code": result.returncode, "outputs": [str(p) for p in files[:1000]],
-        "stdout_tail": result.stdout[-3000:], "stderr_tail": result.stderr[-3000:]
+        "exit_code": result.returncode,
+        "input_format": file_signature(image)["format"],
+        "outputs": [str(p) for p in files[:2000]],
+        "stdout_tail": result.stdout[-3000:],
+        "stderr_tail": result.stderr[-3000:],
+        "note": "Sparse super images are unpacked directly by the pinned sparse-aware logical-partition tool; raw partition images are preserved as kernel/module references."
     })
     return files
-
-
-def source_candidates(release: str, localversion: str = "") -> list[dict]:
-    candidates = []
-    combined = (release + " " + localversion).lower()
-    if "6.6.56" in combined:
-        candidates.append({
-            "repository": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git",
-            "ref": "onyx-v-oss", "commit": "58e48d87fdc02f1e2978547f75ea524962217cc5",
-            "profile": "xiaomi-official-onyx", "match": "exact-kernel-release-family",
-            "confidence": "high",
-            "reason": "The public Onyx branch is based on Linux 6.6.56 and is the corresponding Xiaomi source drop."
-        })
-    if "6.6.143" in combined or "kono-ha-kernel" in combined or "konoha" in combined:
-        candidates.append({
-            "repository": "https://github.com/onyx-oss/konoha-kernel-gki.git",
-            "ref": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
-            "commit": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
-            "profile": "community-konoha-gki", "match": "community-kernel-release-marker",
-            "confidence": "high",
-            "reason": "The Onyx community tree exposes a Konoha GKI profile; verify its exact release/config against the extracted ROM before using it."
-        })
-    return candidates
 
 
 def main() -> int:
