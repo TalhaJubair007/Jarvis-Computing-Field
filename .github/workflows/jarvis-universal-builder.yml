@@ -84,11 +84,6 @@ on:
         required: false
         type: string
         default: ""
-      root_manager_ci_channel:
-        description: "KernelSU-Next public Telegram CI channel. Used only for CI Manager Normal/Spoofed APK selection."
-        required: false
-        type: string
-        default: "https://t.me/ksunext_ci"
       root_manager_mode:
         description: "Manager source selection: latest stable release, latest development branch, or project CI build."
         required: false
@@ -137,16 +132,11 @@ on:
         required: false
         type: boolean
         default: true
-      boot_image_url:
-        description: "Optional boot.img reference URL. It does not replace matching kernel source."
+      kernel_reference_json:
+        description: "Optional JSON: boot_image_url, init_boot_image_url, root_manager_ci_channel."
         required: false
         type: string
-        default: ""
-      init_boot_image_url:
-        description: "Optional init_boot.img reference URL. It does not replace matching kernel source."
-        required: false
-        type: string
-        default: ""
+        default: "{}"
 
 permissions:
   contents: read
@@ -167,6 +157,47 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Parse optional kernel-reference settings
+        env:
+          KERNEL_REFERENCE_JSON: ${{ inputs.kernel_reference_json }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          raw = os.environ.get("KERNEL_REFERENCE_JSON", "{}").strip() or "{}"
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit("kernel_reference_json must be a valid JSON object: " + str(exc))
+          if not isinstance(data, dict):
+              raise SystemExit("kernel_reference_json must be a JSON object.")
+          allowed = {"boot_image_url", "init_boot_image_url", "root_manager_ci_channel"}
+          unknown = set(data) - allowed
+          if unknown:
+              raise SystemExit("Unsupported kernel_reference_json keys: " + ", ".join(sorted(unknown)))
+          defaults = {
+              "BOOT_IMAGE_URL": "",
+              "INIT_BOOT_IMAGE_URL": "",
+              "ROOT_MANAGER_CI_CHANNEL": "https://t.me/ksunext_ci",
+          }
+          mapping = {
+              "boot_image_url": "BOOT_IMAGE_URL",
+              "init_boot_image_url": "INIT_BOOT_IMAGE_URL",
+              "root_manager_ci_channel": "ROOT_MANAGER_CI_CHANNEL",
+          }
+          for key, env_name in mapping.items():
+              value = data.get(key) or defaults[env_name]
+              if not isinstance(value, str):
+                  raise SystemExit(key + " must be a string.")
+              value = value.strip()
+              if "\n" in value or "\r" in value:
+                  raise SystemExit(key + " cannot contain newlines.")
+              if value and not value.startswith("https://"):
+                  raise SystemExit(key + " must be an HTTPS URL.")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+                  env_file.write(env_name + "=" + value + "\n")
+          PY
 
       - name: Install source intake utilities
         run: |
@@ -218,7 +249,6 @@ jobs:
           ROOT_MANAGER: ${{ inputs.root_manager }}
           ROOT_MANAGER_URL: ${{ inputs.root_manager_url }}
           ROOT_MANAGER_REF: ${{ inputs.root_manager_ref }}
-          ROOT_MANAGER_CI_CHANNEL: ${{ inputs.root_manager_ci_channel }}
           ROOT_MANAGER_MODE: ${{ inputs.root_manager_mode }}
           ROOT_MANAGER_VARIANT: ${{ inputs.root_manager_variant }}
           SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
@@ -228,8 +258,6 @@ jobs:
           SUSFS_PROFILE: ${{ inputs.susfs_profile }}
           SUSFS_FEATURES: ${{ inputs.susfs_features }}
           SUSFS_PACKAGE_USERSPACE: ${{ inputs.susfs_package_userspace }}
-          BOOT_IMAGE_URL: ${{ inputs.boot_image_url }}
-          INIT_BOOT_IMAGE_URL: ${{ inputs.init_boot_image_url }}
           MODE: ${{ inputs.mode }}
           DEVICE: ${{ inputs.device }}
           SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
@@ -732,8 +760,8 @@ jobs:
           except Exception: print("")
           PY
           )"
-          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" ]]; then
-            echo "This input is a ROM/OTA package, not a kernel source tree. Boot images were retained as references, but compiling SUSFS requires the matching device kernel source repository/archive." >&2
+          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" && "$MODE" != "inspect" ]]; then
+            echo "This input is a ROM/OTA package, not a kernel source tree. Use mode=inspect to package the ROM baseline report, or provide a matching kernel source tree plus the saved ROM reference for compilation." >&2
             exit 2
           fi
           python3 scripts/universal_build.py \
