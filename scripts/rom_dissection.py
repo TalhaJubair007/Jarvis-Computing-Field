@@ -785,11 +785,18 @@ def main() -> int:
                 cached_kernel_evidence.append(evidence)
             except (OSError, ValueError) as exc:
                 report["limitations"].append("Saved kernel payload evidence could not be reopened: " + str(exc)[:500])
-    existing_kernel_hashes = {item.get("sha256") for item in report["kernel_candidates"]}
+    existing_kernel_by_hash = {
+        item.get("sha256"): item for item in report["kernel_candidates"] if item.get("sha256")
+    }
     for evidence in cached_kernel_evidence:
-        if evidence.get("sha256") not in existing_kernel_hashes:
+        digest = evidence.get("sha256")
+        if digest and digest in existing_kernel_by_hash:
+            existing_kernel_by_hash[digest]["reused_from_rom_cache"] = True
+            existing_kernel_by_hash[digest]["cached_kernel_path"] = evidence.get("file")
+        else:
             report["kernel_candidates"].append(evidence)
-            existing_kernel_hashes.add(evidence.get("sha256"))
+            if digest:
+                existing_kernel_by_hash[digest] = evidence
 
     cached_config_root = cache_root / "kernel-evidence"
     cached_configs = []
