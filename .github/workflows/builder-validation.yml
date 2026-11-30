@@ -50,12 +50,12 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, struct, sys, tempfile, zipfile
+          import json, os, struct, sys, tempfile, zipfile
           from pathlib import Path
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
           from scripts.rom_dissection import (
               parse_boot_header, extract_boot_segments, kernel_evidence,
-              source_candidates, file_signature, reconstruct_block_ota_partition
+              source_candidates, file_signature, reconstruct_block_ota_partition, unpack_super
           )
 
           root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
@@ -101,6 +101,44 @@ jobs:
           extracted={Path(item["name"]).name for item in manifest["extracted_reference_files"]}
           assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
           assert file_signature(boot)["format"]=="android-boot-image"
+
+          # Test DTB recognition and the super.img -> lpunpack/lpdump orchestration.
+          dtb_root=root/"dtb-fixture"
+          dtb_root.mkdir()
+          dtb=dtb_root/"qcom-board.dtb"
+          dtb.write_bytes(bytes.fromhex("d00dfeed")+bytes(252))
+          dtb_report=root/"dtb-report"
+          subprocess.run([sys.executable,"scripts/rom_dissection.py","--root",str(dtb_root),"--output",str(dtb_report)],check=True,capture_output=True,text=True)
+          dtb_json=json.loads((dtb_report/"rom-dissection-report.json").read_text(encoding="utf-8"))
+          assert dtb_json["device_tree_images"][0]["format"]=="android-dtb",dtb_json
+
+          mockbin=root/"mock-super-tools"
+          mockbin.mkdir()
+          lpdump=mockbin/"lpdump"
+          lpdump.write_text("#!/usr/bin/env python3\\nimport json\\nprint(json.dumps({\\"metadata_slot_count\\":2,\\"groups\\":[\\"qti_dynamic_partitions_a\\"]}))\\n",encoding="utf-8")
+          lpdump.chmod(0o755)
+          lpunpack=mockbin/"lpunpack"
+          lpunpack.write_text("""#!/usr/bin/env python3
+          import pathlib,shutil,sys
+          source=pathlib.Path(sys.argv[1])
+          output=pathlib.Path(sys.argv[2])
+          output.mkdir(parents=True,exist_ok=True)
+          shutil.copy2(source.parent/"boot.img",output/"boot.img")
+          image=bytearray(4096)
+          image[1080:1082]=bytes.fromhex("53ef")
+          (output/"vendor_dlkm.img").write_bytes(image)
+          """,encoding="utf-8")
+          lpunpack.chmod(0o755)
+          super_image=root/"super.img"
+          super_image.write_bytes(b"SUPER_FIXTURE")
+          previous_path=os.environ.get("PATH","")
+          os.environ["PATH"]=str(mockbin)+os.pathsep+previous_path
+          super_report={}
+          super_outputs=unpack_super(super_image,root/"super-out",super_report)
+          os.environ["PATH"]=previous_path
+          assert {p.name for p in super_outputs}=={"boot.img","vendor_dlkm.img"},super_report
+          assert super_report["super_metadata"][0]["metadata"]["metadata_slot_count"]==2,super_report
+          assert super_report["super_extraction"][0]["status"]=="success",super_report
 
           # Build a compact ROM cache and prove it can be selected/reopened next time.
           import subprocess
@@ -189,6 +227,8 @@ jobs:
               "init_boot_role":init_info["role"],
               "kernel_release":evidence["kernel_release_candidates"],
               "auto_source":source_candidates("6.6.143-Kono-Ha")[0]["profile"],
+              "dtb_detection":dtb_json["device_tree_images"][0]["format"],
+              "super_unpack":super_report["super_extraction"][0]["status"],
               "rom_archive_profile":profile["profile"],
               "preserved_rom_members":sorted(extracted),
               "block_ota_reconstruction":block_report["status"],
