@@ -680,14 +680,19 @@ def classify_kernel_input(path: Path) -> dict:
     return info
 
 
-def copy_unrecognized_input(path: Path, dest: Path, profile: dict) -> dict:
-    """Keep an unknown binary inspectable instead of rejecting it because of its extension."""
+def copy_unrecognized_input(path: Path, dest: Path, profile: dict, source_name: str = "") -> dict:
+    """Keep an unknown binary inspectable and preserve its trusted original download basename."""
     folder=dest/"rom-reference"
     folder.mkdir(parents=True,exist_ok=True)
     suffix=path.suffix.lower()
     role=profile.get("image_role") or ("android-image" if profile.get("kind")=="android-image" else "binary-input")
-    safe_suffix=suffix if re.fullmatch(r"\.[a-z0-9]{1,12}",suffix) else ".bin"
-    filename=role.replace("/","-")+safe_suffix
+    raw_name=Path(str(source_name or "")).name.strip()
+    safe_name=re.sub(r"[^A-Za-z0-9._-]+","-",raw_name).strip(".-")
+    if not safe_name or safe_name.lower() in {"download","downloaded-source","binary","file"}:
+        safe_suffix=suffix if re.fullmatch(r"\.[a-z0-9]{1,12}",suffix) else ".bin"
+        filename=role.replace("/","-")+safe_suffix
+    else:
+        filename=safe_name[:140]
     target=folder/filename
     if path.resolve()!=target.resolve():
         shutil.copy2(path,target)
@@ -921,7 +926,7 @@ def main():
                 archive_profile = inspect_archive_profile(archive)
                 raw_profile = classify_kernel_input(archive)
                 if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
-                    rom_meta = copy_unrecognized_input(archive, dest, raw_profile)
+                    rom_meta = copy_unrecognized_input(archive, dest, raw_profile, label)
                     revision = "input-sha256:" + sha256_file(archive)
                     kind = "kernel-image" if raw_profile["kind"] in {"android-boot-image","android-image"} else "opaque-input"
                     label = "Android image/binary input (content-inspected; preserved as reference)"
