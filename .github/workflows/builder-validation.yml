@@ -115,7 +115,7 @@ jobs:
           cached_ramdisk=cache_analysis/"ramdisks"/"boot"/"init.rc"
           cached_ramdisk.parent.mkdir(parents=True,exist_ok=True)
           cached_ramdisk.write_text("on early-init\\n",encoding="utf-8")
-          cached_module=cache_analysis/"modules"/"vendor"/"lib"/"modules"/"test.ko"
+          cached_module=cache_analysis/"filesystem"/"vendor"/"lib"/"modules"/"test.ko"
           cached_module.parent.mkdir(parents=True,exist_ok=True)
           cached_module.write_bytes(b"ELF-test-module")
           boot_copy=root/"prepared"/"rom-reference"/"partitions"/"images"/"boot.img"
