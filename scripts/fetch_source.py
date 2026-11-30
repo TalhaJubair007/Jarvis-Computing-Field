@@ -447,10 +447,16 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         total+=size
     total=0
 
+    cache_archive = ".jarvis-rom-cache.json" in set(profile.get("rom_markers", []))
     def write_member(name: str, kind: str, expected_size: int, reader):
         nonlocal total
         relative=PurePosixPath(name)
-        if kind=="partition":
+        # A Jarvis cache ZIP already contains a rom-reference/ root. Restore
+        # that tree directly instead of nesting rom-reference/partitions twice.
+        if cache_archive and relative.parts and relative.parts[0] == "rom-reference":
+            relative=PurePosixPath(*relative.parts[1:])
+            target=reference/relative
+        elif kind=="partition":
             target=reference/"partitions"/relative
         elif kind=="payload":
             target=reference/"payload.bin"
