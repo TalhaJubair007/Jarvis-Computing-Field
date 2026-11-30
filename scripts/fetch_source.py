@@ -401,7 +401,10 @@ def _safe_rom_member(name: str) -> str:
 
 
 def _rom_member_kind(name: str) -> str:
-    base=PurePosixPath(name.replace("\\","/")).name.lower()
+    normalized=name.replace("\\","/")
+    base=PurePosixPath(normalized).name.lower()
+    if normalized.startswith("analysis/"):
+        return "cache-evidence"
     if base=="payload.bin": return "payload"
     if base in {"super.img","boot.img","init_boot.img","vendor_boot.img","vendor_kernel_boot.img",
                 "recovery.img","dtbo.img","vendor_dlkm.img","system_dlkm.img","vendor.img",
@@ -453,6 +456,8 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
             target=reference/"payload.bin"
         elif kind=="block-ota":
             target=reference/"block-ota"/relative
+        elif kind=="cache-evidence":
+            target=reference/"cache-evidence"/relative
         else:
             target=reference/"metadata"/relative
         target.parent.mkdir(parents=True,exist_ok=True)
