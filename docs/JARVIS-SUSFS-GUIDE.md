@@ -56,19 +56,54 @@ The SUSFS kernel patch version and the userspace module release are separate ver
 
 The live Jarvis builder includes a **Saved Kernel Sources** library. A previously modified source archive can be selected again for later SUSFS or manager updates; the original archive is retained in the private `jarvis-files` bucket until explicitly deleted. New archives are uploaded in resumable 10 MiB chunks, individually verified by SHA-256, and recorded in D1. A dropped connection can resume by selecting the same file again in the same browser. Completed archives can be reused without another upload.
 
-- Accepted source archives: ZIP, TAR, TAR.GZ, TGZ, TAR.XZ and TAR.BZ2.
+- The source/input uploader accepts any filename extension and stores the bytes in 10 MiB verified chunks. ZIP/TAR/7z containers are identified by content; unfamiliar binaries are preserved for inspection instead of being rejected by extension.
 - Maximum source archive size: 700 MiB per upload, subject to the 950 MiB Jarvis private-storage soft quota.
 - Operation choices: **Upgrade existing modified source**, **Continue custom source**, or **Inspect only**.
 - A short-lived signed download link streams the archive to the GitHub runner. The saved private object remains unchanged; every build works on a fresh extracted copy.
 - Each 10 MiB part is stored as a separate private object to fit the configured Supabase Free object-size limit. The saved checksum is a SHA-256 chunk-manifest digest; each chunk also has its own verified SHA-256 value. The runner separately records the downloaded source archive digest in its source metadata.
-- The builder can only patch a kernel source tree. An already compiled `Image`, `Image.gz`, `Image.lz4`, `boot.img` or `init_boot.img` is not a source tree. The boot images are optional reference inputs; they do not replace source.
+- The builder can start from boot/ROM inputs and automatically inspect them. A compiled `Image`, `boot.img` or `init_boot.img` is not itself a full source tree. The ROM-first path fingerprints the kernel and searches for a matching source revision before applying source-level SUSFS patches or compiling.
 - When upgrading an older classic SUSFS integration, Jarvis resolves the exact previous version/branch patch and checks that its managed SUSFS files still match that upstream version before reversing and replacing them. Any locally modified SUSFS-managed file or unknown patch state blocks the upgrade rather than overwriting it. A copy of the replaced managed SUSFS files is included in the preparation report.
 
 Saved archives can be deleted from the source library when no longer needed. Deletion removes their private storage parts and the corresponding D1 records.
 
-## boot.img and init_boot.img references
+## ROM-first kernel discovery and image inputs
 
-The Jarvis form accepts either a public URL or a manual private upload for each image. Uploads are limited to 45 MiB per image, must have the Android `ANDROID!` boot-image header, and are recorded with a SHA-256 report. The builder passes a short-lived private link to the runner. These images are device-reference evidence only: they do not contain the full kernel build tree and cannot replace the matching device kernel source repository/archive. The builder does not flash either image.
+The live builder accepts a primary input as a manual upload, saved private input, public repository URL, direct file URL, public share link, or public release/forum/Telegram page. File extensions are not used as the admission rule. The runner identifies common content signatures and preserves an unfamiliar binary for inspection. Public links must be HTTPS and publicly fetchable; local/private-network addresses, embedded credentials, and signed/authentication-token URLs are rejected.
+
+The ROM dissection helper inspects ZIP, TAR and 7z containers by their members and extracts kernel-relevant content without unpacking unrelated application/user data. It looks for:
+
+- Modern A/B OTA payloads: `payload.bin`, then the actual partition table is read before extracting the partitions that exist. It looks for `boot`, `init_boot`, `vendor_boot`, `vendor_kernel_boot`, `recovery`, `dtbo`, `vendor_dlkm`, `system_dlkm`, `vendor`, `system`, `odm`, `product` and relevant vbmeta images.
+- Fastboot/factory ROMs: loose partition images and `super.img`. Sparse images are expanded when the AOSP sparse-image tool is available; dynamic partitions are unpacked when `lpunpack` is present.
+- Older recovery ROMs: `system.new.dat[.br]`, `vendor.new.dat[.br]`, transfer lists and patch data. Full new-block extents can be reconstructed. Delta operations that require a previous partition image are reported, not guessed.
+- Boot-family partitions: Android boot headers v0-v4, boot kernel/ramdisk lengths, vendor_boot fragments through AOSP `unpack_bootimg.py`, ramdisk CPIO contents, DTB/DTBO candidates, extracted kernel fingerprints and embedded IKCONFIG where present.
+- Kernel modules and compatibility evidence: `.ko` inventory, module vermagic where `modinfo` is available, partition metadata, kernel release, compiler/build markers and KSU/SUSFS config symbols.
+
+The ROM report is `rom-dissection-report.json`. It records the input file inventory, hashes, partitions found, extracted payloads, kernel fingerprints, module inventory, source candidates, confidence and any extraction limitations.
+
+### boot.img versus init_boot.img
+
+For Android GKI boot header v3/v4, `boot.img` contains the kernel payload and the boot ramdisk; `init_boot.img` carries the generic ramdisk and normally has no kernel payload. `vendor_boot.img` can carry vendor ramdisk fragments and DTB data; some devices also have `vendor_kernel_boot.img`. Jarvis examines image headers instead of trusting their filenames. An init_boot-only upload is still useful: it gives ramdisk and firmware context, but the actual kernel must be found in another supplied partition/ROM or obtained from a matching source.
+
+### Onyx source matching
+
+For POCO F7 / Onyx, the current source candidates are deliberately distinct:
+
+| Extracted kernel fingerprint | Source candidate | Handling |
+|---|---|---|
+| Linux 6.6.56 | Xiaomi `MiCode/Xiaomi_Kernel_OpenSource`, branch `onyx-v-oss` | Official Xiaomi source drop; its Qualcomm/Kleaf build flow needs its own config/build validation before claiming a SUSFS build. |
+| Linux 6.6.143 / Kono-Ha marker | `onyx-oss/konoha-kernel-gki`, pinned revision `d6b71af752d00499a238ceff5bab30592cc8d0a8` | Community Onyx GKI tree with `konoha_defconfig` and a provider AnyKernel installer. |
+
+Auto mode does not select a random source just because the device codename is Onyx. It reads the extracted kernel release/config/build fingerprint and selects only a matching pinned candidate. If the ROM has an unknown kernel release, the job stops with a source-match report and asks for the exact matching source URL or an explicit source profile. A user-selected custom source takes priority.
+
+### Binary reverse engineering and patch limits
+
+Jarvis can inspect an extracted kernel binary, recover embedded IKCONFIG when available, identify strings/release/compiler markers, inspect module vermagic, and report existing KSU/SUSFS indicators. This is useful for source discovery and compatibility analysis. It is not a substitute for kernel source: SUSFS introduces C source, hooks, Kconfig, manager integration and ABI/build changes. The builder will not claim that it can add SUSFS to every stripped prebuilt kernel by decompiling or patching raw machine code. When no matching source exists, it returns the extracted kernel and report rather than presenting an unverified binary as a rebuilt SUSFS kernel.
+
+### Upload and storage limits
+
+Manual inputs use the saved private library and verified resumable 10 MiB chunks. The current manual input limit remains 700 MiB per item and Jarvis has a 950 MiB private-storage soft quota. Cloudflare R2 is not enabled on the connected account, so full ROM images larger than that must currently be provided through a public direct/release/share URL. Once R2 is enabled in the Cloudflare Dashboard, the storage backend can be extended to multipart upload for full multi-gigabyte ROM archives. A public URL fetched by the runner uses the source fetcher's 6 GiB download cap.
+
+The builder does not flash images. Repacked unsigned boot images are not described as AVB-signed or flash-ready; stock AVB signatures and OEM boot signing cannot be recreated without the device's signing keys and correct image-layout metadata.
 
 ## Root implementation compatibility
 
