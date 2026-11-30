@@ -46,6 +46,71 @@ jobs:
           test -x "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/customize.sh"
           bash -n "$RUNNER_TEMP/module-starter/service.sh"
+      - name: Validate ROM-first boot/init_boot extraction and source fingerprint matching
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, struct, tempfile, zipfile
+          from pathlib import Path
+          from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
+          from scripts.rom_dissection import (
+              parse_boot_header, extract_boot_segments, kernel_evidence,
+              source_candidates, file_signature
+          )
+
+          root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
+          out=root/"analysis"
+          out.mkdir()
+          def make_boot(path, kernel, ramdisk):
+              header=bytearray(4096)
+              header[:8]=b"ANDROID!"
+              struct.pack_into("<III",header,8,len(kernel),len(ramdisk),0)
+              struct.pack_into("<I",header,20,1580)
+              struct.pack_into("<I",header,40,4)
+              struct.pack_into("<I",header,1580,0)
+              page=lambda x: (x+4095)//4096*4096
+              path.write_bytes(bytes(header)+kernel+b"\0"*(page(len(kernel))-len(kernel))+
+                               ramdisk+b"\0"*(page(len(ramdisk))-len(ramdisk)))
+          boot=root/"boot.img"
+          init_boot=root/"init_boot.img"
+          kernel=b"Linux version 6.6.143-Kono-Ha #1 SMP PREEMPT\0"
+          make_boot(boot,kernel,b"ANDROID_RAMDISK")
+          make_boot(init_boot,b"",b"GENERIC_RAMDISK")
+          boot_info=parse_boot_header(boot)
+          init_info=parse_boot_header(init_boot)
+          assert boot_info["role"]=="boot" and boot_info["kernel_size"]>0,boot_info
+          assert init_info["role"]=="init_boot" and init_info["kernel_size"]==0,init_info
+          boot_parts=extract_boot_segments(boot,out/"boot",boot_info)
+          init_parts=extract_boot_segments(init_boot,out/"init_boot",init_info)
+          kernel_path=Path(boot_parts["segments"]["kernel"]["path"])
+          evidence=kernel_evidence(kernel_path,out/"kernel-evidence")
+          assert evidence["kernel_release_candidates"]==["6.6.143-Kono-Ha"],evidence
+          assert "kernel" not in init_parts["segments"],init_parts
+          assert source_candidates("6.6.143-Kono-Ha")[0]["repository"].endswith("konoha-kernel-gki.git")
+          assert source_candidates("6.6.56")[0]["repository"].endswith("Xiaomi_Kernel_OpenSource.git")
+
+          rom=root/"onyx-rom.zip"
+          with zipfile.ZipFile(rom,"w",zipfile.ZIP_DEFLATED) as z:
+              z.write(boot,"images/boot.img")
+              z.write(init_boot,"images/init_boot.img")
+              z.writestr("payload.bin",b"CrAU"+b"\0"*128)
+              z.writestr("metadata","ota-type=AB\n")
+          profile=inspect_archive_profile(rom)
+          assert profile["profile"]=="android-rom-package",profile
+          manifest=preserve_rom_reference(rom,root/"prepared",profile)
+          extracted={item["name"] for item in manifest["extracted_reference_files"]}
+          assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
+          assert file_signature(boot)["format"]=="android-boot-image"
+          print(json.dumps({
+              "boot_image_role":boot_info["role"],
+              "init_boot_role":init_info["role"],
+              "kernel_release":evidence["kernel_release_candidates"],
+              "auto_source":source_candidates("6.6.143-Kono-Ha")[0]["profile"],
+              "rom_archive_profile":profile["profile"],
+              "preserved_rom_members":sorted(extracted),
+              "result":"passed"
+          },indent=2))
+          PY
       - name: Validate AOSP lunch target auto-discovery
         run: |
           set -euo pipefail
