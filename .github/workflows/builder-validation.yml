@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import gzip, json, os, struct, sys, tempfile, zipfile
+          import gzip, json, os, struct, subprocess, sys, tempfile, zipfile
           from pathlib import Path
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
           from scripts.rom_dissection import (
@@ -131,7 +131,10 @@ jobs:
           mockbin=root/"mock-super-tools"
           mockbin.mkdir()
           lpdump=mockbin/"lpdump"
-          lpdump.write_text("#!/usr/bin/env python3\\nimport json\\nprint(json.dumps({\\"metadata_slot_count\\":2,\\"groups\\":[\\"qti_dynamic_partitions_a\\"]}))\\n",encoding="utf-8")
+          lpdump.write_text("""#!/usr/bin/env python3
+          import json
+          print(json.dumps({"metadata_slot_count":2,"groups":["qti_dynamic_partitions_a"]}))
+          """,encoding="utf-8")
           lpdump.chmod(0o755)
           lpunpack=mockbin/"lpunpack"
           lpunpack.write_text("""#!/usr/bin/env python3
@@ -157,7 +160,6 @@ jobs:
           assert super_report["super_extraction"][0]["status"]=="success",super_report
 
           # Build a compact ROM cache and prove it can be selected/reopened next time.
-          import subprocess
           cache_analysis=root/"cache-analysis"
           cache_analysis.mkdir()
           cached_kernel=cache_analysis/"unpacked-images"/"boot"/"kernel"
