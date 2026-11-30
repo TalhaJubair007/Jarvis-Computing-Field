@@ -104,7 +104,7 @@ jobs:
 
           # Verify legacy block-OTA reconstruction from new.dat + transfer.list.
           transfer=root/"system.transfer.list"
-          transfer.write_text("4\\n4\\n0\\n0\\nnew 4,0,1,2,3\\nzero 2,1,2,3,4\\n",encoding="utf-8")
+          transfer.write_text("4\n4\n0\n0\nnew 4,0,1,2,3\nzero 2,1,2,3,4\n",encoding="utf-8")
           new_data=root/"system.new.dat"
           first=b"A"*4096
           second=b"B"*4096
