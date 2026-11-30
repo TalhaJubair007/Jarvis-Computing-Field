@@ -70,6 +70,10 @@ Saved archives can be deleted from the source library when no longer needed. Del
 
 The live builder accepts a primary input as a manual upload, saved private input, public repository URL, direct file URL, public share link, or public release/forum/Telegram page. File extensions are not used as the admission rule. The runner identifies common content signatures and preserves an unfamiliar binary for inspection. Public links must be HTTPS and publicly fetchable; local/private-network addresses, embedded credentials, and signed/authentication-token URLs are rejected.
 
+**Jarvis now saves a second, reusable ROM analysis cache automatically after dissection.** The untouched uploaded source archive stays as its own private library entry. The generated cache is a separate `ROM cache - <device> - <kernel release>.zip` entry in the same Saved Kernel Sources selector. It contains the extracted boot-chain partitions, kernel payloads, embedded IKCONFIG when found, ramdisk/DTB extraction outputs, kernel-module evidence, hashes, the full dissection report, and the recommended pinned source fingerprint. The original multi-gigabyte `payload.bin`, `super.img`, and large `system/vendor` partitions are not duplicated into the cache when they are not needed for kernel-source patching.
+
+On the next run, select the saved ROM cache instead of uploading the ROM again. Jarvis recognizes its internal cache manifest as an Android ROM package, re-runs the integrity/dissection checks on the saved partition files, and resolves the matching kernel source from the stored fingerprint. If the selected source tree was separately uploaded, keep that original saved source archive too; the ROM cache and the kernel source are different inputs.
+
 The ROM dissection helper inspects ZIP, TAR and 7z containers by their members and extracts kernel-relevant content without unpacking unrelated application/user data. It looks for:
 
 - Modern A/B OTA payloads: `payload.bin`, then the actual partition table is read before extracting the partitions that exist. It looks for `boot`, `init_boot`, `vendor_boot`, `vendor_kernel_boot`, `recovery`, `dtbo`, `vendor_dlkm`, `system_dlkm`, `vendor`, `system`, `odm`, `product` and relevant vbmeta images.
@@ -101,7 +105,7 @@ Jarvis can inspect an extracted kernel binary, recover embedded IKCONFIG when av
 
 ### Upload and storage limits
 
-Manual inputs use the saved private library and verified resumable 10 MiB chunks. The current manual input limit remains 700 MiB per item and Jarvis has a 950 MiB private-storage soft quota. Cloudflare R2 is not enabled on the connected account, so full ROM images larger than that must currently be provided through a public direct/release/share URL. Once R2 is enabled in the Cloudflare Dashboard, the storage backend can be extended to multipart upload for full multi-gigabyte ROM archives. A public URL fetched by the runner uses the source fetcher's 6 GiB download cap.
+Manual inputs use the saved private library and verified resumable 10 MiB chunks. The current manual input limit remains 700 MiB per item and Jarvis has a 950 MiB private-storage soft quota. Generated ROM caches use the same private chunk store and are subject to the remaining quota; when it is full, Jarvis keeps the run's inspection artifact and warns that the private cache was not saved. Cloudflare R2 is not enabled on the connected account, so full ROM images larger than that must currently be provided through a public direct/release/share URL. Once R2 is enabled in the Cloudflare Dashboard, the storage backend can be extended to multipart upload for full multi-gigabyte ROM archives. A public URL fetched by the runner uses the source fetcher's 6 GiB download cap.
 
 The builder does not flash images. Repacked unsigned boot images are not described as AVB-signed or flash-ready; stock AVB signatures and OEM boot signing cannot be recreated without the device's signing keys and correct image-layout metadata.
 
