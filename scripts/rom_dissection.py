@@ -760,7 +760,78 @@ def main() -> int:
         extracted = extract_filesystem(path, partition, output)
         report["filesystem_extraction"].append(extracted)
     module_inventory = inspect_modules(output / "filesystem") if (output / "filesystem").exists() else {"count": 0, "modules": []}
+
+    # Rehydrate the saved Jarvis analysis layer from a ROM cache. These files were
+    # extracted and hashed during the previous run, so the next patching run can
+    # reuse the exact kernel payload/config/ramdisk/module evidence without
+    # uploading or dissecting the original multi-gigabyte ROM again.
+    cache_root = root / "cache-evidence" / "analysis"
+    cache_manifest_path = root / "metadata" / ".jarvis-rom-cache.json"
+    cache_manifest = {}
+    if cache_manifest_path.is_file():
+        try:
+            cache_manifest = json.loads(cache_manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            cache_manifest = {}
+    cached_kernel_evidence = []
+    cached_kernel_root = cache_root / "unpacked-images"
+    if cached_kernel_root.exists():
+        for candidate in cached_kernel_root.rglob("*"):
+            if not candidate.is_file() or candidate.name.lower() not in {"kernel", "image", "image.gz", "image.lz4"}:
+                continue
+            try:
+                evidence = kernel_evidence(candidate, output / "kernel-evidence")
+                evidence["reused_from_rom_cache"] = True
+                cached_kernel_evidence.append(evidence)
+            except (OSError, ValueError) as exc:
+                report["limitations"].append("Saved kernel payload evidence could not be reopened: " + str(exc)[:500])
+    existing_kernel_hashes = {item.get("sha256") for item in report["kernel_candidates"]}
+    for evidence in cached_kernel_evidence:
+        if evidence.get("sha256") not in existing_kernel_hashes:
+            report["kernel_candidates"].append(evidence)
+            existing_kernel_hashes.add(evidence.get("sha256"))
+
+    cached_config_root = cache_root / "kernel-evidence"
+    cached_configs = []
+    if cached_config_root.exists():
+        for config_path in cached_config_root.rglob("*.config"):
+            if config_path.is_file():
+                cached_configs.append({
+                    "path": str(config_path.relative_to(root)),
+                    "size": config_path.stat().st_size,
+                    "sha256": sha256(config_path),
+                    "reused_from_rom_cache": True,
+                })
+    cached_ramdisk_root = cache_root / "ramdisks"
+    cached_ramdisk_files = [
+        str(path.relative_to(root)) for path in cached_ramdisk_root.rglob("*")
+        if path.is_file()
+    ] if cached_ramdisk_root.exists() else []
+
+    cached_module_root = cache_root / "modules"
+    cached_module_inventory = inspect_modules(cached_module_root) if cached_module_root.exists() else {"count": 0, "modules": []}
+    combined_modules = list(module_inventory.get("modules", []))
+    known_module_paths = {item.get("path") for item in combined_modules}
+    for item in cached_module_inventory.get("modules", []):
+        item["reused_from_rom_cache"] = True
+        if item.get("path") not in known_module_paths:
+            combined_modules.append(item)
+            known_module_paths.add(item.get("path"))
+    module_inventory = {"count": len(combined_modules), "modules": combined_modules[:2000]}
     report["modules"] = module_inventory
+    if cache_manifest:
+        report["reused_rom_cache"] = {
+            "format": cache_manifest.get("format", ""),
+            "device": cache_manifest.get("device", ""),
+            "kernel_release_candidates": cache_manifest.get("kernel_release_candidates", []),
+            "recommended_source": cache_manifest.get("recommended_source"),
+            "included_partitions": cache_manifest.get("included_partitions", []),
+            "cached_kernel_payloads": cached_kernel_evidence,
+            "cached_config_files": cached_configs,
+            "cached_ramdisk_file_count": len(cached_ramdisk_files),
+            "cached_module_count": cached_module_inventory.get("count", 0),
+            "status": "reused"
+        }
 
     # Resolve the best-known source candidate from the extracted kernel fingerprints.
     versions = []
