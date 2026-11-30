@@ -76,11 +76,11 @@ On the next run, select the saved ROM cache in **Saved ROM analysis cache** and 
 
 The ROM dissection helper inspects ZIP, TAR and 7z containers by their members and extracts kernel-relevant content without unpacking unrelated application/user data. It looks for:
 
-- Modern A/B OTA payloads: `payload.bin`, then the actual partition table is read before extracting the partitions that exist. It looks for `boot`, `init_boot`, `vendor_boot`, `vendor_kernel_boot`, `recovery`, `dtbo`, `vendor_dlkm`, `system_dlkm`, `vendor`, `system`, `odm`, `product` and relevant vbmeta images.
+- Modern A/B OTA payloads: `payload.bin`, then the actual partition table is read before extracting the partitions that exist. It looks for `boot`, `init_boot`, `vendor_boot`, `vendor_kernel_boot`, `recovery`, `dtbo`, standalone `dtb`, `vendor_dlkm`, `system_dlkm`, `odm_dlkm`, `vendor`, `system`, `odm`, `product` and relevant vbmeta images.
 - Fastboot/factory ROMs: loose partition images and `super.img`. Sparse images are expanded when the AOSP sparse-image tool is available; dynamic partitions are unpacked when `lpunpack` is present.
 - Older recovery ROMs: `system.new.dat[.br]`, `vendor.new.dat[.br]`, transfer lists and patch data. Full new-block extents can be reconstructed. Delta operations that require a previous partition image are reported, not guessed.
-- Boot-family partitions: Android boot headers v0-v4, boot kernel/ramdisk lengths, vendor_boot fragments through AOSP `unpack_bootimg.py`, ramdisk CPIO contents, DTB/DTBO candidates, extracted kernel fingerprints and embedded IKCONFIG where present.
-- Kernel modules and compatibility evidence: `.ko` inventory, module vermagic where `modinfo` is available, partition metadata, kernel release, compiler/build markers and KSU/SUSFS config symbols.
+- Boot-family partitions: Android boot headers v0-v4, boot kernel/ramdisk lengths, vendor_boot fragments through AOSP `unpack_bootimg.py`, ramdisk CPIO contents, standalone DTB files, DTBO table entries (individual DTBs extracted with bounded offsets), extracted kernel fingerprints and embedded IKCONFIG where present.
+- Kernel modules and compatibility evidence: `.ko` inventory from `vendor_dlkm`, `system_dlkm` and `odm_dlkm`, module vermagic where `modinfo` is available, partition metadata, kernel release, compiler/build markers and KSU/SUSFS config symbols.
 
 The ROM report is `rom-dissection-report.json`. It records the input file inventory, hashes, partitions found, extracted payloads, kernel fingerprints, module inventory, source candidates, confidence and any extraction limitations.
 
