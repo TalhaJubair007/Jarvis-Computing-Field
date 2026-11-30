@@ -79,6 +79,9 @@ def main() -> int:
     for image in report.get("partition_images", []):
         path = Path(str(image.get("path", "")))
         part = str(image.get("partition_hint") or "")
+        header_role = str((image.get("header") or {}).get("role") or "")
+        if not part and header_role in KEEP_PARTITIONS:
+            part = header_role
         if not part and image.get("role") in KEEP_PARTITIONS:
             part = str(image["role"])
         if not part:
