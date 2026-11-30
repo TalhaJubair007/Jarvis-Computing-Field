@@ -118,8 +118,9 @@ def main() -> int:
     if (rom_root / "kernel-input-inspection.json").is_file():
         add_file(items, "rom-reference/kernel-input-inspection.json", rom_root / "kernel-input-inspection.json")
 
-    if not any(Path(name).name == "boot.img" for name in items):
-        raise SystemExit("The dissection did not recover boot.img; refusing to save an incomplete kernel cache.")
+    boot_family = {"boot.img", "init_boot.img", "vendor_boot.img", "vendor_kernel_boot.img", "recovery.img"}
+    if not any(Path(name).name in boot_family for name in items):
+        raise SystemExit("The dissection did not recover any boot-family partition; refusing to save an incomplete kernel cache.")
     source_discovery = source_meta.get("source_discovery", {})
     recommended = report.get("recommended_source") or {}
     cache_manifest = {
