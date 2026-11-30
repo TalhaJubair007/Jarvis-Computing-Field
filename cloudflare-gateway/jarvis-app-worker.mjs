@@ -4629,7 +4629,6 @@ async function dispatchCloudBuild(env, input, req) {
     kernel_version: kernelVersion,
     root_manager: rootManager,
     root_manager_url: integration.managerSourceUrl,
-    root_manager_ci_channel: integration.managerCiChannel,
     root_manager_ref: integration.managerRef,
     root_manager_mode: integration.managerMode,
     root_manager_variant: integration.managerVariant,
@@ -4640,8 +4639,11 @@ async function dispatchCloudBuild(env, input, req) {
     susfs_profile: integration.susfsProfile,
     susfs_features: integration.susfsFeatures,
     susfs_package_userspace: integration.packageUserspace ? "true" : "false",
-    boot_image_url: bootImageUrl,
-    init_boot_image_url: initBootImageUrl,
+    kernel_reference_json: JSON.stringify({
+      root_manager_ci_channel: integration.managerCiChannel || "",
+      boot_image_url: bootImageUrl,
+      init_boot_image_url: initBootImageUrl
+    }),
     rom_input_url: savedRomCacheUrl
   };
   const path = "/repos/" + encodeURIComponent(config.owner) + "/" + encodeURIComponent(config.repo)
