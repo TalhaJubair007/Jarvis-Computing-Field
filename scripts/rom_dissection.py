@@ -1,0 +1,599 @@
+#!/usr/bin/env python3
+"""Content-driven Android ROM/firmware dissection for kernel build preparation.
+
+This tool never flashes anything. It extracts only kernel-relevant partitions and
+records the evidence needed to decide whether an exact source rebuild is possible.
+"""
+from __future__ import annotations
+
+import argparse
+import bz2
+import gzip
+import hashlib
+import json
+import lzma
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+import zlib
+from pathlib import Path, PurePosixPath
+
+PARTITIONS = {
+    "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
+    "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "system", "odm",
+    "product", "vbmeta", "vbmeta_system", "vbmeta_vendor", "super",
+}
+KERNEL_PARTITIONS = {
+    "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
+    "dtbo", "vendor_dlkm", "system_dlkm", "vendor",
+}
+MAX_ENTRIES = 50000
+MAX_EXTRACTED_BYTES = 12 * 1024 * 1024 * 1024
+MAX_RAMDISK_FILE = 128 * 1024 * 1024
+PAGE_V3 = 4096
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def run_tool(command: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
+    return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def file_signature(path: Path) -> dict:
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(8192)
+    except OSError as exc:
+        return {"format": "unreadable", "error": str(exc)}
+    if data.startswith(b"ANDROID!"):
+        return {"format": "android-boot-image", "role": "boot-family"}
+    if data.startswith(b"VNDRBOOT"):
+        return {"format": "android-vendor-boot", "role": "vendor_boot"}
+    if data.startswith(b"CrAU"):
+        return {"format": "android-ota-payload", "role": "payload"}
+    if data.startswith(bytes.fromhex("3aff26ed")):
+        return {"format": "android-sparse", "role": "partition"}
+    if len(data) > 1082 and data[1080:1082] == b"\x53\xef":
+        return {"format": "ext4", "role": "filesystem"}
+    if len(data) > 1028 and data[1024:1028] == b"EROFS":
+        return {"format": "erofs", "role": "filesystem"}
+    if data.startswith(b"AVB0"):
+        return {"format": "android-vbmeta", "role": "verification-metadata"}
+    if data.startswith(b"PK\x03\x04"):
+        return {"format": "zip", "role": "archive"}
+    if data.startswith(b"\x1f\x8b"):
+        return {"format": "gzip", "role": "compressed"}
+    if data.startswith(b"BZh"):
+        return {"format": "bzip2", "role": "compressed"}
+    if data.startswith(b"\xfd7zXZ\x00"):
+        return {"format": "xz", "role": "compressed"}
+    if data.startswith(b"\x28\xb5\x2f\xfd"):
+        return {"format": "zstd", "role": "compressed"}
+    if data.startswith(b"\x04\x22\x4d\x18") or data.startswith(b"\x02\x21\x4c\x18"):
+        return {"format": "lz4", "role": "compressed"}
+    if data.startswith(b"070701") or data.startswith(b"070702"):
+        return {"format": "cpio", "role": "ramdisk"}
+    if data.startswith(b"\x7fELF"):
+        return {"format": "elf", "role": "binary"}
+    if data.startswith(b"hsqs"):
+        return {"format": "squashfs", "role": "filesystem"}
+    return {"format": "unknown", "role": "binary"}
+
+
+def align(value: int, boundary: int) -> int:
+    if boundary <= 0:
+        raise ValueError("Invalid Android image page size.")
+    return (value + boundary - 1) // boundary * boundary
+
+
+def parse_boot_header(image: Path) -> dict:
+    with image.open("rb") as stream:
+        header = stream.read(4096)
+    if not header.startswith(b"ANDROID!") or len(header) < 44:
+        raise ValueError("Not a complete Android boot image header.")
+    version = struct.unpack_from("<I", header, 40)[0]
+    if version in (3, 4):
+        kernel_size = struct.unpack_from("<I", header, 8)[0]
+        ramdisk_size = struct.unpack_from("<I", header, 12)[0]
+        os_version = struct.unpack_from("<I", header, 16)[0]
+        header_size = struct.unpack_from("<I", header, 20)[0]
+        page_size = PAGE_V3
+        boot_signature_size = struct.unpack_from("<I", header, 1580)[0] if version == 4 and len(header) >= 1584 else 0
+    elif version in (0, 1, 2):
+        kernel_size = struct.unpack_from("<I", header, 8)[0]
+        ramdisk_size = struct.unpack_from("<I", header, 16)[0]
+        page_size = struct.unpack_from("<I", header, 36)[0]
+        os_version = struct.unpack_from("<I", header, 44)[0] if len(header) >= 48 else 0
+        header_size = 0
+        boot_signature_size = 0
+    else:
+        raise ValueError(f"Unsupported Android boot header version {version}.")
+    role = "boot" if kernel_size else ("init_boot" if ramdisk_size else "empty-boot-image")
+    return {
+        "format": "android-boot-image", "role": role, "header_version": version,
+        "kernel_size": kernel_size, "ramdisk_size": ramdisk_size,
+        "page_size": page_size, "header_size": header_size,
+        "os_version_raw": os_version, "boot_signature_size": boot_signature_size,
+    }
+
+
+def extract_boot_segments(image: Path, out: Path, info: dict) -> dict:
+    page = int(info["page_size"])
+    kernel_size = int(info["kernel_size"])
+    ramdisk_size = int(info["ramdisk_size"])
+    out.mkdir(parents=True, exist_ok=True)
+    results = {"role": info["role"], "segments": {}, "method": "bounded-header-parser"}
+    if kernel_size:
+        start = page
+        end = start + kernel_size
+        if end > image.stat().st_size:
+            raise ValueError("Kernel segment extends beyond the boot image.")
+        kernel = out / "kernel"
+        with image.open("rb") as source, kernel.open("wb") as target:
+            source.seek(start)
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        results["segments"]["kernel"] = {"path": str(kernel), "size": kernel.stat().st_size, "sha256": sha256(kernel)}
+    if ramdisk_size:
+        start = page + align(kernel_size, page)
+        end = start + ramdisk_size
+        if end > image.stat().st_size:
+            raise ValueError("Ramdisk segment extends beyond the boot image.")
+        ramdisk = out / "ramdisk"
+        with image.open("rb") as source, ramdisk.open("wb") as target:
+            source.seek(start)
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        results["segments"]["ramdisk"] = {"path": str(ramdisk), "size": ramdisk.stat().st_size, "sha256": sha256(ramdisk)}
+    results["note"] = "For Android boot header v3/v4, the kernel payload is in boot.img; init_boot.img is the generic ramdisk partition."
+    return results
+
+
+def decompress_blob(source: Path, dest: Path) -> Path:
+    signature = file_signature(source)["format"]
+    if signature == "cpio":
+        return source
+    command = None
+    if signature == "gzip":
+        with gzip.open(source, "rb") as src, dest.open("wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        return dest
+    if signature == "bzip2":
+        with bz2.open(source, "rb") as src, dest.open("wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        return dest
+    if signature == "xz":
+        with lzma.open(source, "rb") as src, dest.open("wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        return dest
+    if signature == "zstd":
+        command = ["zstd", "-q", "-d", "-c", str(source)]
+    elif signature == "lz4":
+        command = ["lz4", "-q", "-d", "-c", str(source)]
+    if command and shutil.which(command[0]):
+        with dest.open("wb") as out:
+            result = subprocess.run(command, stdout=out, stderr=subprocess.PIPE, timeout=300, check=False)
+        if result.returncode == 0:
+            return dest
+        dest.unlink(missing_ok=True)
+    return source
+
+
+def extract_newc_cpio(archive: Path, destination: Path) -> dict:
+    """Extract only regular files/directories from newc/crc cpio; reject path escapes."""
+    data = archive.read_bytes()
+    position = 0
+    files, skipped, written = [], [], 0
+    destination.mkdir(parents=True, exist_ok=True)
+    while position + 110 <= len(data):
+        magic = data[position:position + 6]
+        if magic not in (b"070701", b"070702"):
+            break
+        fields = []
+        try:
+            for i in range(13):
+                fields.append(int(data[position + 6 + i * 8: position + 14 + i * 8], 16))
+        except ValueError:
+            break
+        mode = fields[1]
+        file_size = fields[6]
+        name_size = fields[11]
+        if name_size <= 0 or file_size > MAX_RAMDISK_FILE:
+            skipped.append("invalid or oversized cpio entry")
+            break
+        name_start = position + 110
+        name_end = name_start + name_size
+        if name_end > len(data):
+            break
+        name = data[name_start:name_end - 1].decode("utf-8", "replace")
+        data_start = align(name_end, 4)
+        data_end = data_start + file_size
+        if data_end > len(data):
+            break
+        position = align(data_end, 4)
+        if name == "TRAILER!!!":
+            break
+        rel = PurePosixPath(name)
+        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            skipped.append(name)
+            continue
+        target = destination.joinpath(*rel.parts)
+        kind = mode & 0o170000
+        if kind == 0o040000:
+            target.mkdir(parents=True, exist_ok=True)
+        elif kind == 0o100000:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as output:
+                output.write(data[data_start:data_end])
+            written += file_size
+            files.append({"path": str(rel), "size": file_size})
+        else:
+            skipped.append(name)
+    return {"files": files, "file_count": len(files), "bytes_written": written, "skipped": skipped[:200]}
+
+
+def kernel_evidence(kernel: Path, report_dir: Path) -> dict:
+    data = kernel.read_bytes()
+    text = data.decode("latin1", "ignore")
+    releases = re.findall(r"Linux version\\s+([^\\s\\x00]+)", text)
+    compilers = re.findall(r"(?:clang version|gcc version|GCC: \\([^)]*\\))[^\\x00\\n]{0,180}", text, flags=re.I)
+    build_tags = sorted(set(re.findall(r"(?:Kono-Ha|KernelSU|KSU|SUSFS|LTO=|clang-r\\d+)[^\\x00\\n]{0,100}", text, flags=re.I)))[:100]
+    result = {
+        "file": str(kernel), "size": kernel.stat().st_size, "sha256": sha256(kernel),
+        "kernel_release_candidates": sorted(set(releases))[:20],
+        "compiler_strings": sorted(set(compilers))[:30],
+        "build_markers": build_tags,
+        "ikconfig_found": False,
+    }
+    marker = data.find(b"IKCFG_ST")
+    if marker >= 0:
+        end = data.find(b"IKCFG_ED", marker + 8)
+        if end > marker:
+            config_blob = data[marker + 8:end]
+            config = None
+            for decoder in (gzip.decompress, zlib.decompress):
+                try:
+                    config = decoder(config_blob)
+                    break
+                except Exception:
+                    continue
+            if config and b"CONFIG_" in config:
+                config_path = report_dir / "recovered-kernel.config"
+                config_path.write_bytes(config)
+                config_text = config.decode("utf-8", "ignore")
+                result["ikconfig_found"] = True
+                result["ikconfig_path"] = str(config_path)
+                result["config_symbols"] = {
+                    key: bool(re.search(r"(?m)^" + re.escape(key) + r"=y$", config_text))
+                    for key in ("CONFIG_KSU", "CONFIG_KSU_SUSFS", "CONFIG_KALLSYMS", "CONFIG_IKCONFIG")
+                }
+                local = re.search(r'(?m)^CONFIG_LOCALVERSION="([^"]*)"', config_text)
+                if local:
+                    result["localversion"] = local.group(1)
+    if not result["kernel_release_candidates"]:
+        result["note"] = "The kernel payload did not expose a readable Linux version string. This is not proof that the binary is invalid."
+    return result
+
+
+def inspect_modules(root: Path) -> dict:
+    modules = []
+    for path in root.rglob("*.ko"):
+        if not path.is_file():
+            continue
+        item = {"path": str(path.relative_to(root)), "size": path.stat().st_size, "sha256": sha256(path)}
+        if shutil.which("modinfo"):
+            info = run_tool(["modinfo", "-F", "vermagic", str(path)], timeout=20)
+            if info.returncode == 0:
+                item["vermagic"] = info.stdout.strip()
+        modules.append(item)
+    return {"count": len(modules), "modules": modules[:1000]}
+
+
+def extract_filesystem(image: Path, partition: str, out: Path) -> dict:
+    sig = file_signature(image)
+    result = {"partition": partition, "format": sig["format"], "extracted": False}
+    target = out / "filesystem" / partition
+    if sig["format"] == "android-sparse":
+        if not shutil.which("simg2img"):
+            result["reason"] = "simg2img is unavailable."
+            return result
+        raw = out / "working" / (partition + ".raw.img")
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        cmd = run_tool(["simg2img", str(image), str(raw)], timeout=300)
+        if cmd.returncode:
+            result["reason"] = (cmd.stderr or cmd.stdout)[-1500:]
+            return result
+        image = raw
+        sig = file_signature(image)
+        result["format"] = sig["format"]
+    if sig["format"] == "erofs" and shutil.which("fsck.erofs"):
+        target.mkdir(parents=True, exist_ok=True)
+        cmd = run_tool(["fsck.erofs", "--extract=" + str(target), str(image)], timeout=900)
+        result.update({"extracted": cmd.returncode == 0, "tool": "fsck.erofs"})
+        if cmd.returncode:
+            result["reason"] = (cmd.stderr or cmd.stdout)[-1500:]
+    elif sig["format"] == "ext4" and shutil.which("debugfs"):
+        target.mkdir(parents=True, exist_ok=True)
+        found = False
+        for internal in ("/lib/modules", "/vendor/lib/modules", "/etc/modules.load", "/vendor/etc/modules.load"):
+            cmd = run_tool(["debugfs", "-R", "ls -p " + internal, str(image)], timeout=45)
+            if cmd.returncode == 0 and cmd.stdout.strip() and "File not found" not in cmd.stdout:
+                found = True
+                if internal.endswith("modules") and "load" not in internal:
+                    run_tool(["debugfs", "-R", "rdump " + internal + " " + str(target), str(image)], timeout=180)
+        result.update({"extracted": found, "tool": "debugfs"})
+        if not found:
+            result["reason"] = "No common kernel-module paths were found by debugfs."
+    else:
+        result["reason"] = "No matching filesystem extractor is installed or the partition uses another format."
+    return result
+
+
+def find_partition_name(path: Path) -> str:
+    name = path.name.lower()
+    if name.endswith(".img"):
+        name = name[:-4]
+    if name in PARTITIONS:
+        return name
+    for key in PARTITIONS:
+        if name.startswith(key + "_") or name.startswith(key + "-"):
+            return key
+    return ""
+
+
+def collect_input_files(root: Path) -> list[Path]:
+    files = []
+    for path in root.rglob("*"):
+        if path.is_file():
+            files.append(path)
+            if len(files) >= MAX_ENTRIES:
+                break
+    return files
+
+
+def unpack_payload(payload: Path, output: Path, report: dict) -> list[Path]:
+    binary = shutil.which("payload-dumper-go")
+    if not binary:
+        report.setdefault("payload_extraction", []).append({
+            "file": str(payload), "status": "not-run", "reason": "payload-dumper-go is not installed."
+        })
+        return []
+    output.mkdir(parents=True, exist_ok=True)
+    partitions = "boot,init_boot,vendor_boot,vendor_kernel_boot,recovery,dtbo,vendor_dlkm,system_dlkm,vendor,vbmeta,vbmeta_system,vbmeta_vendor"
+    command = [binary, "-c", "4", "-p", partitions, "-o", str(output), str(payload)]
+    result = run_tool(command, timeout=2400)
+    found = [p for p in output.rglob("*") if p.is_file()]
+    report.setdefault("payload_extraction", []).append({
+        "file": str(payload), "status": "success" if result.returncode == 0 else "partial-or-failed",
+        "exit_code": result.returncode, "requested_partitions": partitions.split(","),
+        "outputs": [str(p) for p in found[:500]],
+        "stdout_tail": result.stdout[-4000:], "stderr_tail": result.stderr[-4000:],
+        "note": "Incremental/delta OTAs may require the exact previous full images; missing source extents are not synthesized."
+    })
+    return found
+
+
+def unpack_super(image: Path, output: Path, report: dict) -> list[Path]:
+    source = image
+    if file_signature(image)["format"] == "android-sparse":
+        if not shutil.which("simg2img"):
+            report.setdefault("super_extraction", []).append({"status": "blocked", "reason": "simg2img is unavailable."})
+            return []
+        source = output / "super.raw.img"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        result = run_tool(["simg2img", str(image), str(source)], timeout=600)
+        if result.returncode:
+            report.setdefault("super_extraction", []).append({"status": "failed", "stderr": result.stderr[-2000:]})
+            return []
+    binary = shutil.which("lpunpack")
+    if not binary:
+        report.setdefault("super_extraction", []).append({
+            "status": "not-run", "reason": "AOSP lpunpack is unavailable; super.img was retained intact."
+        })
+        return []
+    destination = output / "super-partitions"
+    destination.mkdir(parents=True, exist_ok=True)
+    result = run_tool([binary, str(source), str(destination)], timeout=1200)
+    files = [p for p in destination.rglob("*") if p.is_file()]
+    report.setdefault("super_extraction", []).append({
+        "status": "success" if result.returncode == 0 else "failed",
+        "exit_code": result.returncode, "outputs": [str(p) for p in files[:1000]],
+        "stdout_tail": result.stdout[-3000:], "stderr_tail": result.stderr[-3000:]
+    })
+    return files
+
+
+def source_candidates(release: str, localversion: str = "") -> list[dict]:
+    candidates = []
+    combined = (release + " " + localversion).lower()
+    if "6.6.56" in combined:
+        candidates.append({
+            "repository": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git",
+            "ref": "onyx-v-oss", "commit": "58e48d87fdc02f1e2978547f75ea524962217cc5",
+            "profile": "xiaomi-official-onyx", "match": "exact-kernel-release-family",
+            "confidence": "high",
+            "reason": "The public Onyx branch is based on Linux 6.6.56 and is the corresponding Xiaomi source drop."
+        })
+    if "6.6.143" in combined or "kono-ha-kernel" in combined or "konoha" in combined:
+        candidates.append({
+            "repository": "https://github.com/onyx-oss/konoha-kernel-gki.git",
+            "ref": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
+            "commit": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
+            "profile": "community-konoha-gki", "match": "community-kernel-release-marker",
+            "confidence": "medium",
+            "reason": "The Onyx community tree exposes a Konoha GKI profile; verify its exact release/config against the extracted ROM before using it."
+        })
+    return candidates
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, help="Directory containing extracted ROM, OTA or partition inputs.")
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--unpack-bootimg", default="", help="Path to AOSP unpack_bootimg.py.")
+    args = parser.parse_args()
+    root = Path(args.root).resolve()
+    output = Path(args.output).resolve()
+    if not root.is_dir():
+        raise SystemExit("ROM input directory does not exist: " + str(root))
+    output.mkdir(parents=True, exist_ok=True)
+    report = {
+        "schema": "jarvis-rom-dissection-v1", "input_root": str(root),
+        "file_inventory": [], "partition_images": [], "kernel_candidates": [],
+        "filesystem_extraction": [], "payload_extraction": [], "super_extraction": [],
+        "source_candidates": [], "limitations": []
+    }
+    files = collect_input_files(root)
+    for path in files:
+        sig = file_signature(path)
+        report["file_inventory"].append({
+            "path": str(path.relative_to(root)), "size": path.stat().st_size,
+            "sha256": sha256(path), **sig
+        })
+    if len(files) >= MAX_ENTRIES:
+        report["limitations"].append("The input tree reached the file inventory cap.")
+
+    # Expand OTA payloads and Android dynamic-partition containers.
+    work_root = output / "expanded"
+    work_root.mkdir(parents=True, exist_ok=True)
+    all_files = list(files)
+    payloads = [p for p in files if file_signature(p)["format"] == "android-ota-payload" or p.name.lower() == "payload.bin"]
+    for index, payload in enumerate(payloads[:8]):
+        all_files.extend(unpack_payload(payload, work_root / ("payload-" + str(index)), report))
+    supers = [p for p in files if find_partition_name(p) == "super" or (p.name.lower() == "super.img")]
+    for index, image in enumerate(supers[:4]):
+        all_files.extend(unpack_super(image, work_root / ("super-" + str(index)), report))
+
+    # Re-scan partition outputs so image roles come from bytes, not extensions.
+    known_seen = set()
+    for path in all_files:
+        if not path.is_file():
+            continue
+        sig = file_signature(path)
+        partition = find_partition_name(path)
+        if sig["format"] in {"android-boot-image", "android-vendor-boot", "android-vbmeta", "android-sparse", "ext4", "erofs"}:
+            key = (str(path.resolve()), sig["format"])
+            if key not in known_seen:
+                known_seen.add(key)
+                item = {
+                    "path": str(path), "filename_hint": path.name,
+                    "partition_hint": partition or None, "size": path.stat().st_size,
+                    "sha256": sha256(path), **sig
+                }
+                if sig["format"] in {"android-boot-image", "android-vendor-boot"}:
+                    image_out = output / "unpacked-images" / (partition or path.stem)
+                    try:
+                        if args.unpack_bootimg and Path(args.unpack_bootimg).is_file():
+                            result = run_tool([
+                                sys.executable, args.unpack_bootimg, "--boot_img", str(path),
+                                "--out", str(image_out)
+                            ], timeout=180)
+                            if result.returncode == 0:
+                                item["unpack_method"] = "AOSP unpack_bootimg.py"
+                                item["unpack_stdout"] = result.stdout[-2000:]
+                            else:
+                                item["unpack_warning"] = (result.stderr or result.stdout)[-2000:]
+                        if not item.get("unpack_method") and sig["format"] == "android-boot-image":
+                            header = parse_boot_header(path)
+                            item["header"] = header
+                            item["segments"] = extract_boot_segments(path, image_out, header)
+                        if not item.get("unpack_method") and sig["format"] == "android-vendor-boot":
+                            item["unpack_warning"] = "vendor_boot requires AOSP unpack_bootimg.py to parse its fragment table and DTB safely."
+                    except Exception as exc:
+                        item["unpack_warning"] = str(exc)[:2000]
+                    for candidate in image_out.rglob("*") if image_out.exists() else []:
+                        if not candidate.is_file():
+                            continue
+                        if candidate.name.lower() in {"kernel", "image", "image.gz", "image.lz4"}:
+                            evidence = kernel_evidence(candidate, output / "kernel-evidence")
+                            item.setdefault("kernel_payloads", []).append(evidence)
+                            report["kernel_candidates"].append(evidence)
+                        elif candidate.name.lower() in {"ramdisk", "vendor_ramdisk", "vendor_ramdisk00"} or "ramdisk" in candidate.name.lower():
+                            ramdisk_root = output / "ramdisks" / candidate.stem
+                            try:
+                                decoded = decompress_blob(candidate, output / "working" / (candidate.name + ".decompressed"))
+                                cpio_info = extract_newc_cpio(decoded, ramdisk_root) if file_signature(decoded)["format"] == "cpio" else {
+                                    "files": [], "file_count": 0, "bytes_written": 0,
+                                    "skipped": [], "note": "Ramdisk compression or archive format not recognized."
+                                }
+                                item.setdefault("ramdisks", []).append({
+                                    "file": str(candidate), "decoded_format": file_signature(decoded)["format"],
+                                    "extraction": cpio_info, "extracted_to": str(ramdisk_root)
+                                })
+                            except Exception as exc:
+                                item.setdefault("ramdisk_errors", []).append(str(exc)[:1000])
+                report["partition_images"].append(item)
+
+    # Extract kernel-module filesystems and preserve all module/ABI evidence.
+    fs_seen = set()
+    for path in all_files:
+        partition = find_partition_name(path)
+        if partition not in {"vendor_dlkm", "system_dlkm", "vendor", "system"} or not path.is_file():
+            continue
+        sig = file_signature(path)["format"]
+        if sig not in {"ext4", "erofs", "android-sparse"}:
+            continue
+        if str(path.resolve()) in fs_seen:
+            continue
+        fs_seen.add(str(path.resolve()))
+        extracted = extract_filesystem(path, partition, output)
+        report["filesystem_extraction"].append(extracted)
+    module_inventory = inspect_modules(output / "filesystem") if (output / "filesystem").exists() else {"count": 0, "modules": []}
+    report["modules"] = module_inventory
+
+    # Resolve the best-known source candidate from the extracted kernel fingerprints.
+    versions = []
+    for candidate in report["kernel_candidates"]:
+        versions.extend(candidate.get("kernel_release_candidates", []))
+    versions = sorted(set(versions))
+    report["kernel_release_candidates"] = versions
+    localversions = [x.get("localversion", "") for x in report["kernel_candidates"] if x.get("localversion")]
+    for release in versions:
+        report["source_candidates"].extend(source_candidates(release, " ".join(localversions)))
+    unique = {}
+    for candidate in report["source_candidates"]:
+        unique[(candidate["repository"], candidate["ref"])] = candidate
+    report["source_candidates"] = list(unique.values())
+    report["recommended_source"] = report["source_candidates"][0] if len(report["source_candidates"]) == 1 else None
+    if not report["partition_images"]:
+        report["limitations"].append("No Android boot-family or partition filesystem image was recognized. The ROM may be encrypted, wrapped in an unsupported container, or incomplete.")
+    if not report["kernel_candidates"]:
+        report["limitations"].append("No kernel payload was recovered. Supply boot.img/vendor_kernel_boot or a full OTA payload containing those partitions.")
+    if report["kernel_candidates"] and not report["source_candidates"]:
+        report["limitations"].append("The kernel release could not be mapped to a pinned Onyx source revision. Jarvis must search for an exact matching source or ask for a source URL; it must not silently compile a different kernel.")
+    report["binary_patch_assessment"] = {
+        "status": "inspection-only",
+        "can_add_susfs_without_source": False,
+        "reason": "SUSFS changes kernel code, hooks, Kconfig and manager integration. An extracted prebuilt Image does not contain enough source/build state to safely recreate and relink those changes. Binary reverse engineering can identify build metadata and supported patch surfaces, but cannot reliably reconstruct the missing kernel source.",
+        "possible_existing_support": any(bool(x.get("config_symbols", {}).get("CONFIG_KSU_SUSFS")) for x in report["kernel_candidates"]),
+    }
+    report_path = output / "rom-dissection-report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps({
+        "report": str(report_path),
+        "files_inspected": len(report["file_inventory"]),
+        "partition_images": len(report["partition_images"]),
+        "kernel_candidates": len(report["kernel_candidates"]),
+        "kernel_releases": report["kernel_release_candidates"],
+        "modules_found": module_inventory["count"],
+        "recommended_source": report["recommended_source"],
+        "limitations": report["limitations"],
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
+        print("ROM DISSECTION ERROR: " + str(exc), file=sys.stderr)
+        raise SystemExit(2)
