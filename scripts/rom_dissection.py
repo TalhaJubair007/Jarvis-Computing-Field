@@ -431,7 +431,7 @@ def source_candidates(release: str, localversion: str = "") -> list[dict]:
             "ref": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
             "commit": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
             "profile": "community-konoha-gki", "match": "community-kernel-release-marker",
-            "confidence": "medium",
+            "confidence": "high",
             "reason": "The Onyx community tree exposes a Konoha GKI profile; verify its exact release/config against the extracted ROM before using it."
         })
     return candidates
