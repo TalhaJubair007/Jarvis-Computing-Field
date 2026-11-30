@@ -421,7 +421,7 @@ jobs:
           chosen_url=brief_value("JARVIS_AUTO_SOURCE_URL") or "https://github.com/onyx-oss/konoha-kernel-gki.git"
           chosen_ref=brief_value("JARVIS_AUTO_SOURCE_REF") or "d6b71af752d00499a238ceff5bab30592cc8d0a8"
           chosen_profile=brief_value("JARVIS_AUTO_SOURCE_PROFILE") or "community-konoha-gki"
-          rom_report=input_root/"rom-dissection-report.json"
+          rom_report=input_root/"rom-reference"/"rom-dissection-report.json"
           rom_data=json.loads(rom_report.read_text(encoding="utf-8")) if rom_report.is_file() else {}
           meta["source_discovery"]={"method":"ROM-kernel-fingerprint-match","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"Source was selected after extracting the kernel release and configuration evidence from the uploaded ROM/image.","rom_kernel_releases":rom_data.get("kernel_release_candidates",[]),"confidence":(rom_data.get("recommended_source") or {}).get("confidence","user-selected")}
           meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
