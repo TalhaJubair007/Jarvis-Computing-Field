@@ -142,7 +142,13 @@ def extract_boot_segments(image: Path, out: Path, info: dict) -> dict:
         kernel = out / "kernel"
         with image.open("rb") as source, kernel.open("wb") as target:
             source.seek(start)
-            shutil.copyfileobj(source, target, length=1024 * 1024)
+            remaining=kernel_size
+            while remaining:
+                chunk=source.read(min(1024*1024,remaining))
+                if not chunk:
+                    raise ValueError("Unexpected end of boot image while reading kernel payload.")
+                target.write(chunk)
+                remaining-=len(chunk)
         results["segments"]["kernel"] = {"path": str(kernel), "size": kernel.stat().st_size, "sha256": sha256(kernel)}
     if ramdisk_size:
         start = page + align(kernel_size, page)
@@ -152,7 +158,13 @@ def extract_boot_segments(image: Path, out: Path, info: dict) -> dict:
         ramdisk = out / "ramdisk"
         with image.open("rb") as source, ramdisk.open("wb") as target:
             source.seek(start)
-            shutil.copyfileobj(source, target, length=1024 * 1024)
+            remaining=ramdisk_size
+            while remaining:
+                chunk=source.read(min(1024*1024,remaining))
+                if not chunk:
+                    raise ValueError("Unexpected end of boot image while reading ramdisk payload.")
+                target.write(chunk)
+                remaining-=len(chunk)
         results["segments"]["ramdisk"] = {"path": str(ramdisk), "size": ramdisk.stat().st_size, "sha256": sha256(ramdisk)}
     results["note"] = "For Android boot header v3/v4, the kernel payload is in boot.img; init_boot.img is the generic ramdisk partition."
     return results
