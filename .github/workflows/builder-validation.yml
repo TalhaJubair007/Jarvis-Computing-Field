@@ -50,12 +50,13 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, struct, sys, tempfile, zipfile
+          import gzip, json, os, struct, sys, tempfile, zipfile
           from pathlib import Path
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference
           from scripts.rom_dissection import (
               parse_boot_header, extract_boot_segments, kernel_evidence,
-              source_candidates, file_signature, reconstruct_block_ota_partition, unpack_super
+              source_candidates, file_signature, reconstruct_block_ota_partition, unpack_super,
+              extract_dtbo_table, decompress_blob
           )
 
           root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
@@ -107,6 +108,21 @@ jobs:
           dtb_root.mkdir()
           dtb=dtb_root/"qcom-board.dtb"
           dtb.write_bytes(bytes.fromhex("d00dfeed")+bytes(252))
+          dtb_payload=bytes.fromhex("d00dfeed")+bytes(252)
+          dtbo=root/"vendor_dtbo.img"
+          dtbo_header=struct.pack("<8I",0xD7B7AB1E,64+len(dtb_payload),32,32,1,32,4096,0)
+          dtbo_entry=struct.pack("<8I",len(dtb_payload),64,7,3,0,0,0,0)
+          dtbo.write_bytes(dtbo_header+dtbo_entry+dtb_payload)
+          assert file_signature(dtbo)["format"]=="android-dt-table"
+          dtbo_report={}
+          dtbo_entries=extract_dtbo_table(dtbo,root/"dtbo-extracted",dtbo_report)
+          assert len(dtbo_entries)==1,dtbo_report
+          assert Path(dtbo_entries[0]["path"]).read_bytes().startswith(bytes.fromhex("d00dfeed"))
+          compressed_payload=root/"compressed-kernel"
+          compressed_payload.write_bytes(gzip.compress(b"Linux version 6.6.143-Kono-Ha #2 SMP PREEMPT\\0"))
+          decoded_payload=decompress_blob(compressed_payload,root/"compressed-kernel.unpacked")
+          compressed_evidence=kernel_evidence(decoded_payload,root/"compressed-kernel-evidence")
+          assert compressed_evidence["kernel_release_candidates"]==["6.6.143-Kono-Ha"],compressed_evidence
           dtb_report=root/"dtb-report"
           subprocess.run([sys.executable,"scripts/rom_dissection.py","--root",str(dtb_root),"--output",str(dtb_report)],check=True,capture_output=True,text=True)
           dtb_json=json.loads((dtb_report/"rom-dissection-report.json").read_text(encoding="utf-8"))
@@ -228,6 +244,8 @@ jobs:
               "kernel_release":evidence["kernel_release_candidates"],
               "auto_source":source_candidates("6.6.143-Kono-Ha")[0]["profile"],
               "dtb_detection":dtb_json["device_tree_images"][0]["format"],
+              "dtbo_entry_count":len(dtbo_entries),
+              "compressed_kernel_release":compressed_evidence["kernel_release_candidates"],
               "super_unpack":super_report["super_extraction"][0]["status"],
               "rom_archive_profile":profile["profile"],
               "preserved_rom_members":sorted(extracted),
