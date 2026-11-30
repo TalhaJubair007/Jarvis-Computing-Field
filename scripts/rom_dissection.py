@@ -407,7 +407,7 @@ def reconstruct_block_ota_partition(data_file: Path, transfer_list: Path, output
             continue
         if len(fields)<2:
             raise ValueError("A new transfer-list command is missing its ranges.")
-        numbers=[int(x) for x in re.split(r"[,\\s]+",fields[1].strip()) if x]
+        numbers=[int(x) for x in re.split(r"[,\s]+",fields[1].strip()) if x]
         if not numbers:
             continue
         count=numbers[0]
@@ -464,10 +464,10 @@ def expand_legacy_block_ota(root: Path, work_root: Path, report: dict) -> list[P
         if not path.is_file():
             continue
         name=path.name.lower()
-        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\\.new\\.dat(?:\\.br)?",name)
+        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\.new\.dat(?:\.br)?",name)
         if match:
             data_files[match.group(1)]=path
-        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\\.transfer\\.list",name)
+        match=re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\.transfer\.list",name)
         if match:
             transfer_files[match.group(1)]=path
     for partition,data_file in data_files.items():
