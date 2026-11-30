@@ -412,7 +412,7 @@ def _rom_member_kind(name: str) -> str:
         return "partition"
     if re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\.(?:new\.dat(?:\.br)?|transfer\.list|patch\.dat(?:\.br)?)",base):
         return "block-ota"
-    if base in {".jarvis-rom-cache.json","rom-dissection-report.json","build.prop","metadata","payload_properties.txt","android-info.txt",
+    if base in {".jarvis-rom-cache.json","rom-dissection-report.json","input-inspection.json","build.prop","metadata","payload_properties.txt","android-info.txt",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh","flash_all_except_storage.sh"}:
         return "metadata"
     return ""
