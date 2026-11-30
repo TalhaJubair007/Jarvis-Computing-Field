@@ -126,7 +126,6 @@ def main() -> int:
     cache_manifest = {
         "format": "jarvis-rom-cache-v1",
         "device": args.device,
-        "created_at": datetime.now(timezone.utc).isoformat(),
         "kernel_release_candidates": report.get("kernel_release_candidates", []),
         "recommended_source": recommended,
         "resolved_source": source_discovery,
@@ -153,7 +152,13 @@ def main() -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
         for name, path in sorted(items.items()):
-            archive.write(path, name)
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compresslevel = 6
+            info.external_attr = 0o100644 << 16
+            with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as target:
+                import shutil
+                shutil.copyfileobj(source, target, length=1024 * 1024)
     if output.stat().st_size > args.max_bytes:
         output.unlink(missing_ok=True)
         raise SystemExit("Compressed ROM cache exceeded the private-cache size limit.")
