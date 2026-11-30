@@ -95,8 +95,8 @@ def main() -> int:
                 raise RuntimeError(f"ROM cache changed while reading chunk {number}.")
             digest = hashlib.sha256(chunk).hexdigest()
             if part.get("completed"):
-                # Server-side completed chunks are immutable; this upload session is new
-                # for every build token, so completed chunks should not occur here.
+                if not part.get("sha256") or part["sha256"] != digest:
+                    raise RuntimeError(f"Saved ROM cache chunk {number} differs from this retry. The existing archive was left untouched.")
                 continue
             reply = request_json(path_url(base, "chunk", number), data=chunk)
             if not reply.get("uploaded") or reply.get("sha256") != digest:
