@@ -98,7 +98,7 @@ jobs:
           profile=inspect_archive_profile(rom)
           assert profile["profile"]=="android-rom-package",profile
           manifest=preserve_rom_reference(rom,root/"prepared",profile)
-          extracted={item["name"] for item in manifest["extracted_reference_files"]}
+          extracted={Path(item["name"]).name for item in manifest["extracted_reference_files"]}
           assert "payload.bin" in extracted and "boot.img" in extracted and "init_boot.img" in extracted,manifest
           assert file_signature(boot)["format"]=="android-boot-image"
 
