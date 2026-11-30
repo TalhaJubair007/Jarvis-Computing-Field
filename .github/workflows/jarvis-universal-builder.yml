@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      rom_input_url:
+        description: "Optional saved ROM analysis cache URL. Lets a separate source tree be combined with previously dissected firmware evidence."
+        required: false
+        type: string
+        default: ""
       generated_files_json:
         description: "Internal input populated by the Jarvis builder brain. Leave empty when launching manually."
         required: false
@@ -195,6 +200,7 @@ jobs:
           SOURCE_MODE: ${{ inputs.source_mode }}
           TASK: ${{ inputs.task }}
           SOURCE_URL: ${{ inputs.source_url }}
+          ROM_INPUT_URL: ${{ inputs.rom_input_url }}
           SOURCE_REF: ${{ inputs.source_ref }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           GENERATED_FILES_JSON: ${{ inputs.generated_files_json }}
@@ -224,14 +230,19 @@ jobs:
           META="$RUNNER_TEMP/source-metadata.json"
           if [[ "$SOURCE_MODE" == "source" ]]; then
             if [[ -z "$SOURCE_URL" ]]; then
-              DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
-              if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) && ( "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ) ]]; then
-                mkdir -p "$DEST"
-                printf '%s\\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
-                echo "No kernel tree URL supplied. Image-first Onyx intake will extract the kernel fingerprint and resolve an exact matching source."
+              if [[ "$TASK" == "kernel" && -n "$ROM_INPUT_URL" ]]; then
+                python3 scripts/fetch_source.py --url "$ROM_INPUT_URL" --dest "$DEST" --metadata "$META" --purpose kernel
+                echo "Using the previously saved ROM dissection cache as the independent firmware reference input."
               else
-                echo "Provide a public kernel/ROM URL or upload a boot/init_boot image for the Onyx image-first path." >&2
-                exit 2
+                DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
+                if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) && ( "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ) ]]; then
+                  mkdir -p "$DEST"
+                  printf '%s\\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
+                  echo "No kernel tree URL supplied. Image-first Onyx intake will extract the kernel fingerprint and resolve an exact matching source."
+                else
+                  echo "Provide a public kernel/ROM URL, select a saved ROM cache, or upload a boot/init_boot image for the Onyx image-first path." >&2
+                  exit 2
+                fi
               fi
             else
               python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
@@ -297,6 +308,32 @@ jobs:
           else
             echo "Unknown source mode." >&2
             exit 2
+          fi
+
+          if [[ "$TASK" == "kernel" && -n "$SOURCE_URL" && -n "$ROM_INPUT_URL" ]]; then
+            ROM_CACHE_DIR="$RUNNER_TEMP/rom-cache-input"
+            mkdir -p "$ROM_CACHE_DIR"
+            python3 scripts/fetch_source.py --url "$ROM_INPUT_URL" --dest "$ROM_CACHE_DIR/source" --metadata "$ROM_CACHE_DIR/metadata.json" --purpose kernel
+            ROM_CACHE_KIND="$(python3 - "$ROM_CACHE_DIR/metadata.json" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
+          except Exception: print("")
+          PY
+          )"
+            if [[ "$ROM_CACHE_KIND" != "rom-package" || ! -d "$ROM_CACHE_DIR/source/rom-reference" ]]; then
+              echo "The separately selected ROM input is not a valid saved Jarvis ROM cache." >&2
+              exit 2
+            fi
+            mkdir -p "$DEST/rom-reference"
+            cp -a "$ROM_CACHE_DIR/source/rom-reference/." "$DEST/rom-reference/"
+            python3 - "$META" "$ROM_CACHE_DIR/metadata.json" <<'PY'
+          import json,pathlib,sys
+          target=pathlib.Path(sys.argv[1]); cache=pathlib.Path(sys.argv[2])
+          meta=json.loads(target.read_text(encoding="utf-8"))
+          meta["selected_rom_cache"]=json.loads(cache.read_text(encoding="utf-8"))
+          target.write_text(json.dumps(meta,indent=2),encoding="utf-8")
+          PY
+            echo "Merged saved ROM cache into the selected kernel source workspace without replacing the source tree."
           fi
 
           mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
