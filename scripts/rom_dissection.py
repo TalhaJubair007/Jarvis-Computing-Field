@@ -60,6 +60,10 @@ def file_signature(path: Path) -> dict:
         return {"format": "android-boot-image", "role": "boot-family"}
     if data.startswith(b"VNDRBOOT"):
         return {"format": "android-vendor-boot", "role": "vendor_boot"}
+    if data.startswith(bytes.fromhex("d00dfeed")):
+        return {"format": "android-dtb", "role": "dtb"}
+    if data.startswith(bytes.fromhex("1eabb7d7")):
+        return {"format": "android-dt-table", "role": "dtbo"}
     if data.startswith(b"CrAU"):
         return {"format": "android-ota-payload", "role": "payload"}
     if data.startswith(bytes.fromhex("3aff26ed")):
@@ -666,7 +670,7 @@ def main() -> int:
     report = {
         "schema": "jarvis-rom-dissection-v1", "input_root": str(root),
         "file_inventory": [], "partition_images": [], "kernel_candidates": [],
-        "filesystem_extraction": [], "payload_extraction": [], "super_extraction": [],
+        "device_tree_images": [], "filesystem_extraction": [], "payload_extraction": [], "super_extraction": [],
         "source_candidates": [], "limitations": []
     }
     files = collect_input_files(root)
@@ -709,7 +713,7 @@ def main() -> int:
             continue
         sig = file_signature(path)
         partition = find_partition_name(path)
-        if sig["format"] in {"android-boot-image", "android-vendor-boot", "android-vbmeta", "android-sparse", "ext4", "erofs"}:
+        if sig["format"] in {"android-boot-image", "android-vendor-boot", "android-vbmeta", "android-dtb", "android-dt-table", "android-sparse", "ext4", "erofs"}:
             key = (str(path.resolve()), sig["format"])
             if key not in known_seen:
                 known_seen.add(key)
@@ -718,6 +722,15 @@ def main() -> int:
                     "partition_hint": partition or None, "size": path.stat().st_size,
                     "sha256": sha256(path), **sig
                 }
+                if sig["format"] in {"android-dtb", "android-dt-table"}:
+                    report["device_tree_images"].append({
+                        "path": str(path),
+                        "filename_hint": path.name,
+                        "partition_hint": partition or None,
+                        "format": sig["format"],
+                        "size": path.stat().st_size,
+                        "sha256": sha256(path),
+                    })
                 if sig["format"] in {"android-boot-image", "android-vendor-boot"}:
                     image_out = output / "unpacked-images" / (partition or path.stem)
                     try:
@@ -742,8 +755,16 @@ def main() -> int:
                     for candidate in image_out.rglob("*") if image_out.exists() else []:
                         if not candidate.is_file():
                             continue
-                        if candidate.name.lower() in {"kernel", "image", "image.gz", "image.lz4"}:
-                            evidence = kernel_evidence(candidate, output / "kernel-evidence")
+                        if candidate.name.lower() in {"kernel", "image", "image.gz", "image.lz4", "image.xz", "image.zst"}:
+                            decoded_kernel = decompress_blob(
+                                candidate,
+                                output / "working" / (candidate.name + ".kernel-unpacked")
+                            )
+                            evidence = kernel_evidence(decoded_kernel, output / "kernel-evidence")
+                            evidence["original_payload"] = str(candidate)
+                            evidence["compression_detected"] = (
+                                file_signature(candidate)["format"] if decoded_kernel != candidate else "none-or-unavailable"
+                            )
                             item.setdefault("kernel_payloads", []).append(evidence)
                             report["kernel_candidates"].append(evidence)
                         elif candidate.name.lower() in {"ramdisk", "vendor_ramdisk", "vendor_ramdisk00"} or "ramdisk" in candidate.name.lower():
