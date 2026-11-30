@@ -11,7 +11,7 @@ from pathlib import Path
 
 KEEP_PARTITIONS = {
     "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery",
-    "dtbo", "vendor_dlkm", "system_dlkm", "vbmeta", "vbmeta_system", "vbmeta_vendor",
+    "dtbo", "dtb", "vendor_dlkm", "system_dlkm", "odm_dlkm", "vbmeta", "vbmeta_system", "vbmeta_vendor",
 }
 KEEP_METADATA = {
     ".jarvis-rom-cache.json", "rom-dissection-report.json", "rom-reference-manifest.json",
