@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" install lp-tools-rs --version 0.2.0 --locked
+          "$HOME/.cargo/bin/cargo" install lp-tools-rs --version 0.2.0
           "$HOME/.cargo/bin/lpunpack" --help >/dev/null
           "$HOME/.cargo/bin/lpdump" --help >/dev/null
 
