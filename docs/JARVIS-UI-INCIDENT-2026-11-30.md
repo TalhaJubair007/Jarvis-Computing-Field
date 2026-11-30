@@ -29,7 +29,7 @@ Mirror the pure task/manager helper functions into the browser application scrip
 - `inferCloudManagerFromGoal`
 - `cloudManagerIntegrationCapabilities`
 
-This preserves the manager/SUSFS guidance and restores the initialization path.
+This preserves the manager/SUSFS guidance and restores the initialization path. The sign-in panel also renders by default as a fail-safe, so a later startup exception cannot leave both the login and workspace hidden.
 
 ## Validation
 
