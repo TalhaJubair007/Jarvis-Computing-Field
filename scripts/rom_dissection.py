@@ -174,6 +174,72 @@ def extract_boot_segments(image: Path, out: Path, info: dict) -> dict:
     return results
 
 
+
+def extract_dtbo_table(image: Path, output: Path, report: dict) -> list[dict]:
+    """Read Android dt_table_header and extract each bounded DTBO entry."""
+    entry_report = {
+        "file": str(image), "status": "failed", "entries": [],
+        "header": None, "errors": []
+    }
+    extracted = []
+    try:
+        with image.open("rb") as stream:
+            raw_header = stream.read(32)
+            if len(raw_header) != 32:
+                raise ValueError("DT table header is shorter than 32 bytes.")
+            magic, total_size, header_size, entry_size, entry_count, entries_offset, page_size, version = struct.unpack("<8I", raw_header)
+            if magic != 0xD7B7AB1E:
+                raise ValueError("DT table magic does not match 0xd7b7ab1e.")
+            file_size = image.stat().st_size
+            if total_size < 32 or total_size > file_size:
+                raise ValueError("DT table total_size is outside the input file.")
+            if header_size < 32 or header_size > total_size:
+                raise ValueError("DT table header_size is invalid.")
+            if entry_size < 32 or entry_size > 4096:
+                raise ValueError("DT table entry_size is invalid.")
+            if entry_count > 4096 or entries_offset < header_size:
+                raise ValueError("DT table entry count/offset exceeds safe limits.")
+            table_end = entries_offset + entry_count * entry_size
+            if table_end > total_size:
+                raise ValueError("DT table entry array extends beyond total_size.")
+            entry_report["header"] = {
+                "total_size": total_size, "header_size": header_size,
+                "entry_size": entry_size, "entry_count": entry_count,
+                "entries_offset": entries_offset, "page_size": page_size,
+                "version": version
+            }
+            output.mkdir(parents=True, exist_ok=True)
+            for index in range(entry_count):
+                entry_pos = entries_offset + index * entry_size
+                stream.seek(entry_pos)
+                raw_entry = stream.read(32)
+                if len(raw_entry) != 32:
+                    entry_report["errors"].append({"index": index, "error": "Truncated DT table entry."})
+                    continue
+                dt_size, dt_offset, dt_id, dt_rev, c0, c1, c2, c3 = struct.unpack("<8I", raw_entry)
+                if dt_size <= 0 or dt_size > 256 * 1024 * 1024 or dt_offset + dt_size > total_size:
+                    entry_report["errors"].append({"index": index, "error": "DTB entry size/offset is outside safe bounds."})
+                    continue
+                stream.seek(dt_offset)
+                data = stream.read(dt_size)
+                if len(data) != dt_size or not data.startswith(bytes.fromhex("d00dfeed")):
+                    entry_report["errors"].append({"index": index, "error": "DTB payload is truncated or lacks FDT magic."})
+                    continue
+                target = output / ("dtb-" + str(index).zfill(4) + ".dtb")
+                target.write_bytes(data)
+                item = {
+                    "index": index, "path": str(target), "size": dt_size,
+                    "sha256": sha256(target), "id": dt_id, "revision": dt_rev,
+                    "custom": [c0, c1, c2, c3]
+                }
+                entry_report["entries"].append(item)
+                extracted.append(item)
+        entry_report["status"] = "success" if extracted else "no-valid-dtb-entries"
+    except (OSError, ValueError, struct.error) as exc:
+        entry_report["errors"].append({"error": str(exc)[:1000]})
+    report.setdefault("dtbo_table_extraction", []).append(entry_report)
+    return extracted
+
 def decompress_blob(source: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     signature = file_signature(source)["format"]
@@ -723,14 +789,22 @@ def main() -> int:
                     "sha256": sha256(path), **sig
                 }
                 if sig["format"] in {"android-dtb", "android-dt-table"}:
-                    report["device_tree_images"].append({
+                    tree_item = {
                         "path": str(path),
                         "filename_hint": path.name,
                         "partition_hint": partition or None,
                         "format": sig["format"],
                         "size": path.stat().st_size,
                         "sha256": sha256(path),
-                    })
+                    }
+                    report["device_tree_images"].append(tree_item)
+                    if sig["format"] == "android-dt-table":
+                        entries = extract_dtbo_table(path, output / "dtbos" / path.stem, report)
+                        tree_item["entry_count"] = len(entries)
+                        for entry in entries:
+                            report["device_tree_images"].append({
+                                **entry, "format": "android-dtb", "parent_dtbo": str(path)
+                            })
                 if sig["format"] in {"android-boot-image", "android-vendor-boot"}:
                     image_out = output / "unpacked-images" / (partition or path.stem)
                     try:
@@ -755,6 +829,18 @@ def main() -> int:
                     for candidate in image_out.rglob("*") if image_out.exists() else []:
                         if not candidate.is_file():
                             continue
+                        candidate_sig = file_signature(candidate)
+                        if candidate_sig["format"] in {"android-dtb", "android-dt-table"} or candidate.name.lower().endswith((".dtb", ".dtbo")):
+                            if candidate_sig["format"] == "android-dt-table":
+                                entries = extract_dtbo_table(candidate, output / "dtbos" / candidate.stem, report)
+                                for entry in entries:
+                                    report["device_tree_images"].append({**entry, "format": "android-dtb", "parent_dtbo": str(candidate)})
+                            else:
+                                report["device_tree_images"].append({
+                                    "path": str(candidate), "format": candidate_sig["format"],
+                                    "size": candidate.stat().st_size, "sha256": sha256(candidate),
+                                    "extracted_from": str(path)
+                                })
                         if candidate.name.lower() in {"kernel", "image", "image.gz", "image.lz4", "image.xz", "image.zst"}:
                             decoded_kernel = decompress_blob(
                                 candidate,
