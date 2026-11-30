@@ -364,8 +364,8 @@ def inspect_archive_profile(archive: Path) -> dict:
     names=[str(x["name"]).replace("\\","/").lstrip("./").lower() for x in entries]
     basenames={name.rsplit("/",1)[-1] for name in names}
     rom_tokens={"payload.bin","super.img","boot.img","init_boot.img","vendor_boot.img",
-                "vendor_kernel_boot.img","recovery.img","dtbo.img","vendor_dlkm.img",
-                "system_dlkm.img","system.new.dat","system.transfer.list",
+                "vendor_kernel_boot.img","recovery.img","dtbo.img","dtb.img","vendor_dlkm.img",
+                "system_dlkm.img","odm_dlkm.img","system.new.dat","system.transfer.list",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh",
                 ".jarvis-rom-cache.json","rom-dissection-report.json",
                 "meta-inf/com/google/android/update-binary","meta-inf/com/android/metadata",
@@ -407,10 +407,10 @@ def _rom_member_kind(name: str) -> str:
         return "cache-evidence"
     if base=="payload.bin": return "payload"
     if base in {"super.img","boot.img","init_boot.img","vendor_boot.img","vendor_kernel_boot.img",
-                "recovery.img","dtbo.img","vendor_dlkm.img","system_dlkm.img","vendor.img",
+                "recovery.img","dtbo.img","dtb.img","vendor_dlkm.img","system_dlkm.img","odm_dlkm.img","vendor.img",
                 "system.img","odm.img","product.img","vbmeta.img","vbmeta_system.img","vbmeta_vendor.img"}:
         return "partition"
-    if re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm)\.(?:new\.dat(?:\.br)?|transfer\.list|patch\.dat(?:\.br)?)",base):
+    if re.fullmatch(r"(system|vendor|product|system_ext|odm|vendor_dlkm|system_dlkm|odm_dlkm)\.(?:new\.dat(?:\.br)?|transfer\.list|patch\.dat(?:\.br)?)",base):
         return "block-ota"
     if base in {".jarvis-rom-cache.json","rom-dissection-report.json","input-inspection.json","build.prop","metadata","payload_properties.txt","android-info.txt",
                 "flash_all.sh","flash_all.bat","flash_all_lock.sh","flash_all_except_storage.sh"}:
