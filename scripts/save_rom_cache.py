@@ -15,7 +15,7 @@ KEEP_PARTITIONS = {
 }
 KEEP_METADATA = {
     ".jarvis-rom-cache.json", "rom-dissection-report.json", "rom-reference-manifest.json",
-    "kernel-input-inspection.json", "metadata", "payload_properties.txt", "build.prop",
+    "kernel-input-inspection.json", "input-inspection.json", "metadata", "payload_properties.txt", "build.prop",
 }
 
 
