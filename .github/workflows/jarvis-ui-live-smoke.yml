@@ -1,0 +1,98 @@
+name: Jarvis Live UI Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Chromium and Playwright
+        run: |
+          npm init -y
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Verify the live Jarvis page renders a usable entry screen
+        env:
+          JARVIS_URL: https://jarvis.biplopbeee.workers.dev/
+        run: |
+          cat > /tmp/jarvis-live-smoke.mjs <<'NODE'
+          import { chromium } from "playwright";
+          import fs from "node:fs/promises";
+
+          const browser = await chromium.launch({ headless: true });
+          const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+          const pageErrors = [];
+          page.on("pageerror", error => pageErrors.push(String(error?.stack || error)));
+
+          let response;
+          let navigationError = null;
+          try {
+            response = await page.goto(process.env.JARVIS_URL, {
+              waitUntil: "domcontentloaded",
+              timeout: 60000
+            });
+            await page.waitForFunction(() => {
+              const visible = el => !!el &&
+                getComputedStyle(el).display !== "none" &&
+                getComputedStyle(el).visibility !== "hidden" &&
+                el.getClientRects().length > 0;
+              return visible(document.querySelector("#login")) || visible(document.querySelector("#app"));
+            }, { timeout: 20000 });
+          } catch (error) {
+            navigationError = String(error?.stack || error);
+          }
+
+          const state = await page.evaluate(() => {
+            const status = selector => {
+              const el = document.querySelector(selector);
+              if (!el) return { exists: false };
+              const style = getComputedStyle(el);
+              const rect = el.getBoundingClientRect();
+              return { exists: true, className: el.className, display: style.display,
+                visibility: style.visibility, width: rect.width, height: rect.height };
+            };
+            return { title: document.title, readyState: document.readyState,
+              login: status("#login"), app: status("#app"),
+              bodyText: (document.body?.innerText || "").slice(0, 500) };
+          });
+
+          await page.screenshot({ path: "jarvis-live-ui.png", fullPage: true }).catch(() => {});
+          await fs.writeFile("jarvis-live-ui-diagnostics.json", JSON.stringify({
+            url: process.env.JARVIS_URL, status: response?.status() ?? null,
+            navigationError, state, pageErrors
+          }, null, 2));
+          await browser.close();
+
+          const isVisible = item => item?.exists && item.width > 0 && item.height > 0 &&
+            item.display !== "none" && item.visibility !== "hidden";
+          if (!response || response.status() >= 400 || navigationError ||
+              (!isVisible(state.login) && !isVisible(state.app)) || pageErrors.length) {
+            console.error(JSON.stringify({ status: response?.status() ?? null,
+              navigationError, state, pageErrors }, null, 2));
+            process.exit(1);
+          }
+          console.log("Jarvis UI rendered.", JSON.stringify({
+            status: response.status(), loginVisible: isVisible(state.login),
+            appVisible: isVisible(state.app), pageErrors: pageErrors.length
+          }));
+          NODE
+          node /tmp/jarvis-live-smoke.mjs
+      - name: Upload screenshot and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-live-ui-smoke
+          path: |
+            jarvis-live-ui.png
+            jarvis-live-ui-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 7
