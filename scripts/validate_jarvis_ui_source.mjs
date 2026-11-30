@@ -42,6 +42,11 @@ for (const name of requiredBrowserHelpers) {
   );
 }
 
+assert.match(html, /<section id="login" class="panel login">/,
+  "The sign-in panel must be visible by default as a fail-safe if startup JavaScript fails");
+assert.doesNotMatch(html, /<section id="login" class="panel login hidden">/,
+  "The sign-in panel must not start hidden");
+
 assert.match(browserScript, /function updateCloudIntegrationHelpers\s*\(/,
   "The integration settings updater must remain available");
 assert.match(browserScript, /updateCloudIntegrationHelpers\s*\(\)\s*;/,
