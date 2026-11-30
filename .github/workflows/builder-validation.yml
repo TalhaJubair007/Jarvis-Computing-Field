@@ -106,6 +106,18 @@ jobs:
           import subprocess
           cache_analysis=root/"cache-analysis"
           cache_analysis.mkdir()
+          cached_kernel=cache_analysis/"unpacked-images"/"boot"/"kernel"
+          cached_kernel.parent.mkdir(parents=True,exist_ok=True)
+          cached_kernel.write_bytes(kernel)
+          cached_config=cache_analysis/"kernel-evidence"/"recovered-kernel.config"
+          cached_config.parent.mkdir(parents=True,exist_ok=True)
+          cached_config.write_text("CONFIG_KSU=y\\nCONFIG_KSU_SUSFS=y\\n",encoding="utf-8")
+          cached_ramdisk=cache_analysis/"ramdisks"/"boot"/"init.rc"
+          cached_ramdisk.parent.mkdir(parents=True,exist_ok=True)
+          cached_ramdisk.write_text("on early-init\\n",encoding="utf-8")
+          cached_module=cache_analysis/"modules"/"vendor"/"lib"/"modules"/"test.ko"
+          cached_module.parent.mkdir(parents=True,exist_ok=True)
+          cached_module.write_bytes(b"ELF-test-module")
           boot_copy=root/"prepared"/"rom-reference"/"partitions"/"images"/"boot.img"
           cache_report={
               "schema":"jarvis-rom-dissection-v1",
@@ -137,6 +149,20 @@ jobs:
           cache_names={Path(item["name"]).name for item in cache_restore["extracted_reference_files"]}
           assert ".jarvis-rom-cache.json" in cache_names and "boot.img" in cache_names,cache_restore
           assert "rom-dissection-report.json" in cache_names,cache_restore
+          cache_root=root/"cache-restore"/"rom-reference"
+          assert (cache_root/"metadata"/".jarvis-rom-cache.json").is_file()
+          assert (cache_root/"cache-evidence"/"analysis"/"unpacked-images"/"boot"/"kernel").is_file()
+          cache_reanalysis=root/"cache-reanalysis"
+          subprocess.run([
+              sys.executable,"scripts/rom_dissection.py",
+              "--root",str(cache_root),"--output",str(cache_reanalysis)
+          ],check=True,capture_output=True,text=True)
+          reused_report=json.loads((cache_reanalysis/"rom-dissection-report.json").read_text(encoding="utf-8"))
+          assert reused_report["reused_rom_cache"]["status"]=="reused",reused_report
+          assert reused_report["reused_rom_cache"]["cached_config_files"],reused_report
+          assert reused_report["reused_rom_cache"]["cached_ramdisk_file_count"]>=1,reused_report
+          assert reused_report["reused_rom_cache"]["cached_module_count"]>=1,reused_report
+          assert any(item.get("reused_from_rom_cache") for item in reused_report["kernel_candidates"]),reused_report
 
           # Verify legacy block-OTA reconstruction from new.dat + transfer.list.
           transfer=root/"system.transfer.list"
