@@ -1,0 +1,28 @@
+name: Jarvis UI Source Validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cloudflare-gateway/jarvis-app-worker.mjs"
+      - "scripts/validate_jarvis_ui_source.mjs"
+      - ".github/workflows/jarvis-ui-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-ui-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate Worker module syntax
+        run: node --check cloudflare-gateway/jarvis-app-worker.mjs
+      - name: Validate embedded browser UI
+        run: node scripts/validate_jarvis_ui_source.mjs
