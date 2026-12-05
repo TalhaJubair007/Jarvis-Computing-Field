@@ -1375,20 +1375,42 @@ def main():
             compare_url="https://api.github.com/repos/KernelSU-Next/KernelSU-Next/compare/dev...pershoot:dev-susfs"
             try:
                 comparison=read_json_url(compare_url,5*1024*1024)
+                # GitHub's Compare API names this object "merge_base_commit",
+                # not "merge_base". The old lookup made every valid comparison
+                # appear uncomparable and incorrectly blocked SUSFS builds.
+                merge_base_record=comparison.get("merge_base_commit")
+                if not isinstance(merge_base_record,dict):
+                    merge_base_record=comparison.get("merge_base")
+                if not isinstance(merge_base_record,dict):
+                    merge_base_record={}
+                base_record=comparison.get("base_commit") or {}
+                head_record=comparison.get("head_commit") or {}
                 susfs_fork_comparison={
                     "upstream":"https://github.com/KernelSU-Next/KernelSU-Next/tree/dev",
                     "fork":"https://github.com/pershoot/KernelSU-Next/tree/dev-susfs",
                     "status":comparison.get("status",""),
-                    "ahead_by":comparison.get("ahead_by",0),
-                    "behind_by":comparison.get("behind_by",0),
-                    "merge_base":comparison.get("merge_base",{}).get("sha",""),
-                    "latest_upstream_head":comparison.get("base_commit",{}).get("sha",""),
-                    "fork_head":comparison.get("head_commit",{}).get("sha","")
+                    "ahead_by":int(comparison.get("ahead_by",0) or 0),
+                    "behind_by":int(comparison.get("behind_by",0) or 0),
+                    "merge_base":merge_base_record.get("sha",""),
+                    "latest_upstream_head":base_record.get("sha",""),
+                    "fork_head":head_record.get("sha","")
                 }
             except Exception as exc:
                 die("Could not compare the SUSFS-enabled KernelSU Next fork with the official current dev branch: "+str(exc))
-            if susfs_fork_comparison["behind_by"]!=0 or not susfs_fork_comparison["merge_base"]:
-                die("The SUSFS-enabled KernelSU Next fork is behind or cannot be compared with official dev. No older manager source was substituted.")
+            comparison_refs_valid=all(
+                re.fullmatch(r"[0-9a-fA-F]{40}",str(susfs_fork_comparison.get(key) or "")) is not None
+                for key in ("merge_base","latest_upstream_head","fork_head")
+            )
+            if (susfs_fork_comparison["status"]!="ahead"
+                    or susfs_fork_comparison["ahead_by"]<1
+                    or susfs_fork_comparison["behind_by"]!=0
+                    or not comparison_refs_valid):
+                die(
+                    "The SUSFS-enabled KernelSU Next fork must contain SUSFS-specific commits, "
+                    "be fully caught up with official dev, and have a valid Git merge base. "
+                    "Comparison: "+json.dumps(susfs_fork_comparison,sort_keys=True)+
+                    ". No older manager source was substituted."
+                )
             report["notes"].append("Kernel source uses the SUSFS-enabled KernelSU Next fork because official dev does not expose CONFIG_KSU_SUSFS. The fork is "+str(susfs_fork_comparison["ahead_by"])+" commits ahead and zero commits behind current official dev; the Normal/Spoofed manager APK is still resolved independently from the user's Telegram CI channel.")
         if sync_repo_url!=repo_url:
             repo_path=source/".jarvis-root-managers"/(selected+"-susfs")
