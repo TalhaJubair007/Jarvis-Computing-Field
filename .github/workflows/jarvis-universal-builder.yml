@@ -779,8 +779,8 @@ jobs:
           except Exception: print("")
           PY
           )"
-          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" && "$MODE" != "inspect" ]]; then
-            echo "This input is a ROM/OTA package, not a kernel source tree. Use mode=inspect to package the ROM baseline report, or provide a matching kernel source tree plus the saved ROM reference for compilation." >&2
+          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" && "$MODE" == "build" ]]; then
+            echo "This input is a ROM/OTA package, not a kernel source tree. Auto mode will safely inspect and package the ROM baseline; explicit build mode requires a matching kernel source tree plus the saved ROM reference." >&2
             exit 2
           fi
           python3 scripts/universal_build.py \
