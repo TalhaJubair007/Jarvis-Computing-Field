@@ -495,6 +495,48 @@ jobs:
           assert d["compatibility_source"]["commit"],d
           print("SUSFS v2.4.0 pinned from GKI release r23 to its exact GitLab source commit.")
           PY
+      - name: Validate SUSFS fork HEAD resolution from GitHub branch API
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,"scripts")
+          import root_manager_sync as sync
+
+          upstream_head="56518993767cdbfe6da30a9bec95419c1868dfc7"
+          fork_head="a0915d206d41e3bb6ea1dd1fb2ccd7191e7edb48"
+          compare_payload={
+              "status":"ahead",
+              "ahead_by":14,
+              "behind_by":0,
+              "base_commit":{"sha":upstream_head},
+              "merge_base_commit":{"sha":upstream_head},
+              # The live Compare API response omits top-level head_commit.
+              "commits":[{"sha":fork_head}],
+          }
+          branch_payload={"name":"dev-susfs","commit":{"sha":fork_head}}
+          requested=[]
+          def fake_read(url,limit=5*1024*1024):
+              requested.append(url)
+              if "/compare/" in url:
+                  return compare_payload
+              if url.endswith("/branches/dev-susfs"):
+                  return branch_payload
+              raise AssertionError("Unexpected GitHub API URL: "+url)
+          sync.read_json_url=fake_read
+          result=sync.inspect_susfs_next_fork(
+              "https://api.github.com/repos/KernelSU-Next/KernelSU-Next/compare/dev...pershoot:dev-susfs",
+              "https://api.github.com/repos/pershoot/KernelSU-Next",
+              "dev-susfs"
+          )
+          assert result["fork_head"]==fork_head,result
+          assert result["comparison_head"]==fork_head,result
+          assert result["latest_upstream_head"]==upstream_head,result
+          assert result["merge_base"]==upstream_head,result
+          assert result["ahead_by"]==14 and result["behind_by"]==0,result
+          assert any(url.endswith("/branches/dev-susfs") for url in requested),requested
+          print("SUSFS fork HEAD resolved from authoritative branch API:",result["fork_head"])
+          PY
       - name: Validate live KernelSU Next Normal and Spoofed CI discovery
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
