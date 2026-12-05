@@ -289,12 +289,12 @@ jobs:
                 echo "Using the previously saved ROM dissection cache as the independent firmware reference input."
               else
                 DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
-                if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) && ( "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ) ]]; then
+                if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) ]]; then
                   mkdir -p "$DEST"
-                  printf '%s\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
-                  echo "No kernel tree URL supplied. Image-first Onyx intake will extract the kernel fingerprint and resolve an exact matching source."
+                  printf '%s\n' '{"source_kind":"kernel-image","source_label":"Device boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
+                  echo "No kernel tree URL supplied. Image-first intake will extract available kernel evidence and resolve a source from the configured organization."
                 else
-                  echo "Provide a public kernel/ROM URL, select a saved ROM cache, or upload a boot/init_boot image for the Onyx image-first path." >&2
+                  echo "Provide a public kernel/ROM URL, select a saved ROM cache, or upload a boot/init_boot image for the image-first path." >&2
                   exit 2
                 fi
               fi
@@ -504,7 +504,7 @@ jobs:
           )"
             if [[ "$SOURCE_KIND" == "kernel-image" || "$SOURCE_KIND" == "opaque-input" || "$SOURCE_KIND" == "rom-package" ]]; then
               DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
-              if [[ "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ]]; then
+              if [[ "$TASK" == "kernel" ]]; then
                 mkdir -p "$RUNNER_TEMP/primary-kernel-input"
                 if [[ -d "$DEST/rom-reference" ]]; then cp -a "$DEST/rom-reference" "$RUNNER_TEMP/primary-kernel-input/"; fi
                 if [[ -f "$RUNNER_TEMP/kernel-input-inspection.json" ]]; then cp "$RUNNER_TEMP/kernel-input-inspection.json" "$RUNNER_TEMP/primary-kernel-input/"; fi
