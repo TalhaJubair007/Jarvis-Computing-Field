@@ -695,31 +695,17 @@ def unpack_super(image: Path, output: Path, report: dict) -> list[Path]:
 
 
 
-def source_candidates(release: str, localversion: str = "") -> list[dict]:
-    """Return only device source candidates with a distinctive Onyx release fingerprint."""
-    candidates = []
-    combined = (release + " " + localversion).lower()
-    if "6.6.56" in combined:
-        candidates.append({
-            "repository": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git",
-            "ref": "onyx-v-oss",
-            "commit": "58e48d87fdc02f1e2978547f75ea524962217cc5",
-            "profile": "xiaomi-official-onyx",
-            "match": "exact-kernel-release-family",
-            "confidence": "high",
-            "reason": "The public Onyx branch is based on Linux 6.6.56 and is the corresponding Xiaomi source drop."
-        })
-    if "6.6.143" in combined or "kono-ha-kernel" in combined or "konoha" in combined:
-        candidates.append({
-            "repository": "https://github.com/onyx-oss/konoha-kernel-gki.git",
-            "ref": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
-            "commit": "d6b71af752d00499a238ceff5bab30592cc8d0a8",
-            "profile": "community-konoha-gki",
-            "match": "community-kernel-release-marker",
-            "confidence": "high",
-            "reason": "The Onyx community tree exposes a Konoha GKI profile; verify its exact release/config against the extracted ROM before using it."
-        })
-    return candidates
+def extract_revision_hints(releases: list[str], localversions: list[str] | None = None) -> list[str]:
+    """Extract optional Git revision suffixes without assuming a kernel version or ROM."""
+    hints = []
+    seen = set()
+    for value in list(releases) + list(localversions or []):
+        for match in re.finditer(r"(?:^|[-])g([0-9a-f]{7,40})(?=$|[-+])", str(value), re.I):
+            digest = match.group(1).lower()
+            if digest not in seen:
+                seen.add(digest)
+                hints.append(digest)
+    return hints
 
 
 def main() -> int:
@@ -982,19 +968,17 @@ def main() -> int:
     versions = sorted(set(versions))
     report["kernel_release_candidates"] = versions
     localversions = [x.get("localversion", "") for x in report["kernel_candidates"] if x.get("localversion")]
-    for release in versions:
-        report["source_candidates"].extend(source_candidates(release, " ".join(localversions)))
-    unique = {}
-    for candidate in report["source_candidates"]:
-        unique[(candidate["repository"], candidate["ref"])] = candidate
-    report["source_candidates"] = list(unique.values())
-    report["recommended_source"] = report["source_candidates"][0] if len(report["source_candidates"]) == 1 else None
+    report["source_revision_hints"] = extract_revision_hints(versions, localversions)
+    # Source selection is intentionally delegated to the live organization resolver.
+    # ROM/kernel releases change; there is no static kernel-version-to-repository table.
+    report["source_candidates"] = []
+    report["recommended_source"] = None
     if not report["partition_images"]:
         report["limitations"].append("No Android boot-family or partition filesystem image was recognized. The ROM may be encrypted, wrapped in an unsupported container, or incomplete.")
     if not report["kernel_candidates"]:
         report["limitations"].append("No kernel payload was recovered. Supply boot.img/vendor_kernel_boot or a full OTA payload containing those partitions.")
     if report["kernel_candidates"] and not report["source_candidates"]:
-        report["limitations"].append("The kernel release could not be mapped to a pinned Onyx source revision. Jarvis must search for an exact matching source or ask for a source URL; it must not silently compile a different kernel.")
+        report["limitations"].append("No source has been resolved yet. The live source-organization resolver will look for the embedded Git revision, then consider an unambiguous current provider branch.")
     report["binary_patch_assessment"] = {
         "status": "inspection-only",
         "can_add_susfs_without_source": False,
