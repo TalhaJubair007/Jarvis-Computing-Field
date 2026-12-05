@@ -549,6 +549,23 @@ jobs:
             # the user explicitly overrides JARVIS_SOURCE_ORG.
             if [[ -n "$SOURCE_ORG" ]]; then DISCOVERY_ARGS+=(--org "$SOURCE_ORG"); fi
             python3 scripts/discover_kernel_source.py "${DISCOVERY_ARGS[@]}"
+            # Carry the selected exact Git revision or live default-branch head
+            # into the compile job. If no match exists, restore_kernel_source.py
+            # falls back to the editable device profile's current default branch.
+            python3 - "$META" "$RUNNER_TEMP/prep-reports/source-discovery.json" <<'PY'
+          import json,pathlib,sys
+          meta_path=pathlib.Path(sys.argv[1])
+          meta=json.loads(meta_path.read_text(encoding="utf-8"))
+          result=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          selected=result.get("recommended_source") or {}
+          meta["source_resolution_status"]=result.get("status","unresolved")
+          meta["source_resolution_report"]=result
+          if selected.get("repository"):
+              meta["source_discovery"]=selected
+              meta["source_resolution"]=selected
+          meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
+          print("Selected kernel source:",selected.get("repository","profile fallback"),selected.get("ref","current default branch"))
+          PY
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/rom-dissection-report.json"
           fi
 
