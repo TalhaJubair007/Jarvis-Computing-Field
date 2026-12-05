@@ -57,6 +57,33 @@ def load_json(path: Path) -> dict:
         return {}
 
 
+BINARY_INPUT_KINDS = {"rom-package", "kernel-image", "opaque-input"}
+
+
+def resolve_source_selection(
+    original: dict,
+    explicit_source_url: str,
+    explicit_source_ref: str,
+    profile_file: Path,
+    device: str,
+) -> tuple[str, str]:
+    """Resolve a kernel source separately from ROM/boot binary references."""
+    kind = str(original.get("source_kind", ""))
+    discovery = original.get("source_discovery") if isinstance(original.get("source_discovery"), dict) else {}
+    discovered_url = str(discovery.get("repository") or "").strip()
+    discovered_ref = str(discovery.get("ref") or "").strip()
+
+    if kind in BINARY_INPUT_KINDS:
+        # A ROM ZIP or boot.img URL is never the kernel source URL.
+        source_url = discovered_url or profile_repository(profile_file, device)
+        source_ref = discovered_ref
+    else:
+        # Explicitly supplied source repositories/archives take precedence.
+        source_url = explicit_source_url.strip() or discovered_url or str(original.get("source_url_redacted") or "").strip()
+        source_ref = explicit_source_ref.strip() or discovered_ref or str(original.get("source_ref_requested") or "").strip()
+    return source_url, source_ref
+
+
 def has_kernel_build_layout(root: Path) -> bool:
     """Recognize live Kbuild or Kleaf layouts without requiring a version match."""
     config_paths = [
@@ -107,20 +134,10 @@ def main() -> int:
 
     discovery = original.get("source_discovery") if isinstance(original.get("source_discovery"), dict) else {}
     original_kind = str(original.get("source_kind", ""))
-    source_url = (
-        str(discovery.get("repository") or "").strip()
-        or args.source_url.strip()
-        or str(original.get("source_url_redacted") or "").strip()
+    source_url, source_ref = resolve_source_selection(
+        original, args.source_url, args.source_ref, profile_path, args.device
     )
-    if not source_url and original_kind in {"rom-package", "kernel-image", "opaque-input"}:
-        source_url = profile_repository(profile_path, args.device)
-
-    source_ref = (
-        str(discovery.get("ref") or "").strip()
-        or args.source_ref.strip()
-        or str(original.get("source_ref_requested") or "").strip()
-    )
-    if not source_ref and not discovery:
+    if not source_ref and original_kind not in BINARY_INPUT_KINDS:
         revision = str(original.get("source_revision_or_digest") or "")
         match = re.fullmatch(r"git:([0-9a-fA-F]{40})", revision)
         if match:
