@@ -242,6 +242,55 @@ def sync_history_branch(repo_path: Path, remote: str, branch: str) -> dict:
             "ref":ref,"commit":run(["git","-C",str(repo_path),"rev-parse",ref],timeout=30).stdout.strip()}
 
 
+def inspect_susfs_next_fork(compare_url: str, fork_api: str, fork_branch: str) -> dict:
+    """Compare the SUSFS fork with upstream and resolve its HEAD from the branch API.
+
+    GitHub's compare response does not consistently include a top-level
+    head_commit object. The branch endpoint is authoritative for the fork HEAD;
+    the compare commits array is used as a consistency check when present.
+    """
+    comparison=read_json_url(compare_url,5*1024*1024)
+    branch_url=fork_api.rstrip("/")+"/branches/"+urllib.parse.quote(fork_branch,safe="")
+    fork_branch_record=read_json_url(branch_url,2*1024*1024)
+    fork_commit=fork_branch_record.get("commit") or {}
+    fork_head=str(fork_commit.get("sha") or "")
+
+    merge_base_record=comparison.get("merge_base_commit")
+    if not isinstance(merge_base_record,dict):
+        merge_base_record=comparison.get("merge_base")
+    if not isinstance(merge_base_record,dict):
+        merge_base_record={}
+    base_record=comparison.get("base_commit") or {}
+    head_record=comparison.get("head_commit") or {}
+    compare_commits=comparison.get("commits") or []
+    compare_head=str(
+        head_record.get("sha")
+        or (compare_commits[-1].get("sha") if compare_commits and isinstance(compare_commits[-1],dict) else "")
+        or ""
+    )
+
+    # A branch update between the comparison and branch lookup must not be
+    # silently accepted as a coherent snapshot.
+    if compare_head and fork_head and compare_head.lower()!=fork_head.lower():
+        die(
+            "The SUSFS fork branch moved while its upstream comparison was being read. "
+            "Retry the comparison so the fork HEAD and ahead/behind counts refer to the same revision."
+        )
+
+    return {
+        "upstream":"https://github.com/KernelSU-Next/KernelSU-Next/tree/dev",
+        "fork":"https://github.com/pershoot/KernelSU-Next/tree/"+fork_branch,
+        "status":comparison.get("status",""),
+        "ahead_by":int(comparison.get("ahead_by",0) or 0),
+        "behind_by":int(comparison.get("behind_by",0) or 0),
+        "merge_base":merge_base_record.get("sha",""),
+        "latest_upstream_head":base_record.get("sha",""),
+        "fork_head":fork_head,
+        "comparison_head":compare_head,
+        "fork_branch_api":branch_url
+    }
+
+
 def sync_git_repo(repo_url: str, repo_api: str, branch: str, requested_ref: str, mode: str, destination: Path) -> dict:
     selected,source,published=resolve_ref(repo_url,repo_api,branch,requested_ref,mode)
     created=False
@@ -1374,27 +1423,9 @@ def main():
             manager_source_role="SUSFS-enabled KernelSU Next fork, checked against current upstream dev"
             compare_url="https://api.github.com/repos/KernelSU-Next/KernelSU-Next/compare/dev...pershoot:dev-susfs"
             try:
-                comparison=read_json_url(compare_url,5*1024*1024)
-                # GitHub's Compare API names this object "merge_base_commit",
-                # not "merge_base". The old lookup made every valid comparison
-                # appear uncomparable and incorrectly blocked SUSFS builds.
-                merge_base_record=comparison.get("merge_base_commit")
-                if not isinstance(merge_base_record,dict):
-                    merge_base_record=comparison.get("merge_base")
-                if not isinstance(merge_base_record,dict):
-                    merge_base_record={}
-                base_record=comparison.get("base_commit") or {}
-                head_record=comparison.get("head_commit") or {}
-                susfs_fork_comparison={
-                    "upstream":"https://github.com/KernelSU-Next/KernelSU-Next/tree/dev",
-                    "fork":"https://github.com/pershoot/KernelSU-Next/tree/dev-susfs",
-                    "status":comparison.get("status",""),
-                    "ahead_by":int(comparison.get("ahead_by",0) or 0),
-                    "behind_by":int(comparison.get("behind_by",0) or 0),
-                    "merge_base":merge_base_record.get("sha",""),
-                    "latest_upstream_head":base_record.get("sha",""),
-                    "fork_head":head_record.get("sha","")
-                }
+                susfs_fork_comparison=inspect_susfs_next_fork(
+                    compare_url,sync_repo_api,sync_branch
+                )
             except Exception as exc:
                 die("Could not compare the SUSFS-enabled KernelSU Next fork with the official current dev branch: "+str(exc))
             comparison_refs_valid=all(
