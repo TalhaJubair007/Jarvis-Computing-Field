@@ -170,10 +170,10 @@ jobs:
           raw = os.environ.get("KERNEL_REFERENCE_JSON", "{}").strip() or "{}"
           if raw.startswith("https://"):
               path = urlsplit(raw).path.lower().rstrip("/")
-              if re.search(r"(?:^|/)init_boot[^/]*\\.img(?:/download)?$", path):
+              if re.search(r"(?:^|/)init_boot[^/]*\.img(?:/download)?$", path):
                   data = {"init_boot_image_url": raw}
                   print("Accepted a direct init_boot image URL and normalized it to init_boot_image_url.")
-              elif re.search(r"(?:^|/)boot[^/]*\\.img(?:/download)?$", path):
+              elif re.search(r"(?:^|/)boot[^/]*\.img(?:/download)?$", path):
                   data = {"boot_image_url": raw}
                   print("Accepted a direct boot image URL and normalized it to boot_image_url.")
               else:
