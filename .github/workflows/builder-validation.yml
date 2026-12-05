@@ -50,14 +50,36 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import gzip, json, os, struct, subprocess, sys, tempfile, zipfile
+          import base64, gzip, json, os, shutil, struct, subprocess, sys, tempfile, zipfile
           from pathlib import Path
           from scripts.fetch_source import inspect_archive_profile, preserve_rom_reference, copy_unrecognized_input
           from scripts.rom_dissection import (
               parse_boot_header, extract_boot_segments, kernel_evidence,
-              source_candidates, file_signature, reconstruct_block_ota_partition, unpack_super,
+              extract_revision_hints, file_signature, reconstruct_block_ota_partition, unpack_super,
               extract_dtbo_table, decompress_blob
           )
+          import scripts.discover_kernel_source as dynamic_source
+
+          # The resolver is intentionally organization-driven and version-agnostic.
+          release="6.6.162-ZeroKernel-gce2c34d3f400"
+          assert extract_revision_hints([release])==["ce2c34d3f400"]
+          assert dynamic_source.extract_revision_hints([release])==["ce2c34d3f400"]
+          repo_record={"name":"android_kernel_xiaomi_sm8735","full_name":"ZeroOne-OS/android_kernel_xiaomi_sm8735","default_branch":"zero-17"}
+          dynamic_source.list_kernel_repositories=lambda org,token="":[repo_record]
+          dynamic_source.api_json=lambda url,token="": {"sha":"ce2c34d3f400d18ad7bb87089ad059680ef38292"}
+          exact_source=dynamic_source.resolve_source("ZeroOne-OS",[release],"Onyx","")
+          assert exact_source["status"]=="exact-match",exact_source
+          assert exact_source["recommended_source"]["ref"]=="ce2c34d3f400d18ad7bb87089ad059680ef38292",exact_source
+          assert exact_source["recommended_source"]["auto_build_allowed"] is True,exact_source
+          def fallback_api(url,token=""):
+              config=b"VERSION = 6\\nPATCHLEVEL = 6\\nSUBLEVEL = 162\\n"
+              return {"content":base64.b64encode(config).decode("ascii")}
+          dynamic_source.api_json=fallback_api
+          branch_source=dynamic_source.resolve_source("ZeroOne-OS",["6.6.164-ProviderRelease"],"Onyx","")
+          assert branch_source["status"]=="latest-branch-fallback",branch_source
+          assert branch_source["recommended_source"]["confidence"]=="medium",branch_source
+          assert branch_source["recommended_source"]["auto_build_allowed"] is True,branch_source
+          assert branch_source["recommended_source"]["version_mismatch"] is True,branch_source
 
           root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
           out=root/"analysis"
@@ -85,10 +107,9 @@ jobs:
           init_parts=extract_boot_segments(init_boot,out/"init_boot",init_info)
           kernel_path=Path(boot_parts["segments"]["kernel"]["path"])
           evidence=kernel_evidence(kernel_path,out/"kernel-evidence")
-          assert evidence["kernel_release_candidates"]==["6.6.143-Kono-Ha"],evidence
+          assert evidence["kernel_release_candidates"]==["6.6.162-ZeroKernel-gce2c34d3f400"],evidence
           assert "kernel" not in init_parts["segments"],init_parts
-          assert source_candidates("6.6.143-Kono-Ha")[0]["repository"].endswith("konoha-kernel-gki.git")
-          assert source_candidates("6.6.56")[0]["repository"].endswith("Xiaomi_Kernel_OpenSource.git")
+          assert extract_revision_hints(evidence["kernel_release_candidates"])==["ce2c34d3f400"]
 
           rom=root/"onyx-rom.zip"
           with zipfile.ZipFile(rom,"w",zipfile.ZIP_DEFLATED) as z:
@@ -189,9 +210,9 @@ jobs:
           boot_copy=root/"prepared"/"rom-reference"/"partitions"/"images"/"boot.img"
           cache_report={
               "schema":"jarvis-rom-dissection-v1",
-              "kernel_release_candidates":["6.6.143-Kono-Ha"],
+              "kernel_release_candidates":[release],
               "partition_images":[{"path":str(boot_copy),"partition_hint":"boot"}],
-              "recommended_source":source_candidates("6.6.143-Kono-Ha")[0],
+              "recommended_source":exact_source["recommended_source"],
               "kernel_candidates":[evidence],
           }
           (cache_analysis/"rom-dissection-report.json").write_text(json.dumps(cache_report,indent=2),encoding="utf-8")
@@ -275,7 +296,8 @@ jobs:
               "boot_image_role":boot_info["role"],
               "init_boot_role":init_info["role"],
               "kernel_release":evidence["kernel_release_candidates"],
-              "auto_source":source_candidates("6.6.143-Kono-Ha")[0]["profile"],
+              "auto_source":exact_source["recommended_source"]["profile"],
+              "branch_fallback_build_allowed":branch_source["recommended_source"]["auto_build_allowed"],
               "dtb_detection":dtb_json["device_tree_images"][0]["format"],
               "dtbo_entry_count":len(dtbo_entries),
               "compressed_kernel_release":compressed_evidence["kernel_release_candidates"],
