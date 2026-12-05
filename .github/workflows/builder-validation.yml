@@ -311,7 +311,7 @@ jobs:
           assert 'cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"' not in workflow_text,"raw ROM reference is still copied into the user artifact"
           assert '${{ runner.temp }}/result/**' not in workflow_text,"loose result files must not be uploaded beside the production ZIP"
           for required in ("scripts/trim_rom_reference.py", "scripts/discover_kernel_source.py",
-                           "--profile config/device-profiles.json", "--exclude=\"source/.git\",
+                           "--profile config/device-profiles.json", "--exclude=\"source/.git\"",
                            "device_profile_version_pinned", "jarvis-build-output.zip"):
               assert required in workflow_text,("missing dynamic profile/compact artifact wiring",required)
           upload_start=workflow_text.index("      - name: Upload compiled artifact, logs and inspection results")
