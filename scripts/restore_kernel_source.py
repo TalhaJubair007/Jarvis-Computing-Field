@@ -57,6 +57,32 @@ def load_json(path: Path) -> dict:
         return {}
 
 
+def has_kernel_build_layout(root: Path) -> bool:
+    """Recognize live Kbuild or Kleaf layouts without requiring a version match."""
+    config_paths = [
+        root / "arch/arm64/configs",
+        root / "common/arch/arm64/configs",
+        root / "aosp/arch/arm64/configs",
+        root / "kernel/arch/arm64/configs",
+    ]
+    config_paths.extend(path for path in root.glob("*/arch/arm64/configs") if path.is_dir())
+    for config in config_paths:
+        if not config.is_dir():
+            continue
+        build_root = config.parents[2]
+        if (build_root / "Makefile").is_file():
+            return True
+    kleaf_markers = [
+        root / "BUILD.bazel",
+        root / "build/kernel/kleaf/BUILD.bazel",
+        root / "common/BUILD.bazel",
+        root / "kernel/BUILD.bazel",
+    ]
+    if any(path.is_file() for path in kleaf_markers):
+        return True
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metadata", required=True, help="Metadata from the prepare job")
@@ -190,8 +216,10 @@ def main() -> int:
         if key in original:
             checkout[key] = original[key]
     checkout["primary_input_kind"] = original_kind
+    kernel_source_ready = has_kernel_build_layout(output)
+    checkout["kernel_source_ready"] = kernel_source_ready
     checkout["source_restore"] = {
-        "status": "restored",
+        "status": "restored" if kernel_source_ready else "restored-no-kernel-build-layout",
         "repository": source_url,
         "requested_ref": source_ref or None,
         "checkout_revision": checkout.get("source_revision_or_digest", ""),
@@ -199,13 +227,17 @@ def main() -> int:
     metadata_path.write_text(json.dumps(checkout, indent=2), encoding="utf-8")
 
     report.update({
-        "status": "restored",
+        "status": "restored" if kernel_source_ready else "restored-no-kernel-build-layout",
+        "kernel_source_ready": kernel_source_ready,
         "checkout_source_kind": checkout.get("source_kind"),
         "checkout_revision": checkout.get("source_revision_or_digest", ""),
         "source_url": source_url,
         "selected_ref": source_ref or checkout.get("source_ref_requested") or None,
         "fetch_stdout": process.stdout[-2000:],
-        "warning": str(discovery.get("reason") or discovery.get("warning") or ""),
+        "warning": str(discovery.get("reason") or discovery.get("warning") or (
+            "" if kernel_source_ready else
+            "The repository was fetched, but no ARM64 Kbuild config tree or recognized Kleaf workspace was found."
+        )),
     })
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
