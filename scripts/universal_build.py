@@ -694,15 +694,15 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
 
     installer = package / "anykernel.sh"
     installer_text = installer.read_text(encoding="utf-8", errors="ignore")
-    device_fields = list(re.finditer(r"(?m)^device\\.name[1-5]=.*$", installer_text))
+    device_fields = list(re.finditer(r"(?m)^device\.name[1-5]=.*$", installer_text))
     device_gate_applied = False
     if device_slug and device_fields:
-        installer_text = re.sub(r"(?m)^do\\.devicecheck=.*$", "do.devicecheck=1", installer_text, count=1)
+        installer_text = re.sub(r"(?m)^do\.devicecheck=.*$", "do.devicecheck=1", installer_text, count=1)
         if "do.devicecheck=1" not in installer_text:
-            installer_text = re.sub(r"(?m)^", "do.devicecheck=1\\n", installer_text, count=1)
+            installer_text = re.sub(r"(?m)^", "do.devicecheck=1\n", installer_text, count=1)
         for index in range(1, 6):
             value = device_slug if index == 1 else ""
-            pattern = rf"(?m)^device\\.name{index}=.*$"
+            pattern = rf"(?m)^device\.name{index}=.*$"
             replacement = "device.name" + str(index) + "=" + value
             if re.search(pattern, installer_text):
                 installer_text = re.sub(pattern, replacement, installer_text, count=1)
@@ -725,7 +725,7 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
                 z.write(item, item.relative_to(package).as_posix())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / (archive_name + ".sha256")).write_text(
-        digest + "  " + archive_name + "\\n", encoding="utf-8"
+        digest + "  " + archive_name + "\n", encoding="utf-8"
     )
     metadata["anykernel_package"] = {
         "available": True,
