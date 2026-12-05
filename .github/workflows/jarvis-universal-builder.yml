@@ -483,12 +483,16 @@ jobs:
           if [[ "$TASK" == "kernel" && -d "$DEST/rom-reference" && -f "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" ]]; then
             python3 scripts/trim_rom_reference.py --root "$DEST/rom-reference" --analysis-report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json"
             SOURCE_ORG="$(sed -n 's/^JARVIS_SOURCE_ORG=//p' <<< "$PROJECT_BRIEF" | head -1)"
-            SOURCE_ORG="${SOURCE_ORG:-ZeroOne-OS}"
-            python3 scripts/discover_kernel_source.py \
-              --report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" \
-              --profile config/device-profiles.json \
-              --org "$SOURCE_ORG" --device "$DEVICE" \
+            DISCOVERY_ARGS=(
+              --report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json"
+              --profile config/device-profiles.json
+              --device "$DEVICE"
               --output "$RUNNER_TEMP/prep-reports/source-discovery.json"
+            )
+            # Let the selected profile determine its provider organization unless
+            # the user explicitly overrides JARVIS_SOURCE_ORG.
+            if [[ -n "$SOURCE_ORG" ]]; then DISCOVERY_ARGS+=(--org "$SOURCE_ORG"); fi
+            python3 scripts/discover_kernel_source.py "${DISCOVERY_ARGS[@]}"
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/rom-dissection-report.json"
           fi
 
