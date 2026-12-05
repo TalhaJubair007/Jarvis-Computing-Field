@@ -128,7 +128,7 @@ jobs:
                                ramdisk+b"\0"*(page(len(ramdisk))-len(ramdisk)))
           boot=root/"boot.img"
           init_boot=root/"init_boot.img"
-          kernel=b"Linux version 6.6.143-Kono-Ha #1 SMP PREEMPT\0"
+          kernel=b"Linux version 6.6.162-ZeroKernel-gce2c34d3f400 #1 SMP PREEMPT\0"
           make_boot(boot,kernel,b"ANDROID_RAMDISK")
           make_boot(init_boot,b"",b"GENERIC_RAMDISK")
           boot_info=parse_boot_header(boot)
