@@ -861,7 +861,6 @@ jobs:
                 --output "$PREP/kernel-adaptation.json" || {
                   printf '%s\n' '{"status":"optional-adaptation-inspection-failed","inspection":{"requested_features":{"susfs":false}},"changes":[],"kernel_compilation_allowed":true,"warning":"Optional manager feature inspection did not complete. Provider kernel compilation continues."}' > "$PREP/kernel-adaptation.json"
                 }
-            fi
           fi
           cp "$PREP/root-manager-report.json" "$RUNNER_TEMP/prep-reports/" || true
           cp "$PREP/kernel-adaptation.json" "$RUNNER_TEMP/prep-reports/" || true
