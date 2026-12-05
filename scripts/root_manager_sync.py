@@ -902,28 +902,73 @@ def resolve_ksunext_ci(channel_url: str, variant: str) -> dict:
     selected["upgrade_warning"]="Spoofed builds use a different package identity; switching or updating spoofed releases may require uninstalling the previous spoofed manager first."
     return selected
 
-def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) -> dict:
-    if not run_id:
-        return {"status":"not-available","reason":"The channel post did not expose a GitHub Actions run ID."}
-    try:
-        data=read_json_url("https://api.github.com/repos/KernelSU-Next/KernelSU-Next/actions/runs/"+run_id+"/artifacts",4*1024*1024)
-    except Exception as exc:
-        return {"status":"unavailable","reason":str(exc)}
+def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path,
+                                expected_commit: str="") -> dict:
+    """Download the exact public upstream manager artifact without a cross-repo GITHUB_TOKEN.
+
+    The workflow's GITHUB_TOKEN is scoped to Jarvis-Computing-Field and cannot
+    authorize downloads from KernelSU-Next/KernelSU-Next. Public artifact bytes
+    are therefore fetched through nightly.link's suite+artifact URL, after the
+    official GitHub API has identified and verified the exact run and artifact.
+    """
+    api="https://api.github.com/repos/KernelSU-Next/KernelSU-Next"
+    if not re.fullmatch(r"\d+",str(run_id or "")):
+        return {"status":"not-available","reason":"The channel post did not expose a valid GitHub Actions run ID."}
     expected="manager-spoofed" if variant=="spoofed" else "manager"
-    artifacts=[x for x in data.get("artifacts",[]) if str(x.get("name","")).casefold()==expected.casefold() and not x.get("expired")]
+    try:
+        run_info=read_json_url(api+"/actions/runs/"+str(run_id),4*1024*1024)
+        data=read_json_url(api+"/actions/runs/"+str(run_id)+"/artifacts",4*1024*1024)
+    except Exception as exc:
+        return {"status":"unavailable","reason":"Could not inspect the official manager CI run/artifacts: "+str(exc)}
+    actual_commit=str(run_info.get("head_sha") or "").lower()
+    if (str(run_info.get("id") or "")!=str(run_id)
+            or run_info.get("head_branch")!="dev"
+            or run_info.get("status")!="completed"
+            or run_info.get("conclusion")!="success"):
+        return {"status":"rejected","reason":"The manager artifact does not belong to a completed successful official dev run."}
+    if expected_commit and actual_commit!=expected_commit.lower():
+        return {"status":"rejected","reason":"The manager artifact run SHA differs from the selected immutable KernelSU-Next CI commit."}
+    artifacts=[
+        item for item in data.get("artifacts",[])
+        if str(item.get("name","")).casefold()==expected.casefold()
+        and not item.get("expired")
+        and str((item.get("workflow_run") or {}).get("id") or run_id)==str(run_id)
+    ]
     if not artifacts:
         return {"status":"not-available","reason":"The selected "+variant+" CI artifact is no longer retained upstream."}
+    artifact=artifacts[0]
+    artifact_id=str(artifact.get("id") or "")
+    check_suite_id=str(run_info.get("check_suite_id") or "")
+    if not re.fullmatch(r"\d+",artifact_id) or not re.fullmatch(r"\d+",check_suite_id):
+        return {"status":"unavailable","reason":"GitHub did not expose a valid check-suite ID and artifact ID for the selected manager build."}
+
+    # GitHub's artifact ZIP endpoint requires Actions: read on the *upstream*
+    # repository. Jarvis's GITHUB_TOKEN belongs to this repository only.
+    # nightly.link provides anonymous downloads for public repositories using
+    # the exact GitHub check-suite and artifact IDs.
+    download_url=(
+        "https://nightly.link/KernelSU-Next/KernelSU-Next/suites/"
+        +check_suite_id+"/artifacts/"+artifact_id
+    )
     try:
-        auth_headers={}
-        if os.environ.get("GITHUB_TOKEN"):
-            auth_headers["Authorization"]="Bearer "+os.environ["GITHUB_TOKEN"]
-            auth_headers["Accept"]="application/vnd.github+json"
-        archive_data,_=request_download(artifacts[0]["archive_download_url"],160*1024*1024,auth_headers)
+        archive_data,final_url=request_download(download_url,160*1024*1024)
+    except SystemExit as exc:
+        # The manager APK is a companion artifact, not kernel source. A public
+        # mirror outage must be reported, not allowed to abort a valid SUSFS
+        # source integration. The caller still enforces KernelSU-Next + SUSFS.
+        reason=str(exc)
+        print("WARNING: KernelSU-Next manager APK could not be downloaded; kernel integration remains mandatory: "+reason,
+              file=sys.stderr)
+        return {"status":"unavailable","reason":reason,"download_url":download_url,
+                "download_service":"nightly.link","upstream_run_id":run_id,
+                "upstream_commit":actual_commit}
+    try:
         temp=Path(tempfile.mkdtemp(prefix="jarvis-ksunext-artifact-"))
         extract_archive(archive_data,temp)
         apks=list(temp.rglob("*.apk"))
         if not apks:
-            return {"status":"empty-artifact","reason":"The selected CI artifact contained no APK."}
+            return {"status":"empty-artifact","reason":"The selected CI artifact contained no APK.",
+                    "upstream_run_id":run_id,"upstream_commit":actual_commit}
         valid_apks=[]
         for candidate in apks:
             try:
@@ -933,7 +978,8 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
             except zipfile.BadZipFile:
                 continue
         if not valid_apks:
-            return {"status":"invalid-apk","reason":"The selected CI artifact contains no structurally valid Android APK."}
+            return {"status":"invalid-apk","reason":"The selected CI artifact contains no structurally valid Android APK.",
+                    "upstream_run_id":run_id,"upstream_commit":actual_commit}
         valid_apks.sort(key=lambda path:(0 if "kernel" in path.name.lower() else 1,len(path.name),path.name.lower()))
         selected_apk=valid_apks[0]
         destination_dir=artifact_dir/"KernelSU-Next"
@@ -941,9 +987,16 @@ def download_ksunext_ci_artifact(run_id: str, variant: str, artifact_dir: Path) 
         destination=destination_dir/selected_apk.name
         shutil.copy2(selected_apk,destination)
         return {"status":"downloaded","variant":variant,"artifact":expected,"apk":destination.name,
-                "sha256":hashlib.sha256(destination.read_bytes()).hexdigest(),"path":str(destination),"upstream_run_id":run_id}
+                "sha256":hashlib.sha256(destination.read_bytes()).hexdigest(),"path":str(destination),
+                "upstream_run_id":run_id,"upstream_commit":actual_commit,
+                "download_service":"nightly.link","download_url":download_url,
+                "resolved_url_host":urllib.parse.urlsplit(final_url).hostname}
+    except SystemExit as exc:
+        return {"status":"invalid-artifact","reason":str(exc),"upstream_run_id":run_id,
+                "upstream_commit":actual_commit}
     except Exception as exc:
-        return {"status":"unavailable","reason":"Could not download selected CI artifact: "+str(exc)}
+        return {"status":"unavailable","reason":"Could not inspect selected CI artifact: "+str(exc),
+                "upstream_run_id":run_id,"upstream_commit":actual_commit}
 
 
 def resolve_sukisu_manager_ci(repo_api: str) -> dict:
@@ -1503,7 +1556,11 @@ def main():
             report["manager"]["ci_channel"]=ci_metadata
             if supplied_apk is None:
                 if selected=="kernelsu-next":
-                    report["manager_apk"]=download_ksunext_ci_artifact(ci_metadata.get("workflow_run_id",""),ci_metadata.get("variant",a.manager_variant or "normal"),artifact_dir)
+                    report["manager_apk"]=download_ksunext_ci_artifact(
+                        ci_metadata.get("workflow_run_id",""),
+                        ci_metadata.get("variant",a.manager_variant or "normal"),
+                        artifact_dir,ci_metadata.get("commit","")
+                    )
                 elif selected=="sukisu-nova":
                     report["manager_apk"]=download_verified_release_asset(ci_metadata["asset"],artifact_dir,selected,ci_metadata.get("tag","manager-ci"))
                 elif selected=="bakasu":
