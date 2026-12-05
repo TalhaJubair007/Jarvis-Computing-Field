@@ -393,12 +393,12 @@ jobs:
                 else
                   # Keep the generic kernel.org route only for devices without
                   # a configured hardware source provider.
-                  if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\\.[0-9]+([.][0-9]+)?$ ]]; then
+                  if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
                     echo "No live device source provider was found for $DEVICE. A generic kernel requires a version such as 6.12.15." >&2
                     exit 2
                   fi
-                  MAJOR="\${KERNEL_VERSION%%.*}"
-                  URL="https://cdn.kernel.org/pub/linux/kernel/v\${MAJOR}.x/linux-\${KERNEL_VERSION}.tar.xz"
+                  MAJOR="${KERNEL_VERSION%%.*}"
+                  URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
                   python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
                 fi
                 printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
@@ -524,7 +524,6 @@ jobs:
                 --source-metadata "$META" \
                 --device "$DEVICE" \
                 --output "$ROM_CACHE_FILE"; then
-                cp "$ROM_CACHE_FILE" "$RUNNER_TEMP/prep-reports/rom-cache-file.zip"
                 if python3 scripts/upload_rom_cache.py --file "$ROM_CACHE_FILE" --url "$ROM_CACHE_URL"; then
                   echo "Reusable ROM/kernel analysis cache saved to Jarvis private storage."
                 else
