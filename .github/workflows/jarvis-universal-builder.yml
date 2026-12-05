@@ -808,17 +808,19 @@ jobs:
             BOOT_REFERENCE="$RUNNER_TEMP/source/rom-reference/boot.img"
             INIT_REFERENCE="$RUNNER_TEMP/source/rom-reference/init_boot.img"
             COMPILED_KERNEL="$RUNNER_TEMP/result/kernel-output/Image"
-            if [[ -f "$INIT_REFERENCE" ]]; then
-              cp "$INIT_REFERENCE" "$RUNNER_TEMP/result/kernel-output/init_boot.img"
-            fi
-            if [[ -f "$BOOT_REFERENCE" && -f "$COMPILED_KERNEL" ]]; then
-              if python3 scripts/kernel_image_intake.py --repack-boot-image "$BOOT_REFERENCE" --kernel-image "$COMPILED_KERNEL" --output "$RUNNER_TEMP/result/kernel-output/boot.img" > "$RUNNER_TEMP/result/boot-image-assembly.json" 2> "$RUNNER_TEMP/result/boot-image-assembly-error.txt"; then
-                echo "Repacked the supplied boot.img with the newly compiled kernel. Original init_boot.img remains unchanged."
-              else
-                echo "Kernel compilation succeeded, but safe boot.img repacking was blocked by image signing/layout validation. Compiled kernel and original images are preserved."
+            if [[ -f "$COMPILED_KERNEL" ]]; then
+              mkdir -p "$RUNNER_TEMP/result/kernel-output"
+              if [[ -f "$BOOT_REFERENCE" ]]; then
+                if python3 scripts/kernel_image_intake.py --repack-boot-image "$BOOT_REFERENCE" --kernel-image "$COMPILED_KERNEL" --output "$RUNNER_TEMP/result/kernel-output/boot.img" > "$RUNNER_TEMP/result/boot-image-assembly.json" 2> "$RUNNER_TEMP/result/boot-image-assembly-error.txt"; then
+                  echo "Repacked the supplied boot.img with the newly compiled kernel. Original init_boot.img remains unchanged in rom-reference."
+                else
+                  echo "Kernel compilation succeeded, but safe boot.img repacking was blocked by image signing/layout validation. Compiled kernel and original images are preserved."
+                fi
+              elif [[ -f "$INIT_REFERENCE" ]]; then
+                printf '%s\n' '{"status":"kernel-compiled-image-not-assembled","reason":"init_boot.img contains the generic ramdisk, not the kernel. A matching boot.img is required to assemble the new kernel into a bootable image.","init_boot_preserved":true}' > "$RUNNER_TEMP/result/boot-image-assembly.json"
               fi
-            elif [[ -f "$INIT_REFERENCE" ]]; then
-              printf '%s\n' '{"status":"kernel-compiled-image-not-assembled","reason":"init_boot.img contains the generic ramdisk, not the kernel. A matching boot.img is required to assemble the new kernel into a bootable image.","init_boot_preserved":true}' > "$RUNNER_TEMP/result/boot-image-assembly.json"
+            elif [[ -f "$BOOT_REFERENCE" || -f "$INIT_REFERENCE" ]]; then
+              printf '%s\n' '{"status":"not-attempted-no-compiled-kernel","reason":"This run inspected a ROM baseline but did not produce a compiled kernel Image. Original boot-family images remain preserved under rom-reference.","compilation_started":false,"original_images_preserved":true}' > "$RUNNER_TEMP/result/boot-image-assembly.json"
             fi
           fi
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
