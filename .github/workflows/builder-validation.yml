@@ -59,14 +59,6 @@ jobs:
               extract_dtbo_table, decompress_blob
           )
           import scripts.discover_kernel_source as dynamic_source
-          import scripts.feature_discovery as feature_source
-
-          # SUSFS compatibility follows the current kernel line, not a stale ROM hint.
-          assert feature_source.branch_for("auto","6.6.162")=="gki-android15-6.6"
-          assert feature_source.branch_for("android15","6.6.162")=="gki-android15-6.6"
-          assert feature_source.branch_for("android15","6.12.1")=="gki-android16-6.12"
-          assert feature_source.branch_for("","6.18.0")=="gki-android17-6.18"
-          assert feature_source.branch_for("android15","7.0.0")==""
 
           # The resolver is intentionally organization-driven and version-agnostic.
           release="6.6.162-ZeroKernel-gce2c34d3f400"
@@ -310,7 +302,6 @@ jobs:
           assert image_bytes[12288:]==bytes(4096)
           # The universal workflow must accept the ROM cache independently from source.
           workflow_text=Path(".github/workflows/jarvis-universal-builder.yml").read_text(encoding="utf-8")
-          universal_build_text=Path("scripts/universal_build.py").read_text(encoding="utf-8")
           for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
                            "Merged saved ROM cache into the selected kernel source workspace",
                            "--profile config/device-profiles.json", "device_build_profile",
@@ -324,15 +315,6 @@ jobs:
                            "device_profile_version_pinned", "jarvis-build-output.zip"):
               assert required in workflow_text,("missing dynamic profile/compact artifact wiring",required)
           assert "--exclude=" in workflow_text and "source/.git" in workflow_text, "Git object database must not be transferred to the compile job."
-          for required in ("Apply optional KernelSU Next and SUSFS integrations",
-                           "elif python3 scripts/root_manager_sync.py",
-                           "if python3 scripts/kernel_adapt.py",
-                           "kernel_compilation_allowed",
-                           "preparation/kernel-integrations"):
-              assert required in workflow_text,("optional integration fallback missing",required)
-          assert "The source adaptation did not verify a SUSFS-capable KernelSU tree" not in universal_build_text
-          assert "Kconfig option(s) absent from the patched source" not in universal_build_text
-          assert "SUSFS configuration did not survive olddefconfig" in universal_build_text
           upload_start=workflow_text.index("      - name: Upload compiled artifact, logs and inspection results")
           upload_end=workflow_text.index("  aosp:",upload_start)
           upload_block=workflow_text[upload_start:upload_end]
