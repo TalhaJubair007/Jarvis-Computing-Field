@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "description": "Hardware-identity profiles only. Kernel and ROM versions are resolved at build time and are deliberately not pinned here.",
+  "devices": {
+    "onyx": {
+      "codename": "onyx",
+      "aliases": [
+        "poco f7",
+        "redmi turbo 4 pro",
+        "sm8735"
+      ],
+      "hardware": {
+        "soc": "sm8735",
+        "architecture": "arm64"
+      },
+      "source_providers": [
+        {
+          "id": "zeroone-os",
+          "repository": "ZeroOne-OS/android_kernel_xiaomi_sm8735",
+          "priority": 100,
+          "identity_markers": [
+            "onyx",
+            "sm8735"
+          ],
+          "resolution_policy": "exact-rom-fingerprint-then-current-default-branch"
+        }
+      ],
+      "build": {
+        "system": "kbuild",
+        "defconfig": "gki_defconfig",
+        "config_fragments": [
+          "arch/arm64/configs/vendor/onyx_perf.config"
+        ],
+        "make_targets": [
+          "Image"
+        ],
+        "artifact_scope": "kernel-image-only",
+        "optional_config_fragments": true
+      }
+    }
+  }
+}
