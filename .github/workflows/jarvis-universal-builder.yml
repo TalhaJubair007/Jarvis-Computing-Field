@@ -524,19 +524,24 @@ jobs:
                     AUTO_SOURCE_PROFILE="${DISCOVERY_FIELDS[2]}"
                     echo "ROM kernel release matched a pinned Onyx source: $AUTO_SOURCE_PROFILE $AUTO_SOURCE_REF"
                   elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
-                    echo "The ROM was dissected, but its kernel release did not map to an exact pinned Onyx source. The ROM report and recovered kernel evidence are being retained; Jarvis will not silently substitute a different kernel source." >&2
-                    printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
-                    exit 2
+                    if [[ "$MODE" == "auto" || "$MODE" == "inspect" ]]; then
+                      echo "No exact pinned Onyx source candidate matched. Auto/inspect mode will finish the ROM dissection and retain the evidence without selecting an unverified source or compiling."
+                    else
+                      echo "The ROM was dissected, but its kernel release did not map to an exact pinned Onyx source. Explicit build mode requires a matching source URL or a verified Onyx source profile." >&2
+                      printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
+                      exit 2
+                    fi
                   fi
                 fi
-                echo "Primary input is a compiled image/ROM, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
-                rm -rf "$DEST"
-                python3 scripts/fetch_source.py --url "$AUTO_SOURCE_URL" --ref "$AUTO_SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
-                if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
-                  mkdir -p "$DEST/rom-reference"
-                  cp -a "$RUNNER_TEMP/primary-kernel-input/rom-reference/." "$DEST/rom-reference/"
-                fi
-                python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" "$RUNNER_TEMP/project-brief.txt" <<'PY'
+                if [[ -n "$AUTO_SOURCE_URL" ]]; then
+                  echo "Primary input is a compiled image/ROM, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
+                  rm -rf "$DEST"
+                  python3 scripts/fetch_source.py --url "$AUTO_SOURCE_URL" --ref "$AUTO_SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
+                  if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
+                    mkdir -p "$DEST/rom-reference"
+                    cp -a "$RUNNER_TEMP/primary-kernel-input/rom-reference/." "$DEST/rom-reference/"
+                  fi
+                  python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" "$RUNNER_TEMP/project-brief.txt" <<'PY'
           import json,pathlib,sys
           meta_path=pathlib.Path(sys.argv[1]); meta=json.loads(meta_path.read_text(encoding="utf-8"))
           input_root=pathlib.Path(sys.argv[2])
@@ -557,6 +562,7 @@ jobs:
           meta["source_discovery"]={"method":"ROM-kernel-fingerprint-match","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"Source was selected after extracting the kernel release and configuration evidence from the uploaded ROM/image.","rom_kernel_releases":rom_data.get("kernel_release_candidates",[]),"confidence":(rom_data.get("recommended_source") or {}).get("confidence","user-selected")}
           meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
           PY
+                fi
               else
                 echo "The uploaded primary input is a binary/image, not a kernel source tree. Automatic source discovery is currently configured for Onyx. Supply the matching kernel source repository/archive for this device." >&2
                 exit 2
