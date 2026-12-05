@@ -621,26 +621,26 @@ jobs:
         if: steps.detect.outputs.task != 'kernel'
         uses: actions/upload-artifact@v7
         with:
-          name: jarvis-source-inspection-\${{ github.run_number }}
+          name: jarvis-source-inspection-${{ github.run_number }}
           path: |
-            \${{ runner.temp }}/source-metadata.json
-            \${{ runner.temp }}/source-tree.tar.gz
-            \${{ runner.temp }}/prep-reports/**/*.json
-            \${{ runner.temp }}/prep-reports/**/*.txt
-            \${{ runner.temp }}/prep-reports/**/*.log
+            ${{ runner.temp }}/source-metadata.json
+            ${{ runner.temp }}/source-tree.tar.gz
+            ${{ runner.temp }}/prep-reports/**/*.json
+            ${{ runner.temp }}/prep-reports/**/*.txt
+            ${{ runner.temp }}/prep-reports/**/*.log
           retention-days: 3
 
       - name: Upload compact kernel preparation evidence
         if: steps.detect.outputs.task == 'kernel'
         uses: actions/upload-artifact@v7
         with:
-          name: jarvis-source-inspection-\${{ github.run_number }}
+          name: jarvis-source-inspection-${{ github.run_number }}
           path: |
-            \${{ runner.temp }}/source-metadata.json
-            \${{ runner.temp }}/source/rom-reference/**
-            \${{ runner.temp }}/prep-reports/**/*.json
-            \${{ runner.temp }}/prep-reports/**/*.txt
-            \${{ runner.temp }}/prep-reports/**/*.log
+            ${{ runner.temp }}/source-metadata.json
+            ${{ runner.temp }}/source/rom-reference/**
+            ${{ runner.temp }}/prep-reports/**/*.json
+            ${{ runner.temp }}/prep-reports/**/*.txt
+            ${{ runner.temp }}/prep-reports/**/*.log
           if-no-files-found: warn
           retention-days: 3
   compile:
@@ -680,10 +680,10 @@ jobs:
         id: restore_kernel
         if: needs.prepare.outputs.detected_task == 'kernel'
         env:
-          SOURCE_URL: \${{ inputs.source_url }}
-          SOURCE_REF: \${{ inputs.source_ref }}
-          SOURCE_ACCESS_TOKEN: \${{ secrets.SOURCE_ACCESS_TOKEN }}
-          DEVICE: \${{ inputs.device }}
+          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_ACCESS_TOKEN: ${{ secrets.SOURCE_ACCESS_TOKEN }}
+          DEVICE: ${{ inputs.device }}
         run: |
           set -euo pipefail
           python3 scripts/restore_kernel_source.py \
@@ -704,7 +704,9 @@ jobs:
           value=str(data.get("source_revision_or_digest","")).replace("\\n","")
           with open(sys.argv[2],"a",encoding="utf-8") as env:
               env.write("JARVIS_SOURCE_REVISION="+value+"\\n")
-          PY      - name: Install common engineering tools
+          PY
+
+      - name: Install common engineering tools
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -763,7 +765,6 @@ jobs:
         run: |
           set -euo pipefail
           TARGET="$TARGET_INPUT"
-          if [[ "$SOURCE_MODE" == "from-zero" && "$TASK" == "kernel" && -z "$TARGET" ]]; then TARGET="defconfig"; fi
           if [[ "$SOURCE_MODE" != "source" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
           echo "JARVIS_TARGET=$TARGET" >> "$GITHUB_ENV"
 
@@ -775,20 +776,26 @@ jobs:
           TARGET: ${{ env.JARVIS_TARGET }}
           ABIS: ${{ inputs.abis }}
           RUNNER_TEMP: ${{ runner.temp }}
-          SOURCE_REVISION: generated-or-pinned
           PROJECT_BRIEF: ${{ inputs.project_brief }}
         run: |
           set -euo pipefail
+          SOURCE_REVISION="$(python3 - "$RUNNER_TEMP/prepared/source-metadata.json" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_revision_or_digest","unknown"))
+          except Exception: print("unknown")
+          PY
+          )"
+          export SOURCE_REVISION
+          ADAPTATION_REPORT="$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json"
+          if [[ -f "$RUNNER_TEMP/kernel-build-prep/kernel-adaptation.json" ]]; then
+            ADAPTATION_REPORT="$RUNNER_TEMP/kernel-build-prep/kernel-adaptation.json"
+          fi
           SOURCE_KIND="$(python3 - "$RUNNER_TEMP/prepared/source-metadata.json" <<'PY'
           import json,sys
           try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
           except Exception: print("")
           PY
           )"
-          if [[ "$TASK" == "kernel" && "$SOURCE_KIND" == "rom-package" && "$MODE" == "build" ]]; then
-            echo "This input is a ROM/OTA package, not a kernel source tree. Auto mode will safely inspect and package the ROM baseline; explicit build mode requires a matching kernel source tree plus the saved ROM reference." >&2
-            exit 2
-          fi
           python3 scripts/universal_build.py \
             --source "$RUNNER_TEMP/source" \
             --task "$TASK" \
@@ -800,7 +807,7 @@ jobs:
             --run-tests false \
             --brief "$PROJECT_BRIEF" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
-            --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
+            --adaptation-report "$ADAPTATION_REPORT" \
             --output "$RUNNER_TEMP/result"
           if [[ "$TASK" == "kernel" && -d "$RUNNER_TEMP/source/rom-reference" ]]; then
             # Use the trimmed boot-chain reference only for optional boot.img assembly.
