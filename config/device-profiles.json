@@ -22,7 +22,7 @@
             "onyx",
             "sm8735"
           ],
-          "resolution_policy": "exact-rom-fingerprint-then-current-default-branch"
+          "resolution_policy": "current-default-branch-preferred;rom-fingerprint-retained-as-provenance"
         }
       ],
       "build": {
