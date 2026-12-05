@@ -676,6 +676,24 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(json.dumps({"source_kind":sys.argv[3],"source_label":"Jarvis generated starter","source_revision_or_digest":"generated-from-zero","source_root":str(root)},indent=2),encoding="utf-8")
           PY
           fi
+          if [[ "$TASK" == "kernel" && -f "$META" ]]; then
+            python3 - "$META" config/device-profiles.json "$DEVICE" <<'PY'
+          import json,pathlib,re,sys
+          meta_path=pathlib.Path(sys.argv[1])
+          meta=json.loads(meta_path.read_text(encoding="utf-8"))
+          document=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          wanted=re.sub(r"[^a-z0-9]+","",sys.argv[3].lower())
+          for key,profile in document.get("devices",{}).items():
+              names=[key,profile.get("codename",""),*profile.get("aliases",[])]
+              if any(re.sub(r"[^a-z0-9]+","",str(name).lower())==wanted for name in names):
+                  meta["device_build_profile"]=profile.get("build",{})
+                  meta["device_build_profile"]["device_codename"]=profile.get("codename",key)
+                  meta["device_hardware_profile"]=profile.get("hardware",{})
+                  meta["device_profile_version_pinned"]=False
+                  break
+          meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
+          PY
+          fi
 
       - name: Detect project type
         id: detect
@@ -932,7 +950,7 @@ jobs:
           digest=hashlib.sha256()
           with archive.open("rb") as stream:
               for chunk in iter(lambda:stream.read(1024*1024),b""): digest.update(chunk)
-          archive.with_suffix(archive.suffix+".sha256").write_text(digest.hexdigest()+"  "+archive.name+"\\n",encoding="utf-8")
+          archive.with_suffix(archive.suffix+".sha256").write_text(digest.hexdigest()+"  "+archive.name+"\n",encoding="utf-8")
           print("Final production archive:",archive,"bytes:",archive.stat().st_size)
           PY
 
