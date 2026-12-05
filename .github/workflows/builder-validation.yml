@@ -89,7 +89,7 @@ jobs:
           branch_head="9b355441dfcbd2be4c6cb469928c478bef996922"
           def profile_api(url,token=""):
               if url.endswith("/repos/"+onyx_repo): return onyx_record
-              if "/commits/" in url: return {"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
+              if "/commits/" in url: return {"sha":"ce2c34d3f400d18ad7bb87089ad059680ef38292"}
               if url.endswith("/branches/zero-17"): return {"commit":{"sha":branch_head}}
               if "/contents/Makefile" in url:
                   config=b"VERSION = 6\nPATCHLEVEL = 6\nSUBLEVEL = 163\n"
@@ -97,11 +97,14 @@ jobs:
               raise AssertionError("Unexpected profile resolver URL: "+url)
           dynamic_source.api_json=profile_api
           profile_mismatch=dynamic_source.resolve_source("ZeroOne-OS",[release],"Onyx","",onyx_repo)
-          assert profile_mismatch["status"]=="latest-branch-fallback",profile_mismatch
+          assert profile_mismatch["status"]=="live-branch-selected",profile_mismatch
           assert profile_mismatch["recommended_source"]["ref"]==branch_head,profile_mismatch
+          assert profile_mismatch["recommended_source"]["match"]=="device-profile-current-default-branch",profile_mismatch
           assert profile_mismatch["recommended_source"]["version_mismatch"] is True,profile_mismatch
+          assert profile_mismatch["recommended_source"]["rom_fingerprint_matches"]==["ce2c34d3f400d18ad7bb87089ad059680ef38292"],profile_mismatch
           assert profile_mismatch["recommended_source"]["auto_build_allowed"] is True,profile_mismatch
           profile_missing=dynamic_source.resolve_source("ZeroOne-OS",[],"Onyx","",onyx_repo)
+          assert profile_missing["status"]=="live-branch-selected",profile_missing
           assert profile_missing["recommended_source"]["ref"]==branch_head,profile_missing
           assert profile_missing["recommended_source"]["auto_build_allowed"] is True,profile_missing
           profile_doc=json.loads(Path("config/device-profiles.json").read_text(encoding="utf-8"))
