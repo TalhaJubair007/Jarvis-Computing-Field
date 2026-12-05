@@ -480,6 +480,17 @@ jobs:
               echo "WARNING: This run did not receive a private ROM-cache capability; extracted ROM evidence remains in the build artifact only." >&2
             fi
           fi
+          if [[ "$TASK" == "kernel" && -d "$DEST/rom-reference" && -f "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" ]]; then
+            python3 scripts/trim_rom_reference.py --root "$DEST/rom-reference" --analysis-report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json"
+            SOURCE_ORG="$(sed -n 's/^JARVIS_SOURCE_ORG=//p' <<< "$PROJECT_BRIEF" | head -1)"
+            SOURCE_ORG="${SOURCE_ORG:-ZeroOne-OS}"
+            python3 scripts/discover_kernel_source.py \
+              --report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" \
+              --org "$SOURCE_ORG" --device "$DEVICE" \
+              --output "$RUNNER_TEMP/prep-reports/source-discovery.json"
+            cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/rom-dissection-report.json"
+          fi
+
           if [[ "$TASK" == "kernel" ]]; then
             if [[ "$SOURCE_MODE" == "from-zero" && "$MODE" == "inspect" ]]; then
               printf '%s\n' '{"inspection_only":true,"reason":"No matching device kernel source was supplied. Generic source is used only for a harmless inspection pass; no root manager or SUSFS patch is applied."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
@@ -502,7 +513,7 @@ jobs:
                 AUTO_SOURCE_REF="$(sed -n 's/^JARVIS_AUTO_SOURCE_REF=//p' <<< "$PROJECT_BRIEF" | head -1)"
                 AUTO_SOURCE_PROFILE="$(sed -n 's/^JARVIS_AUTO_SOURCE_PROFILE=//p' <<< "$PROJECT_BRIEF" | head -1)"
                 printf '%s' "$PROJECT_BRIEF" > "$RUNNER_TEMP/project-brief.txt"
-                if [[ "$AUTO_SOURCE_PROFILE" == "auto" || -z "$AUTO_SOURCE_PROFILE" || -z "$AUTO_SOURCE_URL" ]]; then
+                if [[ "$AUTO_SOURCE_PROFILE" == "auto" || ( -z "$AUTO_SOURCE_URL" && -z "$AUTO_SOURCE_PROFILE" ) ]]; then
                   DISCOVERY="$(python3 - "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" <<'PY'
           import json,sys
           try:
@@ -518,23 +529,26 @@ jobs:
           PY
           )"
                   mapfile -t DISCOVERY_FIELDS <<< "$DISCOVERY"
-                  if [[ -n "${DISCOVERY_FIELDS[0]:-}" && "${DISCOVERY_FIELDS[3]:-}" == "high" ]]; then
+                  if [[ -n "${DISCOVERY_FIELDS[0]:-}" && ( "${DISCOVERY_FIELDS[3]:-}" == "high" || "${DISCOVERY_FIELDS[3]:-}" == "medium" ) ]]; then
                     AUTO_SOURCE_URL="${DISCOVERY_FIELDS[0]}"
                     AUTO_SOURCE_REF="${DISCOVERY_FIELDS[1]}"
                     AUTO_SOURCE_PROFILE="${DISCOVERY_FIELDS[2]}"
-                    echo "ROM kernel release matched a pinned Onyx source: $AUTO_SOURCE_PROFILE $AUTO_SOURCE_REF"
+                    echo "ROM kernel fingerprint resolved through live source discovery: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)"
+                    if [[ "${DISCOVERY_FIELDS[3]:-}" == "medium" ]]; then
+                      echo "WARNING: No exact Git revision matched; using the unambiguous current provider branch. Build will proceed with compatibility warnings."
+                    fi
                   elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
                     printf '%s\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
                     if [[ "$MODE" == "auto" || "$MODE" == "inspect" ]]; then
-                      echo "No exact pinned Onyx source candidate matched. Auto/inspect mode will finish the ROM dissection and retain the evidence without selecting an unverified source or compiling."
+                      echo "No usable source repository was resolved. Auto/inspect mode will retain the ROM evidence without substituting an unrelated kernel."
                     else
-                      echo "The ROM was dissected, but its kernel release did not map to an exact pinned Onyx source. Explicit build mode requires a matching source URL or a verified Onyx source profile." >&2
+                      echo "The ROM was dissected, but live source discovery could not identify a safe kernel repository. Provide a source URL or configure JARVIS_SOURCE_ORG." >&2
                       exit 2
                     fi
                   fi
                 fi
                 if [[ -n "$AUTO_SOURCE_URL" ]]; then
-                  echo "Primary input is a compiled image/ROM, not source. Resolving Onyx kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
+                  echo "Primary input is a compiled image/ROM, not source. Resolving kernel baseline: $AUTO_SOURCE_PROFILE ($AUTO_SOURCE_REF)."
                   rm -rf "$DEST"
                   python3 scripts/fetch_source.py --url "$AUTO_SOURCE_URL" --ref "$AUTO_SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
                   if [[ -d "$RUNNER_TEMP/primary-kernel-input/rom-reference" ]]; then
@@ -554,17 +568,19 @@ jobs:
               for line in brief.splitlines():
                   if line.startswith(key+"="): return line.split("=",1)[1].strip()
               return ""
-          chosen_url=brief_value("JARVIS_AUTO_SOURCE_URL") or "https://github.com/onyx-oss/konoha-kernel-gki.git"
-          chosen_ref=brief_value("JARVIS_AUTO_SOURCE_REF") or "d6b71af752d00499a238ceff5bab30592cc8d0a8"
-          chosen_profile=brief_value("JARVIS_AUTO_SOURCE_PROFILE") or "community-konoha-gki"
           rom_report=input_root/"rom-reference"/"rom-dissection-report.json"
           rom_data=json.loads(rom_report.read_text(encoding="utf-8")) if rom_report.is_file() else {}
-          meta["source_discovery"]={"method":"ROM-kernel-fingerprint-match","device":"onyx","repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":"Source was selected after extracting the kernel release and configuration evidence from the uploaded ROM/image.","rom_kernel_releases":rom_data.get("kernel_release_candidates",[]),"confidence":(rom_data.get("recommended_source") or {}).get("confidence","user-selected")}
+          recommended=rom_data.get("recommended_source") or {}
+          chosen_url=brief_value("JARVIS_AUTO_SOURCE_URL") or str(recommended.get("repository") or "")
+          chosen_ref=brief_value("JARVIS_AUTO_SOURCE_REF") or str(recommended.get("ref") or "")
+          chosen_profile=brief_value("JARVIS_AUTO_SOURCE_PROFILE") or str(recommended.get("profile") or "dynamic-source-org")
+          if chosen_url:
+              meta["source_discovery"]={"method":"live-source-organization-resolution","source_org":(rom_data.get("source_discovery") or {}).get("source_org",""),"repository":chosen_url,"ref":chosen_ref,"profile":chosen_profile,"reason":recommended.get("reason","User-selected kernel source repository."),"rom_kernel_releases":rom_data.get("kernel_release_candidates",[]),"confidence":recommended.get("confidence","user-selected"),"resolution":recommended.get("resolution","user-selected"),"version_mismatch":recommended.get("version_mismatch",False)}
           meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
           PY
                 fi
               else
-                echo "The uploaded primary input is a binary/image, not a kernel source tree. Automatic source discovery is currently configured for Onyx. Supply the matching kernel source repository/archive for this device." >&2
+                echo "The uploaded primary input is a binary/image, not a kernel source tree, and no source was discovered. Configure JARVIS_SOURCE_ORG or supply a kernel source repository/archive." >&2
                 exit 2
               fi
             fi
@@ -659,7 +675,9 @@ jobs:
         run: |
           set -euo pipefail
           test -d "$RUNNER_TEMP/source"
-          tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
+          # The compiler needs the checked-out source files, not the Git object database.
+          # .scmversion preserves the exact commit suffix for Kbuild.
+          tar -cpf "$RUNNER_TEMP/source-tree.tar" --exclude="source/.git" --exclude="*/.git" -C "$RUNNER_TEMP" source
           test -s "$RUNNER_TEMP/source-tree.tar"
       - name: Upload source inspection
         uses: actions/upload-artifact@v7
@@ -861,6 +879,23 @@ jobs:
           if [ -f "$RUNNER_TEMP/prepared/source-metadata.json" ]; then cp "$RUNNER_TEMP/prepared/source-metadata.json" "$RUNNER_TEMP/result/"; fi
           if [ -d "$RUNNER_TEMP/prepared/prep-reports" ]; then mkdir -p "$RUNNER_TEMP/result/preparation"; cp -a "$RUNNER_TEMP/prepared/prep-reports/." "$RUNNER_TEMP/result/preparation/"; fi
           if [ -d "$RUNNER_TEMP/source/rom-reference" ]; then mkdir -p "$RUNNER_TEMP/result/rom-reference"; cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"; fi
+          # One canonical build archive only. Do not upload the ZIP and its loose
+          # extracted contents together, which doubled artifact storage.
+          python3 - "$RUNNER_TEMP/result" "$RUNNER_TEMP/jarvis-build-output.zip" <<'PY'
+          import hashlib,pathlib,sys,zipfile
+          root=pathlib.Path(sys.argv[1]).resolve()
+          archive=pathlib.Path(sys.argv[2]).resolve()
+          archive.parent.mkdir(parents=True,exist_ok=True)
+          with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as output:
+              for path in sorted(root.rglob("*")):
+                  if path.is_file() and not path.is_symlink():
+                      output.write(path,path.relative_to(root.parent).as_posix())
+          digest=hashlib.sha256()
+          with archive.open("rb") as stream:
+              for chunk in iter(lambda:stream.read(1024*1024),b""): digest.update(chunk)
+          archive.with_suffix(archive.suffix+".sha256").write_text(digest.hexdigest()+"  "+archive.name+"\\n",encoding="utf-8")
+          print("Final production archive:",archive,"bytes:",archive.stat().st_size)
+          PY
 
       - name: Upload compiled artifact, logs and inspection results
         if: always()
@@ -870,7 +905,6 @@ jobs:
           path: |
             ${{ runner.temp }}/jarvis-build-output.zip
             ${{ runner.temp }}/jarvis-build-output.zip.sha256
-            ${{ runner.temp }}/result/**
           if-no-files-found: warn
           retention-days: 14
 
