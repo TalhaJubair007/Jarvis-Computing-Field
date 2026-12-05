@@ -803,13 +803,17 @@ jobs:
               echo "WARNING: SUSFS integration could not be verified; continuing to compile the provider kernel with supported base options."
             fi
           else
-            python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" \
-              --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
-              --susfs-version "$SUSFS_VERSION" --manager "$ROOT_MANAGER" \
-              --susfs-profile "$SUSFS_PROFILE" --susfs-features "$SUSFS_FEATURES" \
-              --output "$PREP/kernel-adaptation.json" || {
-                printf '%s\n' '{"status":"optional-adaptation-inspection-failed","inspection":{"requested_features":{"susfs":false}},"changes":[],"kernel_compilation_allowed":true,"warning":"Optional manager feature inspection did not complete. Provider kernel compilation continues."}' > "$PREP/kernel-adaptation.json"
-              }
+            if [[ "$SUSFS_WANTED" == "true" ]]; then
+              printf '%s\n' '{"status":"skipped-manager-not-ready","inspection":{"requested_features":{"susfs":true,"kernelsu":true}},"susfs_configuration":{"requested":true,"profile":"requested"},"changes":[],"kernel_compilation_allowed":true,"warning":"KernelSU/SUSFS source integration was unavailable. The provider kernel will still be compiled without claiming SUSFS support."}' > "$PREP/kernel-adaptation.json"
+            else
+              python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" \
+                --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
+                --susfs-version "$SUSFS_VERSION" --manager "$ROOT_MANAGER" \
+                --susfs-profile "$SUSFS_PROFILE" --susfs-features "$SUSFS_FEATURES" \
+                --output "$PREP/kernel-adaptation.json" || {
+                  printf '%s\n' '{"status":"optional-adaptation-inspection-failed","inspection":{"requested_features":{"susfs":false}},"changes":[],"kernel_compilation_allowed":true,"warning":"Optional manager feature inspection did not complete. Provider kernel compilation continues."}' > "$PREP/kernel-adaptation.json"
+                }
+            fi
           fi
           cp "$PREP/root-manager-report.json" "$RUNNER_TEMP/prep-reports/" || true
           cp "$PREP/kernel-adaptation.json" "$RUNNER_TEMP/prep-reports/" || true
