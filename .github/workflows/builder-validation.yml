@@ -252,6 +252,17 @@ jobs:
           for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
                            "Merged saved ROM cache into the selected kernel source workspace"):
               assert required in workflow_text,("missing independent ROM-cache workflow wiring",required)
+          # Guard against escaped shell continuations that silently drop CLI arguments.
+          workflow_lines=workflow_text.splitlines()
+          command_index=next(i for i,line in enumerate(workflow_lines)
+                             if "python3 scripts/rom_dissection.py" in line)
+          rom_command=workflow_lines[command_index:command_index+4]
+          assert len(rom_command)==4,rom_command
+          assert rom_command[0].endswith("\\\\") is False and rom_command[0].endswith("\\"),rom_command
+          assert rom_command[1].endswith("\\\\") is False and rom_command[1].endswith("\\"),rom_command
+          assert rom_command[2].endswith("\\\\") is False and rom_command[2].endswith("\\"),rom_command
+          assert "--root " in rom_command[1] and "--output " in rom_command[2] and "--unpack-bootimg " in rom_command[3],rom_command
+          assert "printf '%s\\\\n'" not in workflow_text,"double-escaped printf newline format in workflow"
           print(json.dumps({
               "boot_image_role":boot_info["role"],
               "init_boot_role":init_info["role"],
