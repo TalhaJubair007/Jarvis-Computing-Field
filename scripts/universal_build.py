@@ -516,31 +516,6 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     }
     metadata.update(result)
 
-    # Reuse the provider's AnyKernel recipe; replace only matching kernel payload filenames.
-    anykernel_candidates = [src / "AnyKernel3", src / "AnyKernel", src / "anykernel3"]
-    anykernel = next((p for p in anykernel_candidates if (p / "anykernel.sh").is_file()), None)
-    if anykernel:
-        package = out / "AnyKernel3"
-        shutil.copytree(anykernel, package, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "build", "out", "*.o", "*.ko"))
-        replacements = 0
-        for image in (out / "kernel-output").rglob("*"):
-            if image.is_file() and image.name in {"Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb"}:
-                for candidate in package.rglob(image.name):
-                    shutil.copy2(image, candidate)
-                    replacements += 1
-        if replacements:
-            zip_path = out / "AnyKernel3-provider-preserved.zip"
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-                for file in package.rglob("*"):
-                    if file.is_file():
-                        archive.write(file, file.relative_to(package).as_posix())
-            metadata["provider_anykernel_template_preserved"] = True
-            metadata["anykernel_archive"] = zip_path.name
-            metadata["anykernel_image_replacements"] = replacements
-        else:
-            (out / "ANYKERNEL-REVIEW.txt").write_text(
-                "A provider AnyKernel3 template was found and preserved, but there was no filename-matched image to replace. No flashable ZIP was asserted.\n",
-                encoding="utf-8")
     return metadata
 def android_build(src: Path, out: Path, args, log: Path, metadata):
     wrapper=src/"gradlew"
@@ -689,36 +664,50 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
 
 
 def package_anykernel3(src: Path, out: Path, args, metadata):
-    """Create a device-gated AnyKernel3 ZIP when the source provides its own installer."""
-    anykernel = src / "anykernel"
-    script = anykernel / "anykernel.sh"
-    if not script.is_file():
-        metadata["anykernel_package"] = {"available": False, "reason": "No provider AnyKernel3 installer was supplied."}
+    """Create a device-scoped AnyKernel ZIP using the provider's actual template directory."""
+    anykernel_candidates = [src / "AnyKernel3", src / "AnyKernel", src / "anykernel3", src / "anykernel"]
+    anykernel = next((path for path in anykernel_candidates if (path / "anykernel.sh").is_file()), None)
+    if anykernel is None:
+        metadata["anykernel_package"] = {
+            "available": False,
+            "reason": "No provider AnyKernel3 installer was supplied; the compiled kernel Image remains available."
+        }
         return metadata
+
     output_dir = out / "kernel-output"
     preferences = ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4")
     kernel = next((output_dir / name for name in preferences if (output_dir / name).is_file()), None)
     if kernel is None:
-        metadata["anykernel_package"] = {"available": False, "reason": "No recognized compiled ARM64 kernel image was found."}
+        metadata["anykernel_package"] = {
+            "available": False,
+            "reason": "No recognized compiled ARM64 kernel image was found."
+        }
         return metadata
 
+    profile = metadata.get("device_build_profile", {}) if isinstance(metadata.get("device_build_profile", {}), dict) else {}
+    device_name = str(args.device or profile.get("device_codename") or "").strip()
+    device_slug = re.sub(r"[^a-z0-9]+", "_", device_name.lower()).strip("_")
     package = out / "anykernel3-package"
     shutil.rmtree(package, ignore_errors=True)
     shutil.copytree(anykernel, package, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md"))
+                    ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md", "build", "out", "*.o", "*.ko"))
+
     installer = package / "anykernel.sh"
-    text = installer.read_text(encoding="utf-8", errors="ignore")
-    # Use the selected device codename only when one is supplied. No fixed
-    # device profile is embedded in the builder; the source package remains
-    # authoritative when the codename is blank.
-    device_slug = re.sub(r"[^a-z0-9]+", "_", str(args.device or "").lower()).strip("_")
-    if device_slug:
-        text = re.sub(r"(?m)^do\.devicecheck=0\s*$", "do.devicecheck=1", text, count=1)
+    installer_text = installer.read_text(encoding="utf-8", errors="ignore")
+    device_fields = list(re.finditer(r"(?m)^device\\.name[1-5]=.*$", installer_text))
+    device_gate_applied = False
+    if device_slug and device_fields:
+        installer_text = re.sub(r"(?m)^do\\.devicecheck=.*$", "do.devicecheck=1", installer_text, count=1)
+        if "do.devicecheck=1" not in installer_text:
+            installer_text = re.sub(r"(?m)^", "do.devicecheck=1\\n", installer_text, count=1)
         for index in range(1, 6):
-            value = "=" + device_slug if index == 1 else "="
-            text = re.sub(rf"(?m)^device\.name{index}=\s*$",
-                          "device.name" + str(index) + value, text, count=1)
-    installer.write_text(text, encoding="utf-8")
+            value = device_slug if index == 1 else ""
+            pattern = rf"(?m)^device\\.name{index}=.*$"
+            replacement = "device.name" + str(index) + "=" + value
+            if re.search(pattern, installer_text):
+                installer_text = re.sub(pattern, replacement, installer_text, count=1)
+        device_gate_applied = True
+    installer.write_text(installer_text, encoding="utf-8")
     syntax = subprocess.run(["bash", "-n", str(installer)], capture_output=True, text=True)
     if syntax.returncode:
         raise RuntimeError("Provider AnyKernel3 installer failed bash syntax validation: " + syntax.stderr[:1200])
@@ -736,17 +725,19 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
                 z.write(item, item.relative_to(package).as_posix())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / (archive_name + ".sha256")).write_text(
-        digest + "  " + archive_name + "\n", encoding="utf-8"
+        digest + "  " + archive_name + "\\n", encoding="utf-8"
     )
     metadata["anykernel_package"] = {
         "available": True,
         "file": archive.name,
         "sha256": digest,
         "kernel_image": kernel.name,
-        "device_gate": [device_slug] if device_slug else [],
-        "installer": "Provider AnyKernel3; boot/init_boot-aware split_boot/flash_boot logic retained",
+        "device_gate": [device_slug] if device_gate_applied else [],
+        "device_gate_applied": device_gate_applied,
+        "provider_template_directory": str(anykernel.relative_to(src)),
+        "installer": "Provider AnyKernel installer with original boot/init_boot flashing logic retained",
         "flashes_automatically": False,
-        "note": "This is a flashable recovery ZIP, not an AVB-signed stock boot image. Review the package and keep a known-good boot/init_boot backup before installing."
+        "note": "Flashable recovery ZIP only. The raw Image is also preserved separately."
     }
     return metadata
 
