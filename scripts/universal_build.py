@@ -161,6 +161,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         else:
             raise RuntimeError("No ARM64 Kbuild config directory or Kleaf workspace was detected.")
 
+    profile_build = metadata.get("device_build_profile", {}) if isinstance(metadata.get("device_build_profile", {}), dict) else {}
     adaptation = {}
     adaptation_path = Path(args.adaptation_report) if getattr(args, "adaptation_report", "") else None
     if adaptation_path and adaptation_path.is_file():
@@ -191,6 +192,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     selected = ""
     built_in_defconfig = target == "defconfig"
     provider_default = ""
+    profile_build = metadata.get("device_build_profile", {}) if isinstance(metadata.get("device_build_profile", {}), dict) else {}
     # Android common/GKI source packages declare their own intended defconfig
     # in build.config.gki. Respect that provider declaration before guessing
     # from a device codename (for example Onyx ships a GKI kernel, not an onyx_defconfig).
@@ -207,6 +209,9 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             if candidate in configs:
                 provider_default = candidate
                 break
+    profile_defconfig = str(profile_build.get("defconfig") or "").removeprefix("arch/arm64/configs/").strip("/")
+    if profile_defconfig and profile_defconfig in configs:
+        provider_default = profile_defconfig
     if target and not built_in_defconfig:
         selected = target
     elif not target and provider_default:
@@ -280,6 +285,35 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     config_file = outdir / ".config"
     if not config_file.is_file():
         raise RuntimeError("Provider config stage did not produce .config. The build stopped before compilation.")
+
+    # Hardware profile fragments are optional because upstream repositories can
+    # rename or remove them on later rebases. Keep the provider defconfig and
+    # continue when a fragment disappears rather than blocking compilation.
+    applied_profile_fragments = []
+    unavailable_profile_fragments = []
+    available_profile_fragments = []
+    for fragment_name in profile_build.get("config_fragments", []):
+        fragment = (src / str(fragment_name)).resolve()
+        if src.resolve() not in fragment.parents:
+            unavailable_profile_fragments.append({"path": str(fragment_name), "reason": "path-outside-source-tree"})
+        elif not fragment.is_file():
+            unavailable_profile_fragments.append({"path": str(fragment_name), "reason": "not-present-in-current-upstream"})
+        else:
+            available_profile_fragments.append(fragment)
+    if available_profile_fragments:
+        merge_script = kbuild_root / "scripts/kconfig/merge_config.sh"
+        if merge_script.is_file():
+            run(
+                ["bash", merge_script, "-m", "-r", "-y", "-O", outdir, config_file, *available_profile_fragments],
+                env=build_env, log=log
+            )
+            run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
+            applied_profile_fragments = [str(path.relative_to(src)) for path in available_profile_fragments]
+        else:
+            unavailable_profile_fragments.extend(
+                {"path": str(path.relative_to(src)), "reason": "merge_config_script-missing"}
+                for path in available_profile_fragments
+            )
     before_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     feature_flags = adaptation.get("inspection", {}).get("requested_features", {})
@@ -420,9 +454,14 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     final_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
-    run(["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)], env=build_env, log=log)
+    make_targets = [str(item) for item in profile_build.get("make_targets", []) if str(item).strip()]
+    make_command = ["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)] + make_targets
+    run(make_command, env=build_env, log=log)
     copied = []
-    image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst", "dtbo.img", "boot.img"]
+    image_only = profile_build.get("artifact_scope") == "kernel-image-only"
+    image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst"]
+    if not image_only:
+        image_names += ["dtbo.img", "boot.img"]
     for name in image_names:
         for candidate in (outdir / "arch/arm64/boot" / name, kbuild_root / "arch/arm64/boot" / name):
             if candidate.is_file():
@@ -431,17 +470,21 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 shutil.copy2(candidate, dest)
                 copied.append(str(dest.relative_to(out)))
                 break
-    dts = outdir / "arch/arm64/boot/dts"
-    if dts.is_dir():
-        shutil.copytree(dts, out / "kernel-output/arch/arm64/boot/dts", dirs_exist_ok=True)
-        copied.append("kernel-output/arch/arm64/boot/dts")
-    for pattern in ("*.ko", "vmlinux", "System.map", ".config"):
-        for file in outdir.rglob(pattern):
-            if file.is_file():
-                dest = out / "kernel-output" / file.relative_to(outdir)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(file, dest)
-                copied.append(str(dest.relative_to(out)))
+    if not image_only:
+        dts = outdir / "arch/arm64/boot/dts"
+        if dts.is_dir():
+            shutil.copytree(dts, out / "kernel-output/arch/arm64/boot/dts", dirs_exist_ok=True)
+            copied.append("kernel-output/arch/arm64/boot/dts")
+        for pattern in ("*.ko", "vmlinux", "System.map", ".config"):
+            for file in outdir.rglob(pattern):
+                if file.is_file():
+                    dest = out / "kernel-output" / file.relative_to(outdir)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(file, dest)
+                    copied.append(str(dest.relative_to(out)))
+    else:
+        if not any(Path(item).name.startswith("Image") for item in copied):
+            raise RuntimeError("The kernel build completed but did not produce an ARM64 Image. No Android system or unrelated artifact was packaged.")
     if not copied:
         raise RuntimeError("Compilation exited successfully, but no recognized kernel output was found.")
 
@@ -459,6 +502,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         "susfs_feature_validation": susfs_validation,
         "finasu_hook_validation": finasu_hook_validation,
         "explicit_config_overrides": [{"symbol": name, "value": value} for name, value in explicit_configs],
+        "device_profile_fragments_applied": applied_profile_fragments,
+        "device_profile_fragments_unavailable": unavailable_profile_fragments,
+        "make_targets": make_targets,
+        "artifact_scope": profile_build.get("artifact_scope", "full-kernel-build-output"),
         "output_files": copied,
     }
     metadata.update(result)
@@ -757,21 +804,18 @@ def main():
     if args.source_metadata and Path(args.source_metadata).is_file():
         try: source_meta=json.loads(Path(args.source_metadata).read_text(encoding="utf-8"))
         except Exception: source_meta={}
-    if args.task == "kernel" and source_meta.get("source_kind") == "rom-package":
-        rom_ref=src/"rom-reference"
-        if rom_ref.is_dir():
-            shutil.copytree(rom_ref,out/"rom-reference",dirs_exist_ok=True)
+    if args.task == "kernel" and source_meta.get("source_kind") in {"rom-package", "kernel-image", "opaque-input"}:
         metadata={
             "requested_task":"kernel","detected_task":"kernel",
-            "build_state":"needs-matching-kernel-source",
-            "source_kind":"rom-package","source_profile":"android-rom-package",
-            "provider_rom_kernel_preserved":bool(list((out/"rom-reference").glob("*.img"))) if (out/"rom-reference").exists() else False,
+            "build_state":"needs-kernel-source",
+            "source_kind":source_meta.get("source_kind"),
+            "source_profile":source_meta.get("source_profile", "binary-reference"),
+            "provider_rom_kernel_preserved":(src/"rom-reference").is_dir(),
             "compilation_started":False,
-            "message":"The provider ROM was preserved as the baseline reference. It contains compiled boot/kernel images, not the complete Linux kernel source required to apply source patches and rebuild. No fresh generic kernel was substituted.",
+            "source_resolution":source_meta.get("source_resolution", {}),
+            "message":"The supplied ROM/boot image is reference evidence, not a Linux kernel source tree. The device-aware resolver did not provide a source checkout, so compilation was not attempted. No generic or unrelated source was substituted.",
             "source_revision":source_meta.get("source_revision_or_digest","unknown")
         }
-        manifest=Path(args.source_metadata).parent/"rom-reference-manifest.json"
-        if manifest.is_file(): shutil.copy2(manifest,out/"rom-reference-manifest.json")
         (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
         archive=out.parent/"jarvis-build-output.zip"
         with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
@@ -779,13 +823,17 @@ def main():
                 if p.is_file() and p != archive: z.write(p,p.relative_to(out.parent))
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
         (out.parent/"jarvis-build-output.zip.sha256").write_text(digest+"  jarvis-build-output.zip\n",encoding="utf-8")
-        print("ROM baseline inspected and preserved. Kernel compilation is blocked until matching source is supplied.")
+        print("Kernel source was not resolved; compact ROM inspection evidence was retained without packaging the ROM into the build artifact.")
         print(json.dumps(metadata,indent=2))
         return
     task, project=detect_task(src,args.task)
     print("Detected build type:",task)
     print("Project root:",project)
     metadata={"requested_task":args.task,"detected_task":task,"project_root":str(project.relative_to(src)) if project!=src else ".","source_revision":os.environ.get("SOURCE_REVISION","unknown")}
+    if source_meta.get("source_resolution"):
+        metadata["source_resolution"] = source_meta["source_resolution"]
+    if source_meta.get("device_build_profile"):
+        metadata["device_build_profile"] = source_meta["device_build_profile"]
     log=out/"build.log"
     if task=="kernel":
         metadata=kernel_build(project,out,args,log,metadata)
