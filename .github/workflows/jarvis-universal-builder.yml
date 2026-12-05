@@ -394,8 +394,11 @@ jobs:
           if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) ]]; then
             mkdir -p "$DEST/rom-reference" "$RUNNER_TEMP/prep-reports"
             fetch_reference_image() {
-              local label="$1" url="$2" expected="$3" output="$DEST/rom-reference/$label.img"
-              local work="$RUNNER_TEMP/image-intake-$label"
+              local label="$1"
+              local url="$2"
+              local expected="$3"
+              local output="$DEST/rom-reference/${label}.img"
+              local work="$RUNNER_TEMP/image-intake-${label}"
               mkdir -p "$work"
               python3 scripts/fetch_source.py --url "$url" --dest "$work/source" \
                 --metadata "$work/metadata.json" --raw-output "$output" --purpose kernel \
