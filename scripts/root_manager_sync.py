@@ -1271,6 +1271,15 @@ def main():
             selected=selected if selected not in {"auto","none"} else "custom"
 
     susfs_requested = a.susfs_enabled or bool(re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b",a.brief))
+    if susfs_requested and selected != "kernelsu-next":
+        # SUSFS is the primary requested feature, not an optional extra.
+        # Use the maintained KernelSU-Next SUSFS source path even if the UI
+        # carried "none", "auto", or a non-KSU manager from an earlier choice.
+        report["notes"].append(
+            "SUSFS was requested. KernelSU Next is required for this build; "
+            "the incompatible root-manager selection " + str(selected) + " was overridden."
+        )
+        selected = "kernelsu-next"
     if selected=="auto":
         selected=existing["manager"] if existing["manager"]!="none" else ("kernelsu-next" if susfs_requested else "none")
         if selected=="none":
