@@ -988,6 +988,10 @@ jobs:
               cp "$report" "$RUNNER_TEMP/result/preparation/$relative"
             done < <(find "$RUNNER_TEMP/prepared/prep-reports" -type f \( -name '*.json' -o -name '*.txt' -o -name '*.log' \) -print0)
           fi
+          if [ -d "$RUNNER_TEMP/kernel-build-prep" ]; then
+            mkdir -p "$RUNNER_TEMP/result/preparation/kernel-integrations"
+            find "$RUNNER_TEMP/kernel-build-prep" -maxdepth 2 -type f -name '*.json' -exec cp {} "$RUNNER_TEMP/result/preparation/kernel-integrations/" \\;
+          fi
           # One canonical build archive only. Do not upload the ZIP and its loose
           # extracted contents together, which doubled artifact storage.
           python3 - "$RUNNER_TEMP/result" "$RUNNER_TEMP/jarvis-build-output.zip" <<'PY'
