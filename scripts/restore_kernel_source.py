@@ -162,7 +162,6 @@ def main() -> int:
         report["warning"] = "scripts/fetch_source.py is missing from the compile workspace."
         copy_reference(reference_dir, output) if reference_dir else None
         original["kernel_source_ready"] = False
-        original["kernel_source_ready"] = False
         original["source_restore"] = report
         metadata_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +190,7 @@ def main() -> int:
         original["source_kind_before_restore"] = original_kind
         if original_kind not in {"rom-package", "kernel-image", "opaque-input"}:
             original["source_kind"] = "opaque-input"
+        original["kernel_source_ready"] = False
         original["source_restore"] = report
         metadata_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
         report_path.parent.mkdir(parents=True, exist_ok=True)
