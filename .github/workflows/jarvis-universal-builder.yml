@@ -524,11 +524,11 @@ jobs:
                     AUTO_SOURCE_PROFILE="${DISCOVERY_FIELDS[2]}"
                     echo "ROM kernel release matched a pinned Onyx source: $AUTO_SOURCE_PROFILE $AUTO_SOURCE_REF"
                   elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
+                    printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
                     if [[ "$MODE" == "auto" || "$MODE" == "inspect" ]]; then
                       echo "No exact pinned Onyx source candidate matched. Auto/inspect mode will finish the ROM dissection and retain the evidence without selecting an unverified source or compiling."
                     else
                       echo "The ROM was dissected, but its kernel release did not map to an exact pinned Onyx source. Explicit build mode requires a matching source URL or a verified Onyx source profile." >&2
-                      printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
                       exit 2
                     fi
                   fi
