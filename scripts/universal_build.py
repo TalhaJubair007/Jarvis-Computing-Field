@@ -172,7 +172,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     if kleaf:
         if susfs_requested:
-            raise RuntimeError("SUSFS was requested, but this source is a Kleaf/Bazel workspace. The current universal build path cannot prove that the selected SUSFS options survive Kleaf's merged configuration, so it stops before compilation rather than delivering a kernel with unverified SUSFS flags.")
+            warning = "SUSFS was requested, but this Kleaf/Bazel workspace does not yet have a verified SUSFS integration path. Jarvis will compile the provider kernel without claiming SUSFS support."
+            metadata.setdefault("optional_integration_warnings", []).append(warning)
+            metadata["susfs_validation"] = {"requested": True, "applied": False, "status": "skipped-unsupported-build-system", "reason": warning}
+            print("WARNING:", warning)
         return kleaf_build(src, out, args, log, metadata)
 
     kbuild_root = config_dir.parents[2]
@@ -360,18 +363,18 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     if not config_script.is_file():
         raise RuntimeError("Kernel source is missing scripts/config; Jarvis will not edit .config with fragile text substitutions.")
 
+    susfs_validation = {
+        "requested": bool(susfs_requested), "applied": False,
+        "status": "not-requested" if not susfs_requested else "pending",
+        "profile": "", "features": [], "feature_states": {}, "warnings": [],
+    }
     if susfs_requested:
         ksu_report = adaptation.get("inspection", {}).get("kernelsu", {})
         changes = adaptation.get("changes", [])
         integrated = ksu_report.get("has_susfs") or any(
-            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel", "integrated-into-provider-kernel"}
+            item.get("status") in {"already-integrated", "integrated-into-existing-provider-kernelsu", "added-kernelsu-susfs-to-provider-kernel", "integrated-into-provider-kernel"}
             for item in changes
         )
-        if not integrated:
-            raise RuntimeError("SUSFS was requested, but the source adaptation did not verify a SUSFS-capable KernelSU tree. No clean-kernel fallback was substituted.")
-        symbols = set(ksu_report.get("config_symbols", []))
-        for change in changes:
-            symbols.update(change.get("config_symbols", []))
         susfs_options = adaptation.get("susfs_configuration", {})
         selected_features = susfs_options.get("selected_features") or ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"]
         feature_map = {
@@ -385,18 +388,39 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             "SUS_MAP": "KSU_SUSFS_SUS_MAP",
             "OPEN_REDIRECT": "KSU_SUSFS_OPEN_REDIRECT",
         }
+        warnings = []
         unknown = sorted(set(selected_features) - set(feature_map))
         if unknown:
-            raise RuntimeError("Unknown SUSFS feature key(s) in the adaptation report: " + ", ".join(unknown))
-        missing = sorted(feature_map[name] for name in selected_features if feature_map[name] not in symbols)
-        if missing:
-            raise RuntimeError("The selected SUSFS profile requests Kconfig option(s) absent from the patched source: " + ", ".join(missing) + ". No unsupported option was silently skipped.")
-        command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for feature, symbol in feature_map.items():
-            if symbol not in symbols:
-                continue
-            command += ["--enable" if feature in selected_features else "--disable", symbol]
-        run(command, env=build_env, log=log)
+            warnings.append("Unknown requested SUSFS feature keys were skipped: " + ", ".join(unknown))
+            selected_features = [name for name in selected_features if name in feature_map]
+        if not integrated:
+            warnings.append("No verified SUSFS-capable KernelSU integration was found in this source. The provider kernel will still be compiled without SUSFS.")
+        else:
+            symbols = set(ksu_report.get("config_symbols", []))
+            for change in changes:
+                symbols.update(change.get("config_symbols", []))
+            missing = sorted(feature_map[name] for name in selected_features if feature_map[name] not in symbols)
+            if missing:
+                warnings.append("Some optional SUSFS feature symbols are absent and will be skipped: " + ", ".join(missing))
+            selected_available = [name for name in selected_features if feature_map[name] in symbols]
+            if not selected_available:
+                warnings.append("No requested SUSFS feature symbols are available. The provider kernel will still be compiled without SUSFS.")
+            else:
+                command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
+                for feature, symbol in feature_map.items():
+                    if symbol not in symbols:
+                        continue
+                    command += ["--enable" if feature in selected_available else "--disable", symbol]
+                configured = run(command, env=build_env, log=log, check=False)
+                if configured.returncode:
+                    warnings.append("SUSFS Kconfig setup failed; continuing with the provider configuration: " + (configured.stdout or "")[-800:])
+                else:
+                    susfs_validation.update({"status": "configured-pending-olddefconfig", "profile": susfs_options.get("profile", "recommended"), "features": selected_available, "missing_features": [name for name in selected_features if name not in selected_available]})
+        susfs_validation["warnings"] = warnings
+        susfs_validation["applied"] = not warnings and integrated
+        if warnings:
+            metadata.setdefault("optional_integration_warnings", []).extend(warnings)
+            print("WARNING: " + " ".join(warnings))
 
     for name, value in explicit_configs:
         action = "--enable" if value == "y" else "--module" if value == "m" else "--disable" if value == "n" else "--set-val"
@@ -407,14 +431,10 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
-    susfs_validation = {"requested": False, "profile": "", "features": [], "feature_states": {}}
     finasu_hook_validation = {"requested": False, "backend": "not-requested"}
-    if susfs_requested:
-        for symbol in ("CONFIG_KSU", "CONFIG_KSU_SUSFS"):
-            if not re.search(r"(?m)^" + symbol + r"=y$", final_config):
-                raise RuntimeError(symbol + " did not survive olddefconfig. SUSFS is not enabled; compilation was not started.")
-        susfs_options = adaptation.get("susfs_configuration", {})
-        selected_features = susfs_options.get("selected_features") or ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"]
+    if susfs_requested and susfs_validation.get("status") == "configured-pending-olddefconfig":
+        core_symbols = ("CONFIG_KSU=y", "CONFIG_KSU_SUSFS=y")
+        core_ok = all(re.search(r"(?m)^" + re.escape(symbol) + r"$", final_config) for symbol in core_symbols)
         feature_map = {
             "SUS_PATH": "CONFIG_KSU_SUSFS_SUS_PATH",
             "SUS_MOUNT": "CONFIG_KSU_SUSFS_SUS_MOUNT",
@@ -426,24 +446,37 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             "SUS_MAP": "CONFIG_KSU_SUSFS_SUS_MAP",
             "OPEN_REDIRECT": "CONFIG_KSU_SUSFS_OPEN_REDIRECT",
         }
+        selected_features = susfs_validation.get("features", [])
         states = {}
         for feature, symbol in feature_map.items():
             if symbol not in symbols:
                 continue
-            enabled = bool(re.search(r"(?m)^" + symbol + r"=y$", final_config))
+            enabled = bool(re.search(r"(?m)^" + re.escape(symbol) + r"=y$", final_config))
             states[feature] = "enabled" if enabled else "disabled"
-            if (feature in selected_features) != enabled:
-                raise RuntimeError("SUSFS feature " + feature + " did not resolve as requested after olddefconfig (" + symbol + "). Compilation was not started.")
-        susfs_validation = {
-            "requested": True,
-            "profile": susfs_options.get("profile", "recommended"),
-            "features": selected_features,
+        enabled_selected = [feature for feature in selected_features if states.get(feature) == "enabled"]
+        disabled_selected = [feature for feature in selected_features if states.get(feature) != "enabled"]
+        susfs_validation.update({
+            "status": "applied" if core_ok and not disabled_selected else "partially-applied" if core_ok and enabled_selected else "not-applied",
+            "applied": core_ok and bool(enabled_selected),
+            "core_symbols_enabled": core_ok,
             "feature_states": states,
-            "all_requested_features_enabled": all(states.get(feature) == "enabled" for feature in selected_features),
+            "enabled_features": enabled_selected,
+            "skipped_features": disabled_selected,
+            "all_requested_features_enabled": core_ok and not disabled_selected and bool(selected_features),
             "unselected_supported_features_disabled": all(state == "disabled" for feature, state in states.items() if feature not in selected_features),
             "kernel_susfs_version": next((item.get("feature_version", "") for item in changes if item.get("feature_version")), ""),
             "kernel_susfs_commit": next((item.get("gitlab_source_commit", "") for item in changes if item.get("gitlab_source_commit")), ""),
-        }
+        })
+        if not susfs_validation["applied"]:
+            warning = "SUSFS configuration did not survive olddefconfig. Kernel compilation will continue with the resolved provider config; SUSFS is not reported as enabled."
+            susfs_validation.setdefault("warnings", []).append(warning)
+            metadata.setdefault("optional_integration_warnings", []).append(warning)
+            print("WARNING:", warning)
+        (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
+    elif susfs_requested and susfs_validation.get("status") == "pending":
+        warning = "SUSFS integration was not verified. Kernel compilation will continue without enabling SUSFS."
+        susfs_validation.update({"status": "skipped-unverified-source", "applied": False, "warnings": susfs_validation.get("warnings", []) + [warning]})
+        metadata.setdefault("optional_integration_warnings", []).append(warning)
         (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
 
     finasu_match = re.search(r"(?m)^JARVIS_FINASU_HOOK_BACKEND=(tracepoint|susfs-inline)$", getattr(args, "brief", ""))
