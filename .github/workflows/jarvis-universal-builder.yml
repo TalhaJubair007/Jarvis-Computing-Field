@@ -291,7 +291,7 @@ jobs:
                 DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
                 if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) && ( "$DEVICE_LOWER" == "onyx" || "$DEVICE_LOWER" == *"poco f7"* || "$DEVICE_LOWER" == *"redmi turbo 4 pro"* ) ]]; then
                   mkdir -p "$DEST"
-                  printf '%s\\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
+                  printf '%s\n' '{"source_kind":"kernel-image","source_label":"Onyx boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
                   echo "No kernel tree URL supplied. Image-first Onyx intake will extract the kernel fingerprint and resolve an exact matching source."
                 else
                   echo "Provide a public kernel/ROM URL, select a saved ROM cache, or upload a boot/init_boot image for the Onyx image-first path." >&2
@@ -524,7 +524,7 @@ jobs:
                     AUTO_SOURCE_PROFILE="${DISCOVERY_FIELDS[2]}"
                     echo "ROM kernel release matched a pinned Onyx source: $AUTO_SOURCE_PROFILE $AUTO_SOURCE_REF"
                   elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
-                    printf '%s\\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
+                    printf '%s\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
                     if [[ "$MODE" == "auto" || "$MODE" == "inspect" ]]; then
                       echo "No exact pinned Onyx source candidate matched. Auto/inspect mode will finish the ROM dissection and retain the evidence without selecting an unverified source or compiling."
                     else
@@ -577,7 +577,7 @@ jobs:
             if [[ "$SOURCE_KIND" != "rom-package" ]]; then
               KERNEL_OPERATION="$(sed -n 's/^JARVIS_KERNEL_OPERATION=//p' <<< "$PROJECT_BRIEF" | head -1)"
               if [[ "$KERNEL_OPERATION" == "inspect-only" || "$MODE" == "inspect" ]]; then
-                printf '%s\\n' '{"inspection_only":true,"reason":"Root-manager synchronization and SUSFS patch application were intentionally skipped."}' > "$RUNNER_TEMP/prep-reports/root-manager-report.json"
+                printf '%s\n' '{"inspection_only":true,"reason":"Root-manager synchronization and SUSFS patch application were intentionally skipped."}' > "$RUNNER_TEMP/prep-reports/root-manager-report.json"
                 KADAPT_ARGS=(--source "$DEST" --brief "$PROJECT_BRIEF" --device "$DEVICE"
                   --android-version "$SUSFS_ANDROID_VERSION" --susfs-version "$SUSFS_VERSION"
                   --manager "$ROOT_MANAGER" --susfs-profile "$SUSFS_PROFILE"
