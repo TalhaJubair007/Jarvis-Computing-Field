@@ -93,18 +93,29 @@ def version_tuple(value: str) -> tuple[int,...]:
 def version_key(value: str) -> tuple[int,...]:
     return version_tuple(value)
 def branch_for(android: str, kernel: str) -> str:
+    """Choose the maintained GKI SUSFS branch from the live kernel line.
+
+    The ROM Android label is only a hint. If it is stale or incompatible with
+    the current kernel line, prefer that kernel line's supported GKI branch
+    instead of blocking kernel compilation on an old Android-version setting.
+    """
     k=".".join(kernel.split(".")[:2])
-    if not android:
-        default={"5.10":"android13","5.15":"android14","6.1":"android14","6.6":"android15","6.12":"android16","6.18":"android17"}
-        android=default.get(k,"")
-    if not re.fullmatch(r"android1[2-7]",android or ""):
+    defaults={"5.10":"android13","5.15":"android14","6.1":"android14","6.6":"android15","6.12":"android16","6.18":"android17"}
+    compatible={
+        "5.10":{"android12","android13"},
+        "5.15":{"android13","android14"},
+        "6.1":{"android14"},
+        "6.6":{"android15"},
+        "6.12":{"android16"},
+        "6.18":{"android17"},
+    }
+    requested=(android or "").strip().lower()
+    if requested in {"","auto","latest","latest-compatible","default"} or requested not in compatible.get(k,set()):
+        android=defaults.get(k,"")
+    else:
+        android=requested
+    if not android or android not in compatible.get(k,set()):
         return ""
-    if k=="5.10" and android not in {"android12","android13"}: return ""
-    if k=="5.15" and android not in {"android13","android14"}: return ""
-    if k=="6.1" and android!="android14": return ""
-    if k=="6.6" and android!="android15": return ""
-    if k=="6.12" and android!="android16": return ""
-    if k=="6.18" and android!="android17": return ""
     return "gki-"+android+"-"+k
 def parse_susfs_header(text: str) -> str:
     m=re.search(r'(?m)^\s*#\s*define\s+SUSFS_VERSION\s+"?v?([0-9]+(?:\.[0-9]+){1,3})"?',text)
@@ -294,10 +305,13 @@ def community_search(query: str, limit: int=8) -> list[dict]:
         return [{"search_url":url,"status":"unavailable","error":str(exc)}]
 def discover_susfs(kernel_version: str, android_version: str, manager: str,
                    requested_version: str="latest") -> dict:
-    branch=branch_for(android_version,kernel_version)
+    requested_android_version=android_version or ""
+    branch=branch_for(requested_android_version,kernel_version)
     if not branch:
-        fail("No registered SUSFS GKI branch matches Android "+(android_version or "unknown")+
-             " and kernel "+kernel_version+". The resolver will not reuse another Android/kernel branch.")
+        fail("No maintained SUSFS GKI branch is registered for kernel "+kernel_version+
+             ". Kernel compilation can still proceed without SUSFS; no incompatible feature branch is substituted.")
+    resolved_android_version=branch.split("-")[1]
+    android_version_was_resolved=resolved_android_version!=requested_android_version
     manager="kernelsu-next" if manager in {"auto","kernelsu-next","next"} else manager
     matrix=integration_versions(manager)
     available=matrix["available_compatibility_patch_versions"]
@@ -312,7 +326,9 @@ def discover_susfs(kernel_version: str, android_version: str, manager: str,
     result={
         "feature":"SUSFS","requested_version":requested_version,"selected_version":selected,
         "selection_method":matrix_pin["selection_method"],"manager":manager,
-        "kernel_version":kernel_version,"android_version":android_version,
+        "kernel_version":kernel_version,"android_version":resolved_android_version,
+        "requested_android_version":requested_android_version,
+        "android_branch_auto_resolved":android_version_was_resolved,
         "susfs_branch":branch,"primary_source":upstream,
         "compatibility_source":matrix,
         "release_matrix_pin":matrix_pin,
