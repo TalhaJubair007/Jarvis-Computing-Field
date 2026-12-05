@@ -97,10 +97,10 @@ on:
         options: [auto, normal, spoofed, release, debug]
         default: auto
       susfs_requested:
-        description: "Discover and add SUSFS when the kernel build brief requests it."
+        description: "Require SUSFS in the kernel. Onyx profile also enforces SUSFS regardless of this toggle."
         required: false
         type: boolean
-        default: false
+        default: true
       susfs_version:
         description: "SUSFS feature version, for example 2.4.0, or latest-compatible."
         required: false
@@ -750,6 +750,21 @@ jobs:
           ARTIFACTS="$PREP/root-manager-artifacts"
           mkdir -p "$PREP" "$ARTIFACTS"
           SUSFS_WANTED="$SUSFS_REQUESTED"
+          PROFILE_REQUIRES_SUSFS="$(python3 - config/device-profiles.json "$DEVICE" <<'PY'
+          import json,re,sys
+          doc=json.load(open(sys.argv[1],encoding="utf-8"))
+          wanted=re.sub(r"[^a-z0-9]+","",sys.argv[2].lower())
+          for key,profile in doc.get("devices",{}).items():
+              names=[key,profile.get("codename",""),*profile.get("aliases",[])]
+              if any(re.sub(r"[^a-z0-9]+","",str(name).lower())==wanted for name in names):
+                  required={str(item).lower() for item in profile.get("required_integrations",[])}
+                  print("true" if "susfs" in required else "false")
+                  break
+          else:
+              print("false")
+          PY
+          )"
+          if [[ "$PROFILE_REQUIRES_SUSFS" == "true" ]]; then SUSFS_WANTED=true; fi
           if grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then SUSFS_WANTED=true; fi
           EFFECTIVE_ROOT_MANAGER="$ROOT_MANAGER"
           EFFECTIVE_ROOT_MANAGER_URL="$ROOT_MANAGER_URL"
