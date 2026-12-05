@@ -486,6 +486,7 @@ jobs:
             SOURCE_ORG="${SOURCE_ORG:-ZeroOne-OS}"
             python3 scripts/discover_kernel_source.py \
               --report "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" \
+              --profile config/device-profiles.json \
               --org "$SOURCE_ORG" --device "$DEVICE" \
               --output "$RUNNER_TEMP/prep-reports/source-discovery.json"
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/rom-dissection-report.json"
@@ -538,13 +539,30 @@ jobs:
                       echo "WARNING: No exact Git revision matched; using the unambiguous current provider branch. Build will proceed with compatibility warnings."
                     fi
                   elif [[ -z "$AUTO_SOURCE_URL" || "$AUTO_SOURCE_PROFILE" == "auto" ]]; then
-                    printf '%s\n' '{"build_state":"source-match-required","compilation_started":false,"reason":"No exact pinned source candidate matched the extracted ROM kernel version. Inspect rom-dissection-report.json and provide a matching source URL or choose an explicit Onyx source profile."}' > "$RUNNER_TEMP/prep-reports/kernel-source-required.json"
-                    if [[ "$MODE" == "auto" || "$MODE" == "inspect" ]]; then
-                      echo "No usable source repository was resolved. Auto/inspect mode will retain the ROM evidence without substituting an unrelated kernel."
-                    else
-                      echo "The ROM was dissected, but live source discovery could not identify a safe kernel repository. Provide a source URL or configure JARVIS_SOURCE_ORG." >&2
+                    # A missing kernel string or unmatched Git suffix is not a build blocker.
+                    # Fall back to the editable hardware profile's repository and let Git
+                    # resolve its current default branch; never freeze a kernel version/ref.
+                    AUTO_SOURCE_URL="$(python3 - "$DEVICE" config/device-profiles.json <<'PY'
+          import json,re,sys
+          device=sys.argv[1].lower()
+          doc=json.load(open(sys.argv[2],encoding="utf-8"))
+          for key,profile in doc.get("devices",{}).items():
+              names=[key,profile.get("codename",""),*profile.get("aliases",[])]
+              if any(re.sub(r"[^a-z0-9]+","",str(name).lower())==re.sub(r"[^a-z0-9]+","",device) for name in names):
+                  providers=sorted(profile.get("source_providers",[]),key=lambda item:int(item.get("priority",0)),reverse=True)
+                  if providers and providers[0].get("repository"):
+                      print("https://github.com/"+providers[0]["repository"]+".git")
+                      break
+          PY
+          )"
+                    AUTO_SOURCE_REF=""
+                    AUTO_SOURCE_PROFILE="device-profile-default-branch-fallback"
+                    printf '%s\n' '{"status":"profile-default-branch-fallback","warning":"No usable ROM fingerprint match was available. The configured device source repository current default branch will be used; kernel version mismatch is recorded, not treated as a fatal error."}' > "$RUNNER_TEMP/prep-reports/source-resolution-fallback.json"
+                    if [[ -z "$AUTO_SOURCE_URL" ]]; then
+                      echo "No source repository is configured for this hardware profile. Add/update config/device-profiles.json; no unrelated source will be substituted." >&2
                       exit 2
                     fi
+                    echo "WARNING: No ROM fingerprint match. Continuing with the device profile repository's live default branch."
                   fi
                 fi
                 if [[ -n "$AUTO_SOURCE_URL" ]]; then
@@ -555,14 +573,24 @@ jobs:
                     mkdir -p "$DEST/rom-reference"
                     cp -a "$RUNNER_TEMP/primary-kernel-input/rom-reference/." "$DEST/rom-reference/"
                   fi
-                  python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" "$RUNNER_TEMP/project-brief.txt" <<'PY'
-          import json,pathlib,sys
+                  python3 - "$META" "$RUNNER_TEMP/primary-kernel-input" "$RUNNER_TEMP/project-brief.txt" config/device-profiles.json "$DEVICE" <<'PY'
+          import json,pathlib,re,sys
           meta_path=pathlib.Path(sys.argv[1]); meta=json.loads(meta_path.read_text(encoding="utf-8"))
           input_root=pathlib.Path(sys.argv[2])
           detail=input_root/"kernel-input-inspection.json"
           if detail.is_file(): meta["primary_image_input"]=json.loads(detail.read_text(encoding="utf-8"))
           manifest=input_root/"rom-reference-manifest.json"
           if manifest.is_file(): meta["primary_rom_input"]=json.loads(manifest.read_text(encoding="utf-8"))
+          profile_doc=json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+          wanted=re.sub(r"[^a-z0-9]+","",sys.argv[5].lower())
+          for key,profile in profile_doc.get("devices",{}).items():
+              names=[key,profile.get("codename",""),*profile.get("aliases",[])]
+              if any(re.sub(r"[^a-z0-9]+","",str(name).lower())==wanted for name in names):
+                  meta["device_build_profile"]=profile.get("build",{})
+                  meta["device_build_profile"]["device_codename"]=profile.get("codename",key)
+                  meta["device_hardware_profile"]=profile.get("hardware",{})
+                  meta["device_profile_version_pinned"]=False
+                  break
           brief=pathlib.Path(sys.argv[3]).read_text(encoding="utf-8") if len(sys.argv)>3 else ""
           def brief_value(key):
               for line in brief.splitlines():
@@ -821,8 +849,8 @@ jobs:
             --adaptation-report "$RUNNER_TEMP/prepared/prep-reports/kernel-adaptation.json" \
             --output "$RUNNER_TEMP/result"
           if [[ "$TASK" == "kernel" && -d "$RUNNER_TEMP/source/rom-reference" ]]; then
-            mkdir -p "$RUNNER_TEMP/result/rom-reference"
-            cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"
+            # Use the trimmed boot-chain reference only for optional boot.img assembly.
+            # Original ROM partitions are never copied into the user-facing build artifact.
             BOOT_REFERENCE="$RUNNER_TEMP/source/rom-reference/boot.img"
             INIT_REFERENCE="$RUNNER_TEMP/source/rom-reference/init_boot.img"
             COMPILED_KERNEL="$RUNNER_TEMP/result/kernel-output/Image"
@@ -842,7 +870,12 @@ jobs:
             fi
           fi
           if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]; then
-            cp -a "$RUNNER_TEMP/prepared/prep-reports" "$RUNNER_TEMP/result/preparation"
+            mkdir -p "$RUNNER_TEMP/result/preparation"
+            while IFS= read -r -d '' report; do
+              relative="${report#"$RUNNER_TEMP/prepared/prep-reports/"}"
+              mkdir -p "$RUNNER_TEMP/result/preparation/$(dirname "$relative")"
+              cp "$report" "$RUNNER_TEMP/result/preparation/$relative"
+            done < <(find "$RUNNER_TEMP/prepared/prep-reports" -type f \( -name '*.json' -o -name '*.txt' -o -name '*.log' \) -print0)
           fi
 
       - name: Preserve run metadata
@@ -877,8 +910,14 @@ jobs:
           pathlib.Path(os.environ["RUNNER_TEMP"]+"/result/run-info.json").write_text(json.dumps(info,indent=2),encoding="utf-8")
           PY
           if [ -f "$RUNNER_TEMP/prepared/source-metadata.json" ]; then cp "$RUNNER_TEMP/prepared/source-metadata.json" "$RUNNER_TEMP/result/"; fi
-          if [ -d "$RUNNER_TEMP/prepared/prep-reports" ]; then mkdir -p "$RUNNER_TEMP/result/preparation"; cp -a "$RUNNER_TEMP/prepared/prep-reports/." "$RUNNER_TEMP/result/preparation/"; fi
-          if [ -d "$RUNNER_TEMP/source/rom-reference" ]; then mkdir -p "$RUNNER_TEMP/result/rom-reference"; cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"; fi
+          if [ -d "$RUNNER_TEMP/prepared/prep-reports" ]; then
+            mkdir -p "$RUNNER_TEMP/result/preparation"
+            while IFS= read -r -d '' report; do
+              relative="${report#"$RUNNER_TEMP/prepared/prep-reports/"}"
+              mkdir -p "$RUNNER_TEMP/result/preparation/$(dirname "$relative")"
+              cp "$report" "$RUNNER_TEMP/result/preparation/$relative"
+            done < <(find "$RUNNER_TEMP/prepared/prep-reports" -type f \( -name '*.json' -o -name '*.txt' -o -name '*.log' \) -print0)
+          fi
           # One canonical build archive only. Do not upload the ZIP and its loose
           # extracted contents together, which doubled artifact storage.
           python3 - "$RUNNER_TEMP/result" "$RUNNER_TEMP/jarvis-build-output.zip" <<'PY'
