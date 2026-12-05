@@ -234,6 +234,11 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             (out / "defconfig-discovery.txt").write_text(
                 "Multiple configurations matched device " + args.device + ":\\n\\n" +
                 "\\n".join(hits) + "\\n", encoding="utf-8")
+        elif len(configs) == 1:
+            # If upstream renames the device defconfig, the sole available
+            # ARM64 defconfig is an unambiguous provider-owned fallback.
+            selected = configs[0]
+            metadata["provider_build_config"] = "single-available-defconfig-fallback:" + selected
     elif not target and len(configs) == 1:
         selected = configs[0]
 
