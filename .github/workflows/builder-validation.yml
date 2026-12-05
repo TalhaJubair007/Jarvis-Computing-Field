@@ -81,6 +81,38 @@ jobs:
           assert branch_source["recommended_source"]["auto_build_allowed"] is True,branch_source
           assert branch_source["recommended_source"]["version_mismatch"] is True,branch_source
 
+          # The Onyx hardware profile narrows live discovery to ZeroOne-OS, but
+          # never pins a kernel release or branch. Mismatch and missing fingerprints
+          # both continue through the repository current default branch.
+          onyx_repo="ZeroOne-OS/android_kernel_xiaomi_sm8735"
+          onyx_record={"name":"android_kernel_xiaomi_sm8735","full_name":onyx_repo,"default_branch":"zero-17"}
+          branch_head="9b355441dfcbd2be4c6cb469928c478bef996922"
+          def profile_api(url,token=""):
+              if url.endswith("/repos/"+onyx_repo): return onyx_record
+              if "/commits/" in url: return {"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
+              if url.endswith("/branches/zero-17"): return {"commit":{"sha":branch_head}}
+              if "/contents/Makefile" in url:
+                  config=b"VERSION = 6\\nPATCHLEVEL = 6\\nSUBLEVEL = 163\\n"
+                  return {"content":base64.b64encode(config).decode("ascii")}
+              raise AssertionError("Unexpected profile resolver URL: "+url)
+          dynamic_source.api_json=profile_api
+          profile_mismatch=dynamic_source.resolve_source("ZeroOne-OS",[release],"Onyx","",onyx_repo)
+          assert profile_mismatch["status"]=="latest-branch-fallback",profile_mismatch
+          assert profile_mismatch["recommended_source"]["ref"]==branch_head,profile_mismatch
+          assert profile_mismatch["recommended_source"]["version_mismatch"] is True,profile_mismatch
+          assert profile_mismatch["recommended_source"]["auto_build_allowed"] is True,profile_mismatch
+          profile_missing=dynamic_source.resolve_source("ZeroOne-OS",[],"Onyx","",onyx_repo)
+          assert profile_missing["recommended_source"]["ref"]==branch_head,profile_missing
+          assert profile_missing["recommended_source"]["auto_build_allowed"] is True,profile_missing
+          profile_doc=json.loads(Path("config/device-profiles.json").read_text(encoding="utf-8"))
+          onyx_profile=profile_doc["devices"]["onyx"]
+          assert onyx_profile["source_providers"][0]["repository"]==onyx_repo,onyx_profile
+          assert onyx_profile["build"]["defconfig"]=="gki_defconfig",onyx_profile
+          assert onyx_profile["build"]["make_targets"]==["Image"],onyx_profile
+          assert onyx_profile["build"]["artifact_scope"]=="kernel-image-only",onyx_profile
+          for pinned_key in ("kernel_version","rom_version","branch","ref","commit"):
+              assert pinned_key not in onyx_profile and pinned_key not in onyx_profile["build"],(pinned_key,onyx_profile)
+
           root=Path(tempfile.mkdtemp(prefix="jarvis-rom-fixture-"))
           out=root/"analysis"
           out.mkdir()
@@ -271,8 +303,13 @@ jobs:
           # The universal workflow must accept the ROM cache independently from source.
           workflow_text=Path(".github/workflows/jarvis-universal-builder.yml").read_text(encoding="utf-8")
           for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
-                           "Merged saved ROM cache into the selected kernel source workspace"):
-              assert required in workflow_text,("missing independent ROM-cache workflow wiring",required)
+                           "Merged saved ROM cache into the selected kernel source workspace",
+                           "--profile config/device-profiles.json", "device_build_profile",
+                           "source-tree.tar.gz", "jarvis-build-output.zip"):
+              assert required in workflow_text,("missing ROM/profile/kernel-artifact workflow wiring",required)
+          assert "source-tree.tar\"" not in workflow_text,"uncompressed source snapshot is still being uploaded"
+          assert 'cp -a "$RUNNER_TEMP/source/rom-reference/." "$RUNNER_TEMP/result/rom-reference/"' not in workflow_text,"raw ROM reference is still copied into the user artifact"
+          assert '${{ runner.temp }}/result/**' not in workflow_text,"loose result files must not be uploaded beside the production ZIP"
           for required in ("scripts/trim_rom_reference.py", "scripts/discover_kernel_source.py",
                            "--profile config/device-profiles.json", "--exclude=\\\"source/.git\\\"",
                            "device_profile_version_pinned", "jarvis-build-output.zip"):
@@ -337,6 +374,9 @@ jobs:
               "kernel_release":evidence["kernel_release_candidates"],
               "auto_source":exact_source["recommended_source"]["profile"],
               "branch_fallback_build_allowed":branch_source["recommended_source"]["auto_build_allowed"],
+              "profile_mismatch_fallback":profile_mismatch["status"],
+              "profile_missing_fingerprint_fallback":profile_missing["status"],
+              "device_profile_artifact_scope":onyx_profile["build"]["artifact_scope"],
               "dtb_detection":dtb_json["device_tree_images"][0]["format"],
               "dtbo_entry_count":len(dtbo_entries),
               "compressed_kernel_release":compressed_evidence["kernel_release_candidates"],
