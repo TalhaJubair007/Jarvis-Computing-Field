@@ -265,10 +265,16 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     build_env = os.environ.copy()
     build_env.update({
-        "ARCH": "arm64", "SUBARCH": "arm64", "LLVM": "1", "LLVM_IAS": "1",
-        "CROSS_COMPILE": "aarch64-linux-gnu-",
-        "CROSS_COMPILE_ARM32": "arm-linux-gnueabihf-",
+        "ARCH": "arm64", "SUBARCH": "arm64",
+        "LLVM": "1" if profile_build.get("llvm", True) else "0",
+        "LLVM_IAS": "1" if profile_build.get("llvm", True) else "0",
+        "CROSS_COMPILE": str(profile_build.get("cross_compile") or "aarch64-linux-gnu-"),
+        "CROSS_COMPILE_ARM32": str(profile_build.get("cross_compile_arm32") or "arm-linux-gnueabihf-"),
     })
+    if profile_build.get("msm_arch"):
+        build_env["MSM_ARCH"] = str(profile_build["msm_arch"])
+    if profile_build.get("variant"):
+        build_env["VARIANT"] = str(profile_build["variant"])
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
