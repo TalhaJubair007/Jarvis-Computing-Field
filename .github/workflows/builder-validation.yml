@@ -537,6 +537,68 @@ jobs:
           assert any(url.endswith("/branches/dev-susfs") for url in requested),requested
           print("SUSFS fork HEAD resolved from authoritative branch API:",result["fork_head"])
           PY
+      - name: Validate anonymous exact KernelSU-Next manager artifact download
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,io,sys,tempfile,zipfile
+          from pathlib import Path
+          sys.path.insert(0,"scripts")
+          import root_manager_sync as sync
+
+          run_id="456"
+          check_suite_id="789"
+          artifact_id="1234"
+          commit="56518993767cdbfe6da30a9bec95419c1868dfc7"
+          calls=[]
+          def fake_read(url,limit=4*1024*1024):
+              if url.endswith("/actions/runs/"+run_id):
+                  return {
+                      "id":int(run_id),"head_branch":"dev","status":"completed",
+                      "conclusion":"success","head_sha":commit,
+                      "check_suite_id":int(check_suite_id)
+                  }
+              if url.endswith("/actions/runs/"+run_id+"/artifacts"):
+                  return {"artifacts":[{
+                      "id":int(artifact_id),"name":"manager-spoofed","expired":False,
+                      "workflow_run":{"id":int(run_id),"head_sha":commit}
+                  }]}
+              raise AssertionError("Unexpected GitHub API URL: "+url)
+
+          # Build a nested artifact ZIP containing a structurally recognizable APK.
+          apk_buffer=io.BytesIO()
+          with zipfile.ZipFile(apk_buffer,"w",zipfile.ZIP_DEFLATED) as apk:
+              apk.writestr("AndroidManifest.xml",b"fixture-manifest")
+              apk.writestr("classes.dex",b"dex\\nfixture")
+          artifact_buffer=io.BytesIO()
+          with zipfile.ZipFile(artifact_buffer,"w",zipfile.ZIP_DEFLATED) as artifact:
+              artifact.writestr("app/KernelSU_Next_Spoofed.apk",apk_buffer.getvalue())
+
+          def fake_download(url,limit=160*1024*1024,extra_headers=None):
+              calls.append({"url":url,"limit":limit,"headers":extra_headers})
+              return artifact_buffer.getvalue(),"https://cdn.nightly.link/verified-artifact.zip"
+
+          sync.read_json_url=fake_read
+          sync.request_download=fake_download
+          with tempfile.TemporaryDirectory(prefix="jarvis-ksunext-manager-test-") as tmp:
+              wrong=sync.download_ksunext_ci_artifact(run_id,"spoofed",Path(tmp),"0"*40)
+              assert wrong["status"]=="rejected",wrong
+              assert calls==[],calls
+
+              result=sync.download_ksunext_ci_artifact(run_id,"spoofed",Path(tmp),commit)
+              expected_url=(
+                  "https://nightly.link/KernelSU-Next/KernelSU-Next/suites/"
+                  +check_suite_id+"/artifacts/"+artifact_id
+              )
+              assert result["status"]=="downloaded",result
+              assert result["download_service"]=="nightly.link",result
+              assert result["upstream_commit"]==commit,result
+              assert result["sha256"]==hashlib.sha256(
+                  (Path(result["path"])).read_bytes()
+              ).hexdigest(),result
+              assert calls==[{"url":expected_url,"limit":160*1024*1024,"headers":None}],calls
+              print("Exact public manager artifact downloaded without cross-repository token:",expected_url)
+          PY
       - name: Validate live KernelSU Next Normal and Spoofed CI discovery
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
