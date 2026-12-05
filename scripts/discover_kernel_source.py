@@ -144,6 +144,72 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
                 continue
 
+    # A hardware profile deliberately prefers the provider's live default
+    # branch on every run. The ROM Git suffix is retained as provenance, but
+    # does not freeze upgrades at the ROM's historical kernel commit.
+    if preferred_repository and len(repositories) == 1:
+        repository = repositories[0]
+        full_name = repository.get("full_name") or preferred_repository
+        branch = str(repository.get("default_branch") or "")
+        if branch:
+            head_sha = ""
+            try:
+                branch_info = api_json(
+                    f"{API}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}",
+                    token,
+                )
+                head_sha = str((branch_info.get("commit") or {}).get("sha") or "")
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+                pass
+            version = None
+            try:
+                contents = api_json(
+                    f"{API}/repos/{full_name}/contents/Makefile?ref={urllib.parse.quote(branch, safe='')}",
+                    token,
+                )
+                version = makefile_version(str(contents.get("content", "")))
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+                pass
+            rom_versions = [parse_kernel_version(release) for release in releases]
+            rom_versions = [value for value in rom_versions if value]
+            mismatch = bool(version and rom_versions and version not in rom_versions)
+            exact_matches = sorted({item["commit"] for item in exact})
+            if mismatch:
+                warning = (
+                    f"ROM kernel version(s) {rom_versions} differ from the live ZeroOne-OS branch Makefile {version}. "
+                    "The current provider branch is selected anyway; boot/module compatibility is reported for review."
+                )
+            elif not rom_versions:
+                warning = "No usable ROM kernel version was extracted. The current device-provider default branch is selected."
+            else:
+                warning = "The current device-provider default branch is selected so routine source upgrades are not pinned to the ROM's build commit."
+            selected = {
+                "repository": f"https://github.com/{full_name}.git",
+                "repository_name": full_name,
+                "ref": head_sha or branch,
+                "commit": head_sha,
+                "profile": "device-profile",
+                "match": "device-profile-current-default-branch",
+                "confidence": "high",
+                "resolution": "live-default-branch-preferred",
+                "auto_build_allowed": True,
+                "provider_kernel_version": ".".join(map(str, version)) if version else None,
+                "rom_kernel_versions": [".".join(map(str, value)) for value in rom_versions],
+                "version_mismatch": mismatch,
+                "rom_fingerprint_matches": exact_matches,
+                "source_org": org,
+                "default_branch": branch,
+                "default_branch_head": head_sha or None,
+                "reason": warning,
+            }
+            return {
+                "status": "live-branch-selected",
+                "source_revision_hints": hints,
+                "kernel_repositories_checked": [full_name],
+                "recommended_source": selected,
+                "warnings": [warning],
+            }
+
     if len(exact) == 1:
         selected = exact[0]
         selected["source_org"] = org
