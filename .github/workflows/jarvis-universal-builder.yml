@@ -725,7 +725,7 @@ jobs:
               env.write("JARVIS_SOURCE_REVISION="+value+"\n")
           PY
 
-      - name: Apply optional KernelSU Next and SUSFS integrations
+      - name: Apply and verify required KernelSU Next and SUSFS integration
         id: kernel_integration
         if: needs.prepare.outputs.detected_task == 'kernel' && steps.restore_kernel.outputs.source_ready == 'true' && inputs.mode != 'inspect'
         env:
@@ -751,14 +751,27 @@ jobs:
           mkdir -p "$PREP" "$ARTIFACTS"
           SUSFS_WANTED="$SUSFS_REQUESTED"
           if grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then SUSFS_WANTED=true; fi
+          EFFECTIVE_ROOT_MANAGER="$ROOT_MANAGER"
+          EFFECTIVE_ROOT_MANAGER_URL="$ROOT_MANAGER_URL"
+          EFFECTIVE_ROOT_MANAGER_REF="$ROOT_MANAGER_REF"
+          if [[ "$SUSFS_WANTED" == "true" ]]; then
+            # SUSFS is the required product of this build. It must be wired into
+            # an in-kernel KSU-family implementation, so use the maintained
+            # KernelSU-Next SUSFS source path rather than allowing "none"/Magisk/
+            # APatch or an unrelated manager selection to bypass integration.
+            EFFECTIVE_ROOT_MANAGER="kernelsu-next"
+            EFFECTIVE_ROOT_MANAGER_URL=""
+            EFFECTIVE_ROOT_MANAGER_REF=""
+            echo "SUSFS is required: selecting the current KernelSU-Next SUSFS source. No plain-kernel fallback is permitted."
+          fi
 
           ROOT_ARGS=(
             --source "$RUNNER_TEMP/source"
             --brief "$PROJECT_BRIEF"
-            --manager "$ROOT_MANAGER"
+            --manager "$EFFECTIVE_ROOT_MANAGER"
             --manager-mode "$ROOT_MANAGER_MODE"
-            --manager-url "$ROOT_MANAGER_URL"
-            --manager-ref "$ROOT_MANAGER_REF"
+            --manager-url "$EFFECTIVE_ROOT_MANAGER_URL"
+            --manager-ref "$EFFECTIVE_ROOT_MANAGER_REF"
             --artifact-dir "$ARTIFACTS"
             --output "$PREP/root-manager-report.json"
           )
@@ -774,17 +787,19 @@ jobs:
           PY
           )"
           if [[ -n "$ROOT_MANAGER_CI_CHANNEL" ]]; then ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"); fi
-          if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
+          if [[ "$EFFECTIVE_ROOT_MANAGER" != "auto" && "$EFFECTIVE_ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
           if [[ "$SUSFS_WANTED" == "true" ]]; then ROOT_ARGS+=(--susfs-enabled); fi
 
           MANAGER_OK=false
-          if [[ "$ROOT_MANAGER" == "none" ]]; then
-            printf '%s\n' '{"status":"disabled-by-user","manager":{"id":"none"},"kernel_compilation_allowed":true}' > "$PREP/root-manager-report.json"
-          elif python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"; then
+          if python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"; then
             MANAGER_OK=true
           else
+            if [[ "$SUSFS_WANTED" == "true" ]]; then
+              echo "ERROR: KernelSU-Next synchronization failed. SUSFS is mandatory, so this build is stopped before compilation." >&2
+              exit 1
+            fi
             printf '%s\n' '{"status":"optional-integration-failed","manager":{"id":"none"},"kernel_compilation_allowed":true,"warning":"Root-manager synchronization failed. The provider kernel build will continue without claiming KernelSU integration."}' > "$PREP/root-manager-report.json"
-            echo "WARNING: Root-manager integration failed; continuing with the original provider kernel source."
+            echo "WARNING: Optional root-manager integration failed; continuing with the original provider kernel source."
           fi
 
           if [[ "$SUSFS_WANTED" == "true" && "$MANAGER_OK" == "true" ]]; then
@@ -794,6 +809,10 @@ jobs:
           except Exception: print("kernelsu-next")
           PY
           )"
+            if [[ "$ACTUAL_MANAGER" != "kernelsu-next" ]]; then
+              echo "ERROR: Expected KernelSU Next for SUSFS, but root-manager resolver returned $ACTUAL_MANAGER." >&2
+              exit 1
+            fi
             KADAPT_ARGS=(
               --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" --device "$DEVICE"
               --android-version "$SUSFS_ANDROID_VERSION" --susfs-version "$SUSFS_VERSION"
@@ -802,6 +821,23 @@ jobs:
               --output "$PREP/kernel-adaptation.json"
             )
             if python3 scripts/kernel_adapt.py "${KADAPT_ARGS[@]}"; then
+              python3 - "$PREP/kernel-adaptation.json" "$PREP/root-manager-report.json" <<'PY'
+          import json,pathlib,sys
+          adaptation=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          manager=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          changes=adaptation.get("changes",[])
+          verified=[item for item in changes if item.get("status")=="integrated-into-provider-kernel"
+                    and item.get("feature_version") and item.get("gitlab_source_commit")
+                    and item.get("kernel_patch_state") in {"applicable","already-applied"}]
+          if manager.get("manager",{}).get("id")!="kernelsu-next":
+              raise SystemExit("The resolved manager is not KernelSU Next.")
+          if not verified:
+              raise SystemExit("The adaptation helper returned success without a verified SUSFS kernel patch/version/commit.")
+          item=verified[0]
+          if not item.get("config_symbols"):
+              raise SystemExit("The applied SUSFS integration exposed no KernelSU SUSFS Kconfig symbols.")
+          print("Verified KernelSU Next + SUSFS",item["feature_version"],item["susfs_branch"],item["gitlab_source_commit"])
+          PY
               SUSFS_OK=true
               if [[ "$SUSFS_PACKAGE_USERSPACE" == "true" ]]; then
                 python3 scripts/fetch_susfs_userspace.py --manager "$ACTUAL_MANAGER" \
@@ -811,13 +847,13 @@ jobs:
                   }
               fi
             else
-              printf '%s\n' '{"status":"optional-susfs-integration-failed","inspection":{"requested_features":{"susfs":true,"kernelsu":true}},"susfs_configuration":{"requested":true},"changes":[],"kernel_compilation_allowed":true,"warning":"The selected SUSFS branch or manager patch could not be verified. The kernel will still be compiled without claiming SUSFS support."}' > "$PREP/kernel-adaptation.json"
-              echo "WARNING: SUSFS integration could not be verified; continuing to compile the provider kernel with supported base options."
+              echo "ERROR: KernelSU Next + SUSFS integration failed. The build is stopped; a plain kernel will not be compiled or packaged." >&2
+              exit 1
             fi
+          elif [[ "$SUSFS_WANTED" == "true" ]]; then
+            echo "ERROR: SUSFS was requested but KernelSU Next is not ready. The build is stopped before compilation." >&2
+            exit 1
           else
-            if [[ "$SUSFS_WANTED" == "true" ]]; then
-              printf '%s\n' '{"status":"skipped-manager-not-ready","inspection":{"requested_features":{"susfs":true,"kernelsu":true}},"susfs_configuration":{"requested":true,"profile":"requested"},"changes":[],"kernel_compilation_allowed":true,"warning":"KernelSU/SUSFS source integration was unavailable. The provider kernel will still be compiled without claiming SUSFS support."}' > "$PREP/kernel-adaptation.json"
-            else
               python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" \
                 --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
                 --susfs-version "$SUSFS_VERSION" --manager "$ROOT_MANAGER" \
