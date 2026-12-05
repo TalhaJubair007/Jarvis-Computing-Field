@@ -310,6 +310,10 @@ def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
             command += [url, str(dest)]
             subprocess.run(command, check=True, capture_output=True, text=True, timeout=600, env=env)
         revision = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        # Preserve the exact source revision for Kbuild's setlocalversion after
+        # Git metadata is omitted from the inter-job source snapshot.
+        if re.fullmatch(r"[0-9a-fA-F]{40,64}", revision):
+            (dest / ".scmversion").write_text("-g" + revision[:12] + "\\n", encoding="utf-8")
         return True, "git:" + revision
     except subprocess.TimeoutExpired:
         die("The source host timed out while resolving or downloading the repository.")
