@@ -325,7 +325,7 @@ jobs:
               assert required in workflow_text,("missing dynamic profile/compact artifact wiring",required)
           assert "--exclude=" in workflow_text and "source/.git" in workflow_text, "Git object database must not be transferred to the compile job."
           for required in ("Apply optional KernelSU Next and SUSFS integrations",
-                           "if python3 scripts/root_manager_sync.py",
+                           "elif python3 scripts/root_manager_sync.py",
                            "if python3 scripts/kernel_adapt.py",
                            "kernel_compilation_allowed",
                            "preparation/kernel-integrations"):
