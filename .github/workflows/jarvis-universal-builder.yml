@@ -1055,7 +1055,9 @@ jobs:
           fi
           if [ -d "$RUNNER_TEMP/kernel-build-prep" ]; then
             mkdir -p "$RUNNER_TEMP/result/preparation/kernel-integrations"
-            find "$RUNNER_TEMP/kernel-build-prep" -maxdepth 2 -type f -name '*.json' -exec cp {} "$RUNNER_TEMP/result/preparation/kernel-integrations/" \\;
+            while IFS= read -r -d '' report; do
+              cp -- "$report" "$RUNNER_TEMP/result/preparation/kernel-integrations/"
+            done < <(find "$RUNNER_TEMP/kernel-build-prep" -maxdepth 2 -type f -name '*.json' -print0)
           fi
           if compgen -G "$RUNNER_TEMP/kernel-build-prep/root-manager-artifacts/*.apk" > /dev/null; then
             mkdir -p "$RUNNER_TEMP/result/optional-modules/root-manager"
