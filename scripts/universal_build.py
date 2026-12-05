@@ -283,6 +283,9 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         build_env["MSM_ARCH"] = str(profile_build["msm_arch"])
     if profile_build.get("variant"):
         build_env["VARIANT"] = str(profile_build["variant"])
+    kernel_cflags = [str(flag).strip() for flag in profile_build.get("kernel_cflags", []) if str(flag).strip()]
+    if kernel_cflags:
+        build_env["KCFLAGS"] = " ".join(x for x in [build_env.get("KCFLAGS", "").strip(), *kernel_cflags] if x)
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
