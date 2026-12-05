@@ -706,6 +706,115 @@ jobs:
               env.write("JARVIS_SOURCE_REVISION="+value+"\\n")
           PY
 
+      - name: Apply optional KernelSU Next and SUSFS integrations
+        if: needs.prepare.outputs.detected_task == 'kernel'
+        env:
+          ROOT_MANAGER: ${{ inputs.root_manager }}
+          ROOT_MANAGER_URL: ${{ inputs.root_manager_url }}
+          ROOT_MANAGER_REF: ${{ inputs.root_manager_ref }}
+          ROOT_MANAGER_MODE: ${{ inputs.root_manager_mode }}
+          ROOT_MANAGER_VARIANT: ${{ inputs.root_manager_variant }}
+          KERNEL_REFERENCE_JSON: ${{ inputs.kernel_reference_json }}
+          SUSFS_REQUESTED: ${{ inputs.susfs_requested }}
+          SUSFS_VERSION: ${{ inputs.susfs_version }}
+          SUSFS_ANDROID_VERSION: ${{ inputs.susfs_android_version }}
+          SUSFS_USERSPACE_VERSION: ${{ inputs.susfs_userspace_version }}
+          SUSFS_PROFILE: ${{ inputs.susfs_profile }}
+          SUSFS_FEATURES: ${{ inputs.susfs_features }}
+          SUSFS_PACKAGE_USERSPACE: ${{ inputs.susfs_package_userspace }}
+          PROJECT_BRIEF: ${{ inputs.project_brief }}
+          DEVICE: ${{ inputs.device }}
+        run: |
+          set -euo pipefail
+          PREP="$RUNNER_TEMP/kernel-build-prep"
+          ARTIFACTS="$PREP/root-manager-artifacts"
+          mkdir -p "$PREP" "$ARTIFACTS"
+          SUSFS_WANTED="$SUSFS_REQUESTED"
+          if grep -Eiq 'sus[[:space:]_-]*fs|susfs' <<< "$PROJECT_BRIEF"; then SUSFS_WANTED=true; fi
+
+          # Do not let an optional manager integration prevent a valid provider
+          # kernel build. The provider tree remains the compile baseline.
+          if [[ ! -f "$RUNNER_TEMP/source/Makefile" ]]; then
+            printf '%s\n' '{"status":"skipped-no-restored-kernel-source","kernel_compilation_allowed":false,"reason":"The profile source repository did not restore a Kbuild tree. Jarvis will not substitute a generic kernel."}' > "$PREP/root-manager-report.json"
+            printf '%s\n' '{"status":"skipped-no-restored-kernel-source","inspection":{"requested_features":{"susfs":false,"kernelsu":false}},"changes":[],"kernel_compilation_allowed":false}' > "$PREP/kernel-adaptation.json"
+            echo "WARNING: No kernel source tree was restored. A device kernel cannot be compiled from ROM images alone."
+            exit 0
+          fi
+
+          ROOT_ARGS=(
+            --source "$RUNNER_TEMP/source"
+            --brief "$PROJECT_BRIEF"
+            --manager "$ROOT_MANAGER"
+            --manager-mode "$ROOT_MANAGER_MODE"
+            --manager-url "$ROOT_MANAGER_URL"
+            --manager-ref "$ROOT_MANAGER_REF"
+            --artifact-dir "$ARTIFACTS"
+            --output "$PREP/root-manager-report.json"
+          )
+          if [[ "$ROOT_MANAGER_VARIANT" != "auto" ]]; then ROOT_ARGS+=(--manager-variant "$ROOT_MANAGER_VARIANT"); fi
+          ROOT_MANAGER_CI_CHANNEL="$(python3 - "$KERNEL_REFERENCE_JSON" <<'PY'
+          import json,sys
+          raw=(sys.argv[1] or "").strip()
+          if raw.startswith("https://"):
+              print("")
+          else:
+              try: print(str(json.loads(raw or "{}").get("root_manager_ci_channel","")))
+              except Exception: print("")
+          PY
+          )"
+          if [[ -n "$ROOT_MANAGER_CI_CHANNEL" ]]; then ROOT_ARGS+=(--ksunext-ci-channel "$ROOT_MANAGER_CI_CHANNEL"); fi
+          if [[ "$ROOT_MANAGER" != "auto" && "$ROOT_MANAGER" != "none" ]]; then ROOT_ARGS+=(--allow-manager-switch); fi
+          if [[ "$SUSFS_WANTED" == "true" ]]; then ROOT_ARGS+=(--susfs-enabled); fi
+
+          MANAGER_OK=false
+          if [[ "$ROOT_MANAGER" == "none" ]]; then
+            printf '%s\n' '{"status":"disabled-by-user","manager":{"id":"none"},"kernel_compilation_allowed":true}' > "$PREP/root-manager-report.json"
+          elif python3 scripts/root_manager_sync.py "${ROOT_ARGS[@]}"; then
+            MANAGER_OK=true
+          else
+            printf '%s\n' '{"status":"optional-integration-failed","manager":{"id":"none"},"kernel_compilation_allowed":true,"warning":"Root-manager synchronization failed. The provider kernel build will continue without claiming KernelSU integration."}' > "$PREP/root-manager-report.json"
+            echo "WARNING: Root-manager integration failed; continuing with the original provider kernel source."
+          fi
+
+          if [[ "$SUSFS_WANTED" == "true" && "$MANAGER_OK" == "true" ]]; then
+            ACTUAL_MANAGER="$(python3 - "$PREP/root-manager-report.json" <<'PY'
+          import json,sys
+          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("manager",{}).get("id","kernelsu-next"))
+          except Exception: print("kernelsu-next")
+          PY
+          )"
+            KADAPT_ARGS=(
+              --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" --device "$DEVICE"
+              --android-version "$SUSFS_ANDROID_VERSION" --susfs-version "$SUSFS_VERSION"
+              --manager "$ACTUAL_MANAGER" --susfs-profile "$SUSFS_PROFILE"
+              --susfs-features "$SUSFS_FEATURES" --susfs-enabled --apply
+              --output "$PREP/kernel-adaptation.json"
+            )
+            if python3 scripts/kernel_adapt.py "${KADAPT_ARGS[@]}"; then
+              SUSFS_OK=true
+              if [[ "$SUSFS_PACKAGE_USERSPACE" == "true" ]]; then
+                python3 scripts/fetch_susfs_userspace.py --manager "$ACTUAL_MANAGER" \
+                  --version "$SUSFS_USERSPACE_VERSION" --output "$PREP/susfs-userspace-module.zip" \
+                  --report "$PREP/susfs-userspace-report.json" --kernel-version "$SUSFS_VERSION" || {
+                    echo "WARNING: SUSFS userspace companion was not packaged. Kernel compilation continues."
+                  }
+              fi
+            else
+              printf '%s\n' '{"status":"optional-susfs-integration-failed","inspection":{"requested_features":{"susfs":true,"kernelsu":true}},"susfs_configuration":{"requested":true},"changes":[],"kernel_compilation_allowed":true,"warning":"The selected SUSFS branch or manager patch could not be verified. The kernel will still be compiled without claiming SUSFS support."}' > "$PREP/kernel-adaptation.json"
+              echo "WARNING: SUSFS integration could not be verified; continuing to compile the provider kernel with supported base options."
+            fi
+          else
+            python3 scripts/kernel_adapt.py --source "$RUNNER_TEMP/source" --brief "$PROJECT_BRIEF" \
+              --device "$DEVICE" --android-version "$SUSFS_ANDROID_VERSION" \
+              --susfs-version "$SUSFS_VERSION" --manager "$ROOT_MANAGER" \
+              --susfs-profile "$SUSFS_PROFILE" --susfs-features "$SUSFS_FEATURES" \
+              --output "$PREP/kernel-adaptation.json" || {
+                printf '%s\n' '{"status":"optional-adaptation-inspection-failed","inspection":{"requested_features":{"susfs":false}},"changes":[],"kernel_compilation_allowed":true,"warning":"Optional manager feature inspection did not complete. Provider kernel compilation continues."}' > "$PREP/kernel-adaptation.json"
+              }
+          fi
+          cp "$PREP/root-manager-report.json" "$RUNNER_TEMP/prep-reports/" || true
+          cp "$PREP/kernel-adaptation.json" "$RUNNER_TEMP/prep-reports/" || true
+
       - name: Install common engineering tools
         run: |
           set -euo pipefail
