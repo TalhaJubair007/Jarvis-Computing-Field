@@ -313,7 +313,7 @@ def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
         # Preserve the exact source revision for Kbuild's setlocalversion after
         # Git metadata is omitted from the inter-job source snapshot.
         if re.fullmatch(r"[0-9a-fA-F]{40,64}", revision):
-            (dest / ".scmversion").write_text("-g" + revision[:12] + "\\n", encoding="utf-8")
+            (dest / ".scmversion").write_text("-g" + revision[:12] + "\n", encoding="utf-8")
         return True, "git:" + revision
     except subprocess.TimeoutExpired:
         die("The source host timed out while resolving or downloading the repository.")
