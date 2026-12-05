@@ -437,9 +437,9 @@ jobs:
             fi
           fi
           if [[ "$TASK" == "kernel" && -d "$DEST/rom-reference" ]]; then
-            python3 scripts/rom_dissection.py \\
-              --root "$DEST/rom-reference" \\
-              --output "$RUNNER_TEMP/rom-analysis" \\
+            python3 scripts/rom_dissection.py \
+              --root "$DEST/rom-reference" \
+              --output "$RUNNER_TEMP/rom-analysis" \
               --unpack-bootimg "$RUNNER_TEMP/aosp-mkbootimg/unpack_bootimg.py"
             mkdir -p "$RUNNER_TEMP/prep-reports"
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$RUNNER_TEMP/prep-reports/rom-dissection-report.json"
