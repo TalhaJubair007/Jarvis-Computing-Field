@@ -273,6 +273,45 @@ jobs:
           for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
                            "Merged saved ROM cache into the selected kernel source workspace"):
               assert required in workflow_text,("missing independent ROM-cache workflow wiring",required)
+          for required in ("scripts/trim_rom_reference.py", "scripts/discover_kernel_source.py",
+                           "--profile config/device-profiles.json", "--exclude=\\\"source/.git\\\"",
+                           "device_profile_version_pinned", "jarvis-build-output.zip"):
+              assert required in workflow_text,("missing dynamic profile/compact artifact wiring",required)
+          upload_start=workflow_text.index("      - name: Upload compiled artifact, logs and inspection results")
+          upload_end=workflow_text.index("  aosp:",upload_start)
+          upload_block=workflow_text[upload_start:upload_end]
+          assert "${{ runner.temp }}/result/**" not in upload_block, "Build artifact uploads both archive and loose result files."
+          assert "onyx-oss/konoha-kernel-gki" not in workflow_text, "Static Konoha source fallback returned."
+          assert "6.6.143" not in workflow_text and "6.6.56" not in workflow_text, "Static kernel version profile returned."
+
+          # ROM dissection evidence must be compacted before it crosses job boundaries.
+          trim_root=root/"trim-reference"
+          (trim_root/"metadata").mkdir(parents=True)
+          (trim_root/"partitions"/"images").mkdir(parents=True)
+          (trim_root/"payload.bin").write_bytes(b"PAYLOAD"*1024)
+          (trim_root/"system.img").write_bytes(b"SYSTEM"*1024)
+          (trim_root/"metadata"/"temporary.txt").write_text("not needed",encoding="utf-8")
+          (trim_root/"metadata"/".jarvis-rom-cache.json").write_text("{}",encoding="utf-8")
+          expanded=root/"expanded"
+          expanded.mkdir()
+          for name in ("boot.img","init_boot.img","vendor_boot.img","dtbo.img"):
+              (expanded/name).write_bytes(("IMAGE:"+name).encode())
+          trim_report=root/"trim-report.json"
+          trim_report.write_text(json.dumps({
+              "partition_images":[
+                  {"path":str(expanded/name),"partition_hint":name[:-4],"filename_hint":name}
+                  for name in ("boot.img","init_boot.img","vendor_boot.img","dtbo.img")
+              ]
+          }),encoding="utf-8")
+          subprocess.run([sys.executable,"scripts/trim_rom_reference.py",
+                          "--root",str(trim_root),"--analysis-report",str(trim_report)],
+                         check=True,capture_output=True,text=True)
+          preserved={p.name for p in trim_root.iterdir() if p.is_file()}
+          assert {"boot.img","init_boot.img","vendor_boot.img","dtbo.img","rom-dissection-report.json"} <= preserved,preserved
+          assert not (trim_root/"payload.bin").exists()
+          assert not (trim_root/"system.img").exists()
+          assert not (trim_root/"metadata"/"temporary.txt").exists()
+          assert (trim_root/"metadata"/".jarvis-rom-cache.json").is_file()
           # Guard against escaped shell continuations that silently drop CLI arguments.
           workflow_lines=workflow_text.splitlines()
           command_index=next(i for i,line in enumerate(workflow_lines)
