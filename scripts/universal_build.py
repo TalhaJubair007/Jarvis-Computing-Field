@@ -865,7 +865,10 @@ def main():
     if args.source_metadata and Path(args.source_metadata).is_file():
         try: source_meta=json.loads(Path(args.source_metadata).read_text(encoding="utf-8"))
         except Exception: source_meta={}
-    if args.task == "kernel" and source_meta.get("source_kind") in {"rom-package", "kernel-image", "opaque-input"}:
+    source_restore_failed = source_meta.get("kernel_source_ready") is False
+    binary_reference_only = source_meta.get("source_kind") in {"rom-package", "kernel-image", "opaque-input"}
+    if args.task == "kernel" and (binary_reference_only or source_restore_failed):
+        restore_report = source_meta.get("source_restore", {})
         metadata={
             "requested_task":"kernel","detected_task":"kernel",
             "build_state":"needs-kernel-source",
@@ -873,8 +876,10 @@ def main():
             "source_profile":source_meta.get("source_profile", "binary-reference"),
             "provider_rom_kernel_preserved":(src/"rom-reference").is_dir(),
             "compilation_started":False,
-            "source_resolution":source_meta.get("source_resolution", {}),
-            "message":"The supplied ROM/boot image is reference evidence, not a Linux kernel source tree. The device-aware resolver did not provide a source checkout, so compilation was not attempted. No generic or unrelated source was substituted.",
+            "kernel_source_ready":False,
+            "source_resolution":source_meta.get("source_resolution", source_meta.get("source_discovery", {})),
+            "source_restore":restore_report,
+            "message":"No buildable kernel source tree was restored. ROM/kernel version mismatches do not block a resolved device provider branch; this report means no source was obtained or the fetched repository did not expose a recognized ARM64 Kbuild/Kleaf layout. No unrelated kernel was substituted.",
             "source_revision":source_meta.get("source_revision_or_digest","unknown")
         }
         (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
@@ -898,7 +903,7 @@ def main():
     log=out/"build.log"
     if task=="kernel":
         metadata=kernel_build(project,out,args,log,metadata)
-        if metadata.get("build_state") == "compiled" and metadata.get("artifact_scope") != "kernel-image-only":
+        if metadata.get("build_state") == "compiled":
             metadata=package_anykernel3(project,out,args,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
