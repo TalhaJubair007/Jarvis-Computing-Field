@@ -133,7 +133,7 @@ on:
         type: boolean
         default: true
       kernel_reference_json:
-        description: "Optional JSON: boot_image_url, init_boot_image_url, root_manager_ci_channel."
+        description: "Optional JSON object, or a direct boot.img/init_boot.img URL."
         required: false
         type: string
         default: "{}"
@@ -154,7 +154,7 @@ jobs:
       detected_task: ${{ steps.detect.outputs.task }}
     steps:
       - name: Checkout Jarvis build helpers
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -164,12 +164,28 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os
+          import json, os, re
+          from urllib.parse import urlsplit
+
           raw = os.environ.get("KERNEL_REFERENCE_JSON", "{}").strip() or "{}"
-          try:
-              data = json.loads(raw)
-          except json.JSONDecodeError as exc:
-              raise SystemExit("kernel_reference_json must be a valid JSON object: " + str(exc))
+          if raw.startswith("https://"):
+              path = urlsplit(raw).path.lower().rstrip("/")
+              if re.search(r"(?:^|/)init_boot[^/]*\\.img(?:/download)?$", path):
+                  data = {"init_boot_image_url": raw}
+                  print("Accepted a direct init_boot image URL and normalized it to init_boot_image_url.")
+              elif re.search(r"(?:^|/)boot[^/]*\\.img(?:/download)?$", path):
+                  data = {"boot_image_url": raw}
+                  print("Accepted a direct boot image URL and normalized it to boot_image_url.")
+              else:
+                  raise SystemExit(
+                      "A plain URL in kernel_reference_json must point to boot.img or init_boot.img; "
+                      "otherwise provide a JSON object."
+                  )
+          else:
+              try:
+                  data = json.loads(raw)
+              except json.JSONDecodeError as exc:
+                  raise SystemExit("kernel_reference_json must be a JSON object or a direct boot.img/init_boot.img URL: " + str(exc))
           if not isinstance(data, dict):
               raise SystemExit("kernel_reference_json must be a JSON object.")
           allowed = {"boot_image_url", "init_boot_image_url", "root_manager_ci_channel"}
@@ -637,7 +653,7 @@ jobs:
           tar -cpf "$RUNNER_TEMP/source-tree.tar" -C "$RUNNER_TEMP" source
           test -s "$RUNNER_TEMP/source-tree.tar"
       - name: Upload source inspection
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jarvis-source-inspection-${{ github.run_number }}
           path: |
@@ -653,11 +669,11 @@ jobs:
     timeout-minutes: 350
     steps:
       - name: Checkout Jarvis build helpers
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Download prepared source
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: jarvis-source-inspection-${{ github.run_number }}
           path: ${{ runner.temp }}/prepared
@@ -687,13 +703,13 @@ jobs:
 
       - name: Install Java for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
       - name: Install Gradle for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.13"
       - name: Install Android SDK for Android builds
@@ -837,7 +853,7 @@ jobs:
 
       - name: Upload compiled artifact, logs and inspection results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jarvis-universal-build-${{ github.run_number }}
           path: |
@@ -854,7 +870,7 @@ jobs:
     timeout-minutes: 360
     steps:
       - name: Checkout Jarvis AOSP discovery helper
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -955,7 +971,7 @@ jobs:
 
       - name: Upload AOSP discovery, logs and output artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jarvis-aosp-universal-${{ github.run_number }}
           path: |
