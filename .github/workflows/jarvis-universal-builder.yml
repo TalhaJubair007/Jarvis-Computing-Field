@@ -723,16 +723,20 @@ jobs:
           test -d "$RUNNER_TEMP/source"
           # The compiler needs the checked-out source files, not the Git object database.
           # .scmversion preserves the exact commit suffix for Kbuild.
-          tar -cpf "$RUNNER_TEMP/source-tree.tar" --exclude="source/.git" --exclude="*/.git" -C "$RUNNER_TEMP" source
-          test -s "$RUNNER_TEMP/source-tree.tar"
+          # Compress the kernel source snapshot between jobs. This is build input,
+          # not a deliverable; the final user artifact contains only the compiled kernel.
+          tar -czpf "$RUNNER_TEMP/source-tree.tar.gz" --exclude="source/.git" --exclude="*/.git" -C "$RUNNER_TEMP" source
+          test -s "$RUNNER_TEMP/source-tree.tar.gz"
       - name: Upload source inspection
         uses: actions/upload-artifact@v7
         with:
           name: jarvis-source-inspection-${{ github.run_number }}
           path: |
             ${{ runner.temp }}/source-metadata.json
-            ${{ runner.temp }}/source-tree.tar
-            ${{ runner.temp }}/prep-reports/**
+            ${{ runner.temp }}/source-tree.tar.gz
+            ${{ runner.temp }}/prep-reports/**/*.json
+            ${{ runner.temp }}/prep-reports/**/*.txt
+            ${{ runner.temp }}/prep-reports/**/*.log
           retention-days: 3
 
   compile:
@@ -753,11 +757,11 @@ jobs:
       - name: Restore exact prepared source tree
         run: |
           set -euo pipefail
-          test -s "$RUNNER_TEMP/prepared/source-tree.tar" || {
-            echo "Prepared source snapshot is missing." >&2
+          test -s "$RUNNER_TEMP/prepared/source-tree.tar.gz" || {
+            echo "Prepared compressed kernel-source snapshot is missing." >&2
             exit 2
           }
-          tar -xpf "$RUNNER_TEMP/prepared/source-tree.tar" -C "$RUNNER_TEMP"
+          tar -xzpf "$RUNNER_TEMP/prepared/source-tree.tar.gz" -C "$RUNNER_TEMP"
           test -d "$RUNNER_TEMP/source"
           python3 - "$RUNNER_TEMP/source" <<'PY'
           import pathlib,sys
