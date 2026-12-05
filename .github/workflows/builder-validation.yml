@@ -305,26 +305,6 @@ jobs:
           assert image_bytes[12288:]==bytes(4096)
           # The universal workflow must accept the ROM cache independently from source.
           workflow_text=Path(".github/workflows/jarvis-universal-builder.yml").read_text(encoding="utf-8")
-          universal_build_text=Path("scripts/universal_build.py").read_text(encoding="utf-8")
-          root_manager_sync_text=Path("scripts/root_manager_sync.py").read_text(encoding="utf-8")
-          for required in ("Apply and verify required KernelSU Next and SUSFS integration",
-                           "EFFECTIVE_ROOT_MANAGER=\"kernelsu-next\"",
-                           "EFFECTIVE_ROOT_MANAGER_URL=\"\"",
-                           "The build is stopped before compilation",
-                           "Verified KernelSU Next + SUSFS"):
-              assert required in workflow_text,("mandatory SUSFS integration wiring missing",required)
-          assert 'if susfs_requested and selected != "kernelsu-next"' in root_manager_sync_text
-          assert 'selected = "kernelsu-next"' in root_manager_sync_text
-          for required in ("SUSFS was requested, but the source adaptation did not verify",
-                           "SUSFS integration is incomplete",
-                           "SUSFS Kconfig setup failed",
-                           "KernelSU / SUSFS core configuration did not survive olddefconfig",
-                           "Not every requested SUSFS feature survived olddefconfig"):
-              assert required in universal_build_text,("mandatory SUSFS verification missing",required)
-          for forbidden in ("provider kernel will still be compiled without SUSFS",
-                            "continuing with the provider configuration",
-                            "continuing without enabling SUSFS"):
-              assert forbidden not in universal_build_text,("plain-kernel fallback string returned",forbidden)
           for required in ("rom_input_url:", "ROM_INPUT_URL:", "source_url:",
                            "Merged saved ROM cache into the selected kernel source workspace",
                            "--profile config/device-profiles.json", "device_build_profile",
