@@ -87,9 +87,36 @@ def makefile_version(encoded_content: str) -> tuple[int, int, int] | None:
     return values["VERSION"], values["PATCHLEVEL"], values["SUBLEVEL"]
 
 
-def resolve_source(org: str, releases: list[str], device: str = "", token: str = "") -> dict:
+def resolve_source(org: str, releases: list[str], device: str = "", token: str = "",
+                   preferred_repository: str = "") -> dict:
+    """Resolve an exact ROM Git suffix; otherwise use the live device-repo head."""
     hints = extract_revision_hints(releases)
-    repositories = list_kernel_repositories(org, token)
+    if preferred_repository:
+        try:
+            repository = api_json(f"{API}/repos/{preferred_repository}", token)
+            repositories = [repository] if isinstance(repository, dict) else []
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+            return {
+                "status": "profile-default-branch-fallback",
+                "source_revision_hints": hints,
+                "kernel_repositories_checked": [preferred_repository],
+                "recommended_source": {
+                    "repository": f"https://github.com/{preferred_repository}.git",
+                    "repository_name": preferred_repository,
+                    "ref": "",
+                    "commit": "",
+                    "profile": "device-profile",
+                    "match": "profile-repository-default-branch",
+                    "confidence": "low",
+                    "resolution": "default-branch-api-unavailable",
+                    "auto_build_allowed": True,
+                    "source_org": org,
+                    "reason": "GitHub metadata lookup was unavailable. Jarvis will clone the configured device repository's live default branch instead of blocking on missing ROM kernel data.",
+                },
+                "warnings": [f"Live repository metadata lookup failed: {str(exc)[:400]}. Git clone will resolve the default branch."],
+            }
+    else:
+        repositories = list_kernel_repositories(org, token)
     checked: list[dict] = []
     exact: list[dict] = []
 
@@ -152,6 +179,16 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
         full_name = repository.get("full_name") or f"{org}/{repository.get('name','')}"
         branch = str(repository.get("default_branch") or "")
         if branch:
+            head_sha = ""
+            try:
+                branch_info = api_json(
+                    f"{API}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}",
+                    token,
+                )
+                head_sha = str((branch_info.get("commit") or {}).get("sha") or "")
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+                # A branch name is still a valid clone ref when branch metadata is unavailable.
+                head_sha = ""
             version = None
             try:
                 contents = api_json(
@@ -173,9 +210,9 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
             selected = {
                 "repository": f"https://github.com/{full_name}.git",
                 "repository_name": full_name,
-                "ref": branch,
-                "commit": "",
-                "profile": "dynamic-source-org",
+                "ref": head_sha or branch,
+                "commit": head_sha,
+                "profile": "device-profile" if preferred_repository else "dynamic-source-org",
                 "match": "single-repository-default-branch",
                 "confidence": "medium",
                 "resolution": "latest-branch-fallback",
@@ -184,6 +221,7 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
                 "rom_kernel_versions": [".".join(map(str, value)) for value in rom_versions],
                 "version_mismatch": mismatch,
                 "source_org": org,
+                "default_branch_head": head_sha or None,
                 "reason": warning,
             }
             return {
@@ -213,28 +251,62 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", required=True, help="rom-dissection-report.json")
-    parser.add_argument("--org", default=os.environ.get("JARVIS_SOURCE_ORG", "ZeroOne-OS"))
+    parser.add_argument("--org", default="")
     parser.add_argument("--device", default="")
+    parser.add_argument("--profile", default="", help="Version-agnostic hardware profile JSON.")
+    parser.add_argument("--repository", default="", help="Optional owner/repository override.")
     parser.add_argument("--output", default="")
     args = parser.parse_args()
     report_path = Path(args.report)
     report = json.loads(report_path.read_text(encoding="utf-8"))
     releases = report.get("kernel_release_candidates", [])
     token = os.environ.get("GITHUB_TOKEN", "")
+    preferred_repository = args.repository.strip()
+    if args.profile:
+        profile_data = json.loads(Path(args.profile).read_text(encoding="utf-8"))
+        devices = profile_data.get("devices", {})
+        wanted = re.sub(r"[^a-z0-9]+", "", args.device.lower())
+        for key, device_profile in devices.items():
+            names = [key, device_profile.get("codename", "")]
+            names.extend(device_profile.get("aliases", []))
+            if any(re.sub(r"[^a-z0-9]+", "", str(name).lower()) == wanted for name in names):
+                providers = sorted(device_profile.get("source_providers", []),
+                                   key=lambda item: int(item.get("priority", 0)), reverse=True)
+                if providers and not preferred_repository:
+                    preferred_repository = str(providers[0].get("repository", "")).strip()
+                break
+    profile_org = preferred_repository.split("/", 1)[0] if "/" in preferred_repository else ""
+    org = (args.org or os.environ.get("JARVIS_SOURCE_ORG", "") or profile_org or "ZeroOne-OS").strip()
     try:
-        result = resolve_source(args.org, releases, args.device, token)
+        result = resolve_source(org, releases, args.device, token, preferred_repository)
     except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        fallback = None
+        if preferred_repository:
+            fallback = {
+                "repository": f"https://github.com/{preferred_repository}.git",
+                "repository_name": preferred_repository,
+                "ref": "",
+                "commit": "",
+                "profile": "device-profile",
+                "match": "profile-repository-default-branch",
+                "confidence": "low",
+                "resolution": "default-branch-api-unavailable",
+                "auto_build_allowed": True,
+                "source_org": org,
+                "reason": "Live source discovery failed; attempt the configured device repository's current default branch. ROM kernel version or fingerprint mismatch is not a compile blocker.",
+            }
         result = {
-            "status": "source-discovery-unavailable",
+            "status": "profile-default-branch-fallback" if fallback else "source-discovery-unavailable",
             "source_revision_hints": extract_revision_hints(releases),
-            "kernel_repositories_checked": [],
-            "recommended_source": None,
+            "kernel_repositories_checked": [preferred_repository] if preferred_repository else [],
+            "recommended_source": fallback,
             "warnings": [f"Live source discovery could not complete: {str(exc)[:500]}"],
         }
     report["source_revision_hints"] = result.get("source_revision_hints", [])
     report["source_discovery"] = {
-        "source_org": args.org,
+        "source_org": org,
         "device_hint": args.device,
+        "preferred_repository": preferred_repository or None,
         "status": result["status"],
         "kernel_repositories_checked": result.get("kernel_repositories_checked", []),
         "warnings": result.get("warnings", []),
