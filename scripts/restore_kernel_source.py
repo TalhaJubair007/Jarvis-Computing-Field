@@ -115,6 +115,9 @@ def main() -> int:
 
     if not source_url:
         copy_reference(reference_dir, output) if reference_dir else None
+        original["source_kind_before_restore"] = original_kind
+        if original_kind not in {"rom-package", "kernel-image", "opaque-input"}:
+            original["source_kind"] = "opaque-input"
         original["source_restore"] = {
             "status": "source-not-resolved",
             "reason": "No source URL was resolved from the explicit input or version-agnostic device provider. The compact ROM evidence is retained; no unrelated source will be substituted.",
@@ -156,6 +159,9 @@ def main() -> int:
         copy_reference(reference_dir, output) if reference_dir else None
         report["status"] = "source-fetch-failed"
         report["warning"] = (process.stderr or process.stdout or "Source checkout failed.")[-3000:]
+        original["source_kind_before_restore"] = original_kind
+        if original_kind not in {"rom-package", "kernel-image", "opaque-input"}:
+            original["source_kind"] = "opaque-input"
         original["source_restore"] = report
         metadata_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
         report_path.parent.mkdir(parents=True, exist_ok=True)
