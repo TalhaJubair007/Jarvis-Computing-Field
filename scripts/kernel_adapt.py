@@ -15,7 +15,6 @@ from pathlib import Path
 SKIP_DIRS = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
 KSU_REPO = "https://github.com/pershoot/KernelSU-Next.git"
 KSU_BRANCH = "dev-susfs"
-KSU_COMMIT = "479bc73f31564acf0941c25f6159e4194321a1bf"
 SUSFS_REPO = os.environ.get("SUSFS_REPO", "https://gitlab.com/simonpunk/susfs4ksu.git")
 SUSFS_BRANCHES = {
     "4.9": "kernel-4.9",
@@ -208,7 +207,7 @@ def wire_kernelsu(root: Path, ksu_checkout: Path) -> dict:
     link = drivers / "kernelsu"
     target = ksu_checkout / "kernel"
     if not (target / "Kconfig").is_file() or not (target / "Makefile").is_file():
-        die("The pinned KernelSU-Next SUSFS checkout is missing kernel/Kconfig or kernel/Makefile.")
+        die("The selected KernelSU-Next SUSFS checkout is missing kernel/Kconfig or kernel/Makefile.")
     if link.exists() or link.is_symlink():
         if link.resolve() != target.resolve():
             die("A provider KernelSU integration already exists at " + str(link) + ". It was not replaced or redirected.")
@@ -240,26 +239,29 @@ def wire_kernelsu(root: Path, ksu_checkout: Path) -> dict:
         die("KernelSU wiring completed, but KSU/KSU_SUSFS Kconfig symbols could not be verified.")
     return {"drivers_directory": str(drivers), "symlink": str(link), "target": str(target.resolve())}
 
-def clone_pinned_ksu(root: Path) -> tuple[Path, dict]:
+def clone_live_ksu(root: Path) -> tuple[Path, dict]:
+    """Fetch the current SUSFS-enabled KernelSU-Next integration branch and record its SHA."""
     checkout = root / "KernelSU-Next"
     if checkout.exists():
         die("A KernelSU-Next directory already exists but is not the selected SUSFS integration. It will not be overwritten.")
     result = run(["git", "clone", "--filter=blob:none", "--no-checkout", KSU_REPO, str(checkout)], timeout=180)
     if result.returncode:
         die("Could not fetch the SUSFS-enabled KernelSU-Next source: " + (result.stderr or result.stdout)[-1200:])
-    result = run(["git", "-C", str(checkout), "fetch", "--depth=1", "origin", KSU_COMMIT], timeout=180)
+    result = run(["git", "-C", str(checkout), "fetch", "--depth=1", "origin", KSU_BRANCH], timeout=180)
     if result.returncode:
-        die("Could not fetch pinned KernelSU-Next commit " + KSU_COMMIT + ": " + (result.stderr or result.stdout)[-1200:])
-    result = run(["git", "-C", str(checkout), "checkout", "--detach", KSU_COMMIT], timeout=60)
+        die("Could not fetch the current KernelSU-Next SUSFS branch " + KSU_BRANCH + ": " + (result.stderr or result.stdout)[-1200:])
+    result = run(["git", "-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"], timeout=60)
     if result.returncode:
-        die("Could not check out pinned KernelSU-Next source: " + (result.stderr or result.stdout)[-1200:])
+        die("Could not check out the current KernelSU-Next SUSFS branch: " + (result.stderr or result.stdout)[-1200:])
     actual = run(["git", "-C", str(checkout), "rev-parse", "HEAD"], timeout=30)
-    if actual.returncode or actual.stdout.strip() != KSU_COMMIT:
-        die("KernelSU-Next source did not match the pinned commit; no integration was made.")
-    return checkout, {"repository": KSU_REPO, "branch": KSU_BRANCH, "commit": KSU_COMMIT, "variant": "KernelSU-Next (SUSFS-enabled)"}
+    commit = actual.stdout.strip()
+    if actual.returncode or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        die("KernelSU-Next SUSFS source did not resolve to an immutable commit.")
+    return checkout, {"repository": KSU_REPO, "branch": KSU_BRANCH, "commit": commit, "variant": "KernelSU-Next (SUSFS-enabled)", "resolution": "current-branch-head"}
 
-def susfs_branch_for(version: str) -> str:
-    return SUSFS_BRANCHES.get(".".join(version.split(".")[:2]), "")
+def susfs_branch_for(version: str, android_version: str = "") -> str:
+    from feature_discovery import branch_for
+    return branch_for(android_version, version)
 
 def patch_state(patch_file: Path, target: Path) -> str:
     forward = run(["patch", "--batch", "--forward", "--dry-run", "-p1", "-i", str(patch_file)], cwd=target, timeout=90)
