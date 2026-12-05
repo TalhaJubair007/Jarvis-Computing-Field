@@ -207,23 +207,11 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             if candidate in configs:
                 provider_default = candidate
                 break
-    device_hint = args.device.lower().strip()
-    onyx_device = any(token in device_hint for token in ("onyx", "poco f7", "redmi turbo 4 pro"))
-    has_onyx_konoha_profile = (
-        onyx_device
-        and (src / "anykernel/anykernel.sh").is_file()
-        and "konoha_defconfig" in configs
-    )
     if target and not built_in_defconfig:
         selected = target
-    elif not target and has_onyx_konoha_profile:
-        selected = "konoha_defconfig"
-        metadata["device_profile"] = "onyx-konoha-gki"
-        metadata["provider_defconfig"] = "konoha_defconfig"
-        metadata["device_source_layout"] = "onyx-oss/konoha-kernel-gki"
     elif not target and provider_default:
         selected = provider_default
-        metadata["provider_build_config"] = "gki_defconfig"
+        metadata["provider_build_config"] = "provider-declared:" + provider_default
     elif not target and args.device:
         device = args.device.lower().strip()
         exact, partial = [], []
@@ -667,13 +655,16 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
                     ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md"))
     installer = package / "anykernel.sh"
     text = installer.read_text(encoding="utf-8", errors="ignore")
-    # Provider package was permissive (device.name fields blank, do.devicecheck=0).
-    # Restrict the generated first-build package to the explicitly selected Onyx device.
-    text = re.sub(r"(?m)^do\.devicecheck=0\s*$", "do.devicecheck=1", text, count=1)
-    for index in range(1, 6):
-        text = re.sub(rf"(?m)^device\.name{index}=\s*$",
-                      "device.name" + str(index) + ("=onyx" if index == 1 else "="),
-                      text, count=1)
+    # Use the selected device codename only when one is supplied. No fixed
+    # device profile is embedded in the builder; the source package remains
+    # authoritative when the codename is blank.
+    device_slug = re.sub(r"[^a-z0-9]+", "_", str(args.device or "").lower()).strip("_")
+    if device_slug:
+        text = re.sub(r"(?m)^do\\.devicecheck=0\\s*$", "do.devicecheck=1", text, count=1)
+        for index in range(1, 6):
+            value = "=" + device_slug if index == 1 else "="
+            text = re.sub(rf"(?m)^device\\.name{index}=\\s*$",
+                          "device.name" + str(index) + value, text, count=1)
     installer.write_text(text, encoding="utf-8")
     syntax = subprocess.run(["bash", "-n", str(installer)], capture_output=True, text=True)
     if syntax.returncode:
@@ -684,21 +675,22 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
         if target.exists():
             target.unlink()
     shutil.copy2(kernel, package / kernel.name)
-    archive = out / "AnyKernel3-onyx.zip"
+    archive_name = "AnyKernel3-" + (device_slug or "provider") + ".zip"
+    archive = out / archive_name
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for item in package.rglob("*"):
             if item.is_file():
                 z.write(item, item.relative_to(package).as_posix())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (out / "AnyKernel3-onyx.zip.sha256").write_text(
-        digest + "  AnyKernel3-onyx.zip\n", encoding="utf-8"
+    (out / (archive_name + ".sha256")).write_text(
+        digest + "  " + archive_name + "\\n", encoding="utf-8"
     )
     metadata["anykernel_package"] = {
         "available": True,
         "file": archive.name,
         "sha256": digest,
         "kernel_image": kernel.name,
-        "device_gate": ["onyx"],
+        "device_gate": [device_slug] if device_slug else [],
         "installer": "Provider AnyKernel3; boot/init_boot-aware split_boot/flash_boot logic retained",
         "flashes_automatically": False,
         "note": "This is a flashable recovery ZIP, not an AVB-signed stock boot image. Review the package and keep a known-good boot/init_boot backup before installing."
