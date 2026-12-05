@@ -50,7 +50,12 @@
           "build.config.msm.sun",
           "build.config.msm.perf"
         ]
-      }
+      },
+      "required_integrations": [
+        "kernelsu-next",
+        "susfs"
+      ],
+      "susfs_policy": "required-for-default-kernel-build"
     }
   }
 }
