@@ -92,7 +92,7 @@ jobs:
               if "/commits/" in url: return {"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
               if url.endswith("/branches/zero-17"): return {"commit":{"sha":branch_head}}
               if "/contents/Makefile" in url:
-                  config=b"VERSION = 6\\nPATCHLEVEL = 6\\nSUBLEVEL = 163\\n"
+                  config=b"VERSION = 6\nPATCHLEVEL = 6\nSUBLEVEL = 163\n"
                   return {"content":base64.b64encode(config).decode("ascii")}
               raise AssertionError("Unexpected profile resolver URL: "+url)
           dynamic_source.api_json=profile_api
