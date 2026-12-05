@@ -263,6 +263,14 @@ jobs:
           assert rom_command[2].endswith("\\\\") is False and rom_command[2].endswith("\\"),rom_command
           assert "--root " in rom_command[1] and "--output " in rom_command[2] and "--unpack-bootimg " in rom_command[3],rom_command
           assert "printf '%s\\\\n'" not in workflow_text,"double-escaped printf newline format in workflow"
+          # ROM inspection can finish without producing kernel-output/Image.
+          assembly_start=workflow_text.index('            COMPILED_KERNEL="$RUNNER_TEMP/result/kernel-output/Image"')
+          assembly_end=workflow_text.index('          fi\n          if [[ -d "$RUNNER_TEMP/prepared/prep-reports" ]]',assembly_start)
+          assembly_block=workflow_text[assembly_start:assembly_end]
+          assert 'if [[ -f "$COMPILED_KERNEL" ]]; then' in assembly_block,assembly_block
+          assert 'mkdir -p "$RUNNER_TEMP/result/kernel-output"' in assembly_block,assembly_block
+          assert 'cp "$INIT_REFERENCE" "$RUNNER_TEMP/result/kernel-output/init_boot.img"' not in assembly_block,assembly_block
+          assert '"status":"not-attempted-no-compiled-kernel"' in assembly_block,assembly_block
           print(json.dumps({
               "boot_image_role":boot_info["role"],
               "init_boot_role":init_info["role"],
