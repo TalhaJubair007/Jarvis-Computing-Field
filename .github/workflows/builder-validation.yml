@@ -72,7 +72,7 @@ jobs:
           assert exact_source["recommended_source"]["ref"]=="ce2c34d3f400d18ad7bb87089ad059680ef38292",exact_source
           assert exact_source["recommended_source"]["auto_build_allowed"] is True,exact_source
           def fallback_api(url,token=""):
-              config=b"VERSION = 6\\nPATCHLEVEL = 6\\nSUBLEVEL = 162\\n"
+              config=b"VERSION = 6\nPATCHLEVEL = 6\nSUBLEVEL = 162\n"
               return {"content":base64.b64encode(config).decode("ascii")}
           dynamic_source.api_json=fallback_api
           branch_source=dynamic_source.resolve_source("ZeroOne-OS",["6.6.164-ProviderRelease"],"Onyx","")
