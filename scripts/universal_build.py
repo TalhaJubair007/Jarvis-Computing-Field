@@ -707,10 +707,10 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
     # authoritative when the codename is blank.
     device_slug = re.sub(r"[^a-z0-9]+", "_", str(args.device or "").lower()).strip("_")
     if device_slug:
-        text = re.sub(r"(?m)^do\\.devicecheck=0\\s*$", "do.devicecheck=1", text, count=1)
+        text = re.sub(r"(?m)^do\.devicecheck=0\s*$", "do.devicecheck=1", text, count=1)
         for index in range(1, 6):
             value = "=" + device_slug if index == 1 else "="
-            text = re.sub(rf"(?m)^device\\.name{index}=\\s*$",
+            text = re.sub(rf"(?m)^device\.name{index}=\s*$",
                           "device.name" + str(index) + value, text, count=1)
     installer.write_text(text, encoding="utf-8")
     syntax = subprocess.run(["bash", "-n", str(installer)], capture_output=True, text=True)
@@ -730,7 +730,7 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
                 z.write(item, item.relative_to(package).as_posix())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / (archive_name + ".sha256")).write_text(
-        digest + "  " + archive_name + "\\n", encoding="utf-8"
+        digest + "  " + archive_name + "\n", encoding="utf-8"
     )
     metadata["anykernel_package"] = {
         "available": True,
