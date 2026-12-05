@@ -308,18 +308,44 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             available_profile_fragments.append(fragment)
     if available_profile_fragments:
         merge_script = kbuild_root / "scripts/kconfig/merge_config.sh"
+        optional_fragments = bool(profile_build.get("optional_config_fragments", False))
         if merge_script.is_file():
-            run(
+            # Merge into a temporary config state. If an upstream rebase changes
+            # this optional fragment, restore the provider defconfig and continue.
+            base_config = outdir / ".jarvis-provider-base.config"
+            shutil.copy2(config_file, base_config)
+            merge_result = run(
                 ["bash", merge_script, "-m", "-r", "-y", "-O", outdir, config_file, *available_profile_fragments],
-                env=build_env, log=log
+                env=build_env, log=log, check=False
             )
-            run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
-            applied_profile_fragments = [str(path.relative_to(src)) for path in available_profile_fragments]
+            finalize_result = None
+            if merge_result.returncode == 0:
+                finalize_result = run(
+                    ["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"],
+                    env=build_env, log=log, check=False
+                )
+            if merge_result.returncode == 0 and finalize_result and finalize_result.returncode == 0:
+                applied_profile_fragments = [str(path.relative_to(src)) for path in available_profile_fragments]
+            else:
+                shutil.copy2(base_config, config_file)
+                reason = "merge-failed" if merge_result.returncode else "olddefconfig-failed"
+                detail = (merge_result.stdout if merge_result.returncode else (finalize_result.stdout if finalize_result else ""))[-1200:]
+                unavailable_profile_fragments.extend(
+                    {"path": str(path.relative_to(src)), "reason": reason, "detail": detail}
+                    for path in available_profile_fragments
+                )
+                if not optional_fragments:
+                    raise RuntimeError("Required device config fragment could not be merged: " + reason + ". The provider defconfig was restored.")
+            base_config.unlink(missing_ok=True)
         else:
             unavailable_profile_fragments.extend(
                 {"path": str(path.relative_to(src)), "reason": "merge_config_script-missing"}
                 for path in available_profile_fragments
             )
+            if not optional_fragments:
+                raise RuntimeError("Required device config fragment cannot be merged because scripts/kconfig/merge_config.sh is missing.")
+    if unavailable_profile_fragments:
+        print("WARNING: Optional device profile config fragments were unavailable; the provider defconfig remains active.")
     before_config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
 
     feature_flags = adaptation.get("inspection", {}).get("requested_features", {})
@@ -834,7 +860,7 @@ def main():
     log=out/"build.log"
     if task=="kernel":
         metadata=kernel_build(project,out,args,log,metadata)
-        if metadata.get("build_state") == "compiled":
+        if metadata.get("build_state") == "compiled" and metadata.get("artifact_scope") != "kernel-image-only":
             metadata=package_anykernel3(project,out,args,metadata)
     elif task=="android-app": metadata=android_build(project,out,args,log,metadata)
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
