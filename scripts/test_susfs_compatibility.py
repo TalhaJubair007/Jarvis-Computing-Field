@@ -89,8 +89,8 @@ def test_real_manager_compatibility_patch_application_uses_pinned_commit():
     patch_body = (
         "--- a/manager-compat.txt\n"
         "+++ b/manager-compat.txt\n"
-        "@@ -1 +1,2 @@\n"
-        "base\n"
+        "@@ -1,1 +1,2 @@\n"
+        " base\n"
         "+SUSFS compatibility applied\n"
     )
     with tempfile.TemporaryDirectory(prefix="jarvis-susfs-compat-test-") as temp:
