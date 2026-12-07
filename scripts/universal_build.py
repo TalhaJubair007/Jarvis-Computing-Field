@@ -838,11 +838,11 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
 def static_security_review(src: Path, out: Path):
     findings=[]
     patterns=[
-        ("pipe-to-shell",re.compile(r"\b(curl|wget)\b[^\n|]*\|\s*(sh|bash)\b",re.I)),
-        ("world-writable-permissions",re.compile(r"\bchmod\s+(-R\s+)?777\b",re.I)),
+        ("pipe-to-shell",re.compile(r"\\b(curl|wget)\\b[^\\n|]*\\|\\s*(sh|bash)\\b",re.I)),
+        ("world-writable-permissions",re.compile(r"\\bchmod\\s+(-R\\s+)?777\\b",re.I)),
         ("raw-block-device-write",re.compile(r"(/dev/block/|/dev/(mmcblk|sd[a-z]))",re.I)),
-        ("destructive-root-delete",re.compile(r"\brm\s+-rf\s+/(?:\s|$)",re.I)),
-        ("selinux-disable",re.compile(r"\bsetenforce\s+0\b",re.I)),
+        ("destructive-root-delete",re.compile(r"\\brm\\s+-rf\\s+/(?:\\s|$)",re.I)),
+        ("selinux-disable",re.compile(r"\\bsetenforce\\s+0\\b",re.I)),
     ]
     count=0
     for p in src.rglob("*"):
@@ -860,14 +860,50 @@ def static_security_review(src: Path, out: Path):
                     if count>=250: break
             if count>=250: break
         if count>=250: break
-    report=["Jarvis static security review","This is heuristic triage, not a penetration test or safety certification.",""]
-    report += findings if findings else ["No matches for the limited high-risk patterns were found."]
-    (out/"security-review.txt").write_text("\n".join(report)+"\n",encoding="utf-8")
+
+    shell_checked=[]
+    shell_skipped=[]
     for p in src.rglob("*.sh"):
-        if any(x in SKIP for x in p.parts) or p.stat().st_size>1_000_000: continue
-        check=subprocess.run(["bash","-n",str(p)],capture_output=True,text=True)
+        if not p.is_file() or any(x in SKIP for x in p.parts) or p.stat().st_size>1_000_000:
+            continue
+        try:
+            shebang=p.open("r",encoding="utf-8",errors="ignore").readline().strip()
+        except OSError:
+            shell_skipped.append(str(p.relative_to(src))+" (unreadable)")
+            continue
+        if not shebang.startswith("#!"):
+            shell_skipped.append(str(p.relative_to(src))+" (no interpreter declared)")
+            continue
+        # Follow the script's declared shell. Enable Bash extglob before parsing:
+        # Bash parses the entire file before executing a later "shopt -s extglob".
+        tokens=shebang[2:].strip().split()
+        names=[Path(token).name for token in tokens if not token.startswith("-")]
+        if "bash" in names:
+            command=["bash","-O","extglob","-n",str(p)]
+        elif "dash" in names:
+            command=["dash","-n",str(p)]
+        elif "sh" in names or "ash" in names:
+            command=["sh","-n",str(p)]
+        else:
+            shell_skipped.append(str(p.relative_to(src))+" (unsupported interpreter: "+shebang+")")
+            continue
+        check=subprocess.run(command,capture_output=True,text=True)
         if check.returncode:
-            raise RuntimeError("Shell syntax check failed for "+str(p.relative_to(src))+": "+check.stderr[:500])
+            raise RuntimeError(
+                "Shell syntax check failed for "+str(p.relative_to(src))
+                +" using "+command[0]+": "+check.stderr[:500]
+            )
+        shell_checked.append(str(p.relative_to(src)))
+
+    report=["Jarvis static security review",
+            "This is heuristic triage, not a penetration test or safety certification.",""]
+    report += findings if findings else ["No matches for the limited high-risk patterns were found."]
+    report.append("")
+    report.append("Shell syntax checks passed: "+str(len(shell_checked)))
+    if shell_skipped:
+        report.append("Shell syntax checks skipped (interpreter not safely identified): "+str(len(shell_skipped)))
+        report.extend("  - "+item for item in shell_skipped[:30])
+    (out/"security-review.txt").write_text("\\n".join(report)+"\\n",encoding="utf-8")
     return len(findings)
 
 def main():
