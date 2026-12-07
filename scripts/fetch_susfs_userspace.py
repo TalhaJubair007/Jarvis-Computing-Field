@@ -25,7 +25,7 @@ def fail(message: str) -> None:
 
 def request(url: str, limit: int = MAX_BYTES) -> tuple[bytes, str]:
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https:" or parsed.hostname not in {
+    if parsed.scheme != "https" or parsed.hostname not in {
         "api.github.com", "github.com", "release-assets.githubusercontent.com",
         "objects.githubusercontent.com"
     }:
@@ -43,7 +43,7 @@ def request(url: str, limit: int = MAX_BYTES) -> tuple[bytes, str]:
     if len(data) > limit:
         fail("The userspace archive exceeds the 120 MiB safety limit.")
     final_host = (urllib.parse.urlsplit(final).hostname or "").lower()
-    if urllib.parse.urlsplit(final).scheme != "https:" or not (
+    if urllib.parse.urlsplit(final).scheme != "https" or not (
         final_host in {"api.github.com", "github.com"} or final_host.endswith(".githubusercontent.com")
     ):
         fail("The release download redirected to an untrusted host.")
