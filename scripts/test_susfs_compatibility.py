@@ -142,6 +142,75 @@ def test_real_manager_compatibility_patch_application_uses_pinned_commit():
         )
 
 
+def create_native_manager_fixture(root: Path) -> Path:
+    manager = root / "native-manager"
+    files = {
+        "kernel/Kconfig": """
+config KSU_SUSFS
+	bool "Enable SUSFS"
+config KSU_SUSFS_SUS_PATH
+	bool "SUS_PATH"
+config KSU_SUSFS_SUS_MOUNT
+	bool "SUS_MOUNT"
+config KSU_SUSFS_SUS_KSTAT
+	bool "SUS_KSTAT"
+config KSU_SUSFS_SPOOF_UNAME
+	bool "SPOOF_UNAME"
+config KSU_SUSFS_ENABLE_LOG
+	bool "ENABLE_LOG"
+config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+	bool "HIDE_SYMBOLS"
+config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+	bool "SPOOF_CMDLINE"
+config KSU_SUSFS_OPEN_REDIRECT
+	bool "OPEN_REDIRECT"
+config KSU_SUSFS_SUS_MAP
+	bool "SUS_MAP"
+""",
+        "kernel/Kbuild": "# Hooks (excluded for SuSFS)\nifneq ($(strip $(CONFIG_KSU_SUSFS)),y)\nendif\nSUSFS_VERSION\n",
+        "kernel/core/init.c": "#ifdef CONFIG_KSU_SUSFS\nsusfs_init();\n#endif\n",
+        "kernel/hook/setuid_hook.c": "susfs_set_current_proc_no_su(); handle_zygote_next_setresuid; susfs_zygote_sid\n",
+        "kernel/feature/sucompat.c": "ksu_handle_execveat_init ksu_handle_faccessat ksu_handle_stat ksu_compat_sulog\n",
+        "kernel/feature/kernel_umount.c": "#ifndef CONFIG_KSU_SUSFS\n#endif\n",
+        "kernel/selinux/rules.c": "susfs_set_batch_sid\n",
+        "kernel/supercall/dispatch.c": "SUSFS_MAGIC CMD_SUSFS_ADD_SUS_PATH CMD_SUSFS_SET_PRIORITY_UID_FILTER ksu_handle_toolkit_reboot\n",
+        "kernel/supercall/supercall.c": "ksu_handle_toolkit_reboot\n",
+    }
+    for relative, content in files.items():
+        path = manager / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    (manager / ".git").mkdir()
+    return manager
+
+
+def test_native_susfs_manager_is_verified_and_old_overlay_is_skipped():
+    with tempfile.TemporaryDirectory(prefix="jarvis-native-susfs-") as temp:
+        root = Path(temp)
+        manager = create_native_manager_fixture(root)
+        with patch.object(kernel_adapt, "git_checkout_commit", side_effect=AssertionError("stale patch bundle must not be cloned")):
+            result = kernel_adapt.apply_manager_compatibility_set(
+                manager, discovery_report(), root / "reports"
+            )
+        assert result["status"] == "native-susfs-integration-verified", result
+        assert len(result["checks"]) == 9, result
+        assert result["changed_manager_files"] == [], result
+        assert result["patches"] == [], result
+
+
+def test_partial_native_susfs_manager_is_rejected_not_overlaid():
+    with tempfile.TemporaryDirectory(prefix="jarvis-partial-susfs-") as temp:
+        manager = Path(temp) / "manager"
+        (manager / "kernel").mkdir(parents=True)
+        (manager / "kernel/Kconfig").write_text("config KSU_SUSFS\n", encoding="utf-8")
+        try:
+            kernel_adapt.inspect_native_susfs_manager(manager)
+        except SystemExit as exc:
+            assert "native integration is incomplete" in str(exc), exc
+        else:
+            raise AssertionError("A partial native SUSFS integration must not be overlaid blindly.")
+
+
 def test_missing_or_invalid_compatibility_sha_is_a_hard_stop():
     invalid = discovery_report()
     invalid["compatibility_commit"] = "main"
@@ -158,5 +227,7 @@ if __name__ == "__main__":
     test_discovery_emits_explicit_compatibility_commit()
     test_consumer_accepts_both_compatibility_commit_locations()
     test_real_manager_compatibility_patch_application_uses_pinned_commit()
+    test_native_susfs_manager_is_verified_and_old_overlay_is_skipped()
+    test_partial_native_susfs_manager_is_rejected_not_overlaid()
     test_missing_or_invalid_compatibility_sha_is_a_hard_stop()
-    print("SUSFS compatibility handoff tests passed: schema, immutable checkout, actual patch application, and idempotence.")
+    print("SUSFS compatibility tests passed: schema, immutable checkout, actual patch application, idempotence, native integration verification, and stale-overlay prevention.")
