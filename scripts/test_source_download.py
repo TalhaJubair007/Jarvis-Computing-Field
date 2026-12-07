@@ -216,9 +216,10 @@ def test_zeroone_track_rejects_ambiguous_latest_builds():
         },
     ]
     try:
-        fetch.resolve_latest_zeroone_release(files, "/projects/fakhrads-builds/files/onyx/ZeroOne")
-    except SystemExit as exc:
-        assert "multiple equally ranked packages" in str(exc), exc
+        with patch.object(fetch, "die", side_effect=RuntimeError) as fail:
+            fetch.resolve_latest_zeroone_release(files, "/projects/fakhrads-builds/files/onyx/ZeroOne")
+    except RuntimeError:
+        assert "multiple equally ranked packages" in fail.call_args.args[0], fail.call_args
     else:
         raise AssertionError("Ambiguous latest ROMs must be rejected rather than guessed.")
 
