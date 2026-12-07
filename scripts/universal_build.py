@@ -402,9 +402,19 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "SUSFS was requested, but the source adaptation did not verify a SUSFS-capable "
                 "KernelSU Next integration. The kernel build is blocked before compilation."
             )
-        symbols = set(ksu_report.get("config_symbols", []))
+        # Kconfig discovery reports bare symbol names (KSU_SUSFS_*), while
+        # the final .config uses CONFIG_ prefixed names. Normalize both
+        # representations once so the post-olddefconfig check actually tests
+        # the symbols that the preflight check already verified.
+        symbols = {
+            str(symbol).removeprefix("CONFIG_")
+            for symbol in ksu_report.get("config_symbols", [])
+        }
         for change in changes:
-            symbols.update(change.get("config_symbols", []))
+            symbols.update(
+                str(symbol).removeprefix("CONFIG_")
+                for symbol in change.get("config_symbols", [])
+            )
         missing = sorted(feature_map[name] for name in selected_features if feature_map[name] not in symbols)
         if missing:
             raise RuntimeError(
@@ -465,7 +475,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
         selected_features = susfs_validation.get("features", [])
         states = {}
         for feature, symbol in feature_map.items():
-            if symbol not in symbols:
+            if symbol.removeprefix("CONFIG_") not in symbols:
                 continue
             enabled = bool(re.search(r"(?m)^" + re.escape(symbol) + r"=y$", final_config))
             states[feature] = "enabled" if enabled else "disabled"
