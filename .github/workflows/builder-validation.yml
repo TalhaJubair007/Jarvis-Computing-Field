@@ -24,6 +24,10 @@ jobs:
         run: python scripts/test_source_download.py
       - name: Validate KernelSU-Next SUSFS compatibility commit handoff and patch application
         run: python scripts/test_susfs_compatibility.py
+      - name: Live preflight of actual KernelSU-Next SUSFS manager patches
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/test_susfs_live_manager_compat.py
       - name: Validate all GitHub Actions workflow YAML
         run: |
           python -m pip install --disable-pip-version-check pyyaml
