@@ -330,6 +330,9 @@ def discover_susfs(kernel_version: str, android_version: str, manager: str,
         "requested_android_version":requested_android_version,
         "android_branch_auto_resolved":android_version_was_resolved,
         "susfs_branch":branch,"primary_source":upstream,
+        # The manager-side compatibility patches are checked out at the exact
+        # repository HEAD observed during tree inventory, not a moving main ref.
+        "compatibility_commit":matrix["commit"],
         "compatibility_source":matrix,
         "release_matrix_pin":matrix_pin,
         "cross_source_evidence":{
