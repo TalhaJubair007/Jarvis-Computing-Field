@@ -17,7 +17,7 @@ on:
         options: [source, generated, from-zero]
         default: source
       source_url:
-        description: "Git repository, firmware/OTA, image, archive, public share or release-page URL. Jarvis inspects content and resolves assets where possible."
+        description: "Git/source URL or stable ROM release-track folder. For ZeroOne Onyx use /onyx/ZeroOne/; Jarvis selects the newest ROM version/build and matching boot images at run time."
         required: false
         type: string
         default: ""
@@ -289,178 +289,21 @@ jobs:
                 echo "Using the previously saved ROM dissection cache as the independent firmware reference input."
               else
                 DEVICE_LOWER="$(printf '%s' "$DEVICE" | tr '[:upper:]' '[:lower:]')"
-                if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) ]]; then
-                  mkdir -p "$DEST"
-                  printf '%s\n' '{"source_kind":"kernel-image","source_label":"Device boot partition input","source_profile":"binary-image-input","source_revision_or_digest":"pending-rom-dissection","source_url_redacted":null,"source_root":"image-reference-only"}' > "$META"
-                  echo "No kernel tree URL supplied. Image-first intake will extract available kernel evidence and resolve a source from the configured organization."
-                else
-                  echo "Provide a public kernel/ROM URL, select a saved ROM cache, or upload a boot/init_boot image for the image-first path." >&2
-                  exit 2
-                fi
-              fi
-            else
-              python3 scripts/fetch_source.py --url "$SOURCE_URL" --ref "$SOURCE_REF" --dest "$DEST" --metadata "$META" --purpose "$TASK"
-            fi
-          elif [[ "$SOURCE_MODE" == "generated" ]]; then
-            if [[ -z "$GENERATED_FILES_JSON" ]]; then
-              echo "Jarvis did not provide generated source files. Re-run the request through /build or choose From zero." >&2
-              exit 2
-            fi
-            case "$TASK" in
-              android-app|module-zip)
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
-                ;;
-              zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
-                ;;
-              kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
-                python3 scripts/write_generated_files.py --json "$GENERATED_FILES_JSON" --output "$DEST" --task "$TASK"
-                ;;
-              kernel)
-                echo "A device-specific kernel cannot be generated from zero source. Supply the device kernel source, or choose From zero for a generic upstream ARM64 Linux build." >&2
-                exit 2
-                ;;
-              *)
-                echo "Generated source mode is not supported for this target." >&2
-                exit 2
-                ;;
-            esac
-          elif [[ "$SOURCE_MODE" == "from-zero" ]]; then
-            if [[ "$TASK" == "auto" ]]; then
-              echo "Choose the project type when starting from zero: Android app, Kernel, Zygisk, KPM or Module ZIP." >&2
-              exit 2
-            fi
-            case "$TASK" in
-              android-app|module-zip)
-                python3 scripts/scaffold_from_zero.py --task "$TASK" --brief "$PROJECT_BRIEF" --output "$DEST"
-                ;;
-              kernel)
-                # A device profile is a hardware/provider mapping, not a kernel
-                # version pin. Resolve its current upstream branch on every run.
-                PROFILE_REPORT="$RUNNER_TEMP/profile-source-discovery.json"
-                PROFILE_EMPTY_REPORT="$RUNNER_TEMP/profile-empty-rom-report.json"
-                printf '%s\n' '{"kernel_release_candidates":[],"kernel_candidates":[]}' > "$PROFILE_EMPTY_REPORT"
-                python3 scripts/discover_kernel_source.py \
-                  --report "$PROFILE_EMPTY_REPORT" \
-                  --profile config/device-profiles.json \
-                  --device "$DEVICE" \
-                  --output "$PROFILE_REPORT"
-                PROFILE_URL="$(python3 - "$PROFILE_REPORT" <<'PY'
-          import json,sys
-          try:
-              data=json.load(open(sys.argv[1],encoding="utf-8"))
-              print((data.get("recommended_source") or {}).get("repository",""))
-          except Exception:
-              print("")
-          PY
-          )"
-                PROFILE_REF="$(python3 - "$PROFILE_REPORT" <<'PY'
-          import json,sys
-          try:
-              data=json.load(open(sys.argv[1],encoding="utf-8"))
-              print((data.get("recommended_source") or {}).get("ref",""))
-          except Exception:
-              print("")
-          PY
-          )"
-                if [[ -n "$PROFILE_URL" ]]; then
-                  echo "Resolved the live device kernel provider for $DEVICE: $PROFILE_URL ($PROFILE_REF)"
-                  python3 scripts/fetch_source.py --url "$PROFILE_URL" --ref "$PROFILE_REF" --dest "$DEST" --metadata "$META" --purpose kernel
-                  python3 - "$META" "$PROFILE_REPORT" config/device-profiles.json "$DEVICE" <<'PY'
-          import json,pathlib,re,sys
-          meta_path=pathlib.Path(sys.argv[1])
-          meta=json.loads(meta_path.read_text(encoding="utf-8"))
-          discovery=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
-          profiles=json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
-          wanted=re.sub(r"[^a-z0-9]+","",sys.argv[4].lower())
-          chosen=discovery.get("recommended_source") or {}
-          meta["source_discovery"]=chosen
-          meta["source_resolution"]=chosen
-          meta["source_resolution_status"]=discovery.get("status","unresolved")
-          meta["source_org"]=chosen.get("source_org","")
-          for key,profile in profiles.get("devices",{}).items():
-              names=[key,profile.get("codename",""),*profile.get("aliases",[])]
-              if any(re.sub(r"[^a-z0-9]+","",str(name).lower())==wanted for name in names):
-                  meta["device_build_profile"]=profile.get("build",{})
-                  meta["device_build_profile"]["device_codename"]=profile.get("codename",key)
-                  meta["device_hardware_profile"]=profile.get("hardware",{})
-                  meta["device_profile_version_pinned"]=False
-                  break
-          meta_path.write_text(json.dumps(meta,indent=2),encoding="utf-8")
-          PY
-                else
-                  # Keep the generic kernel.org route only for devices without
-                  # a configured hardware source provider.
-                  if [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+([.][0-9]+)?$ ]]; then
-                    echo "No live device source provider was found for $DEVICE. A generic kernel requires a version such as 6.12.15." >&2
-                    exit 2
-                  fi
-                  MAJOR="${KERNEL_VERSION%%.*}"
-                  URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
-                  python3 scripts/fetch_source.py --url "$URL" --dest "$DEST" --metadata "$META" --purpose kernel
-                fi
-                printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
-                ;;
-              zygisk)
-                python3 scripts/fetch_source.py --url "https://github.com/topjohnwu/zygisk-module-sample.git" --dest "$DEST" --metadata "$META" --purpose zygisk
-                printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
-                ;;
-              kpm)
-                python3 scripts/fetch_source.py --url "https://github.com/bmax121/KernelPatch.git" --dest "$DEST" --metadata "$META" --purpose kpm
-                printf '%s\n' "$PROJECT_BRIEF" > "$DEST/JARVIS-PROJECT-BRIEF.txt"
-                ;;
-              *)
-                echo "Unsupported from-zero project type." >&2
-                exit 2
-                ;;
-            esac
-          else
-            echo "Unknown source mode." >&2
-            exit 2
-          fi
-
-          if [[ "$TASK" == "kernel" && -n "$SOURCE_URL" && -n "$ROM_INPUT_URL" ]]; then
-            ROM_CACHE_DIR="$RUNNER_TEMP/rom-cache-input"
-            mkdir -p "$ROM_CACHE_DIR"
-            python3 scripts/fetch_source.py --url "$ROM_INPUT_URL" --dest "$ROM_CACHE_DIR/source" --metadata "$ROM_CACHE_DIR/metadata.json" --purpose kernel
-            ROM_CACHE_KIND="$(python3 - "$ROM_CACHE_DIR/metadata.json" <<'PY'
-          import json,sys
-          try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("source_kind",""))
-          except Exception: print("")
-          PY
-          )"
-            if [[ "$ROM_CACHE_KIND" != "rom-package" || ! -d "$ROM_CACHE_DIR/source/rom-reference" ]]; then
-              echo "The separately selected ROM input is not a valid saved Jarvis ROM cache." >&2
-              exit 2
-            fi
-            mkdir -p "$DEST/rom-reference"
-            cp -a "$ROM_CACHE_DIR/source/rom-reference/." "$DEST/rom-reference/"
-            python3 - "$META" "$ROM_CACHE_DIR/metadata.json" <<'PY'
-          import json,pathlib,sys
-          target=pathlib.Path(sys.argv[1]); cache=pathlib.Path(sys.argv[2])
-          meta=json.loads(target.read_text(encoding="utf-8"))
-          meta["selected_rom_cache"]=json.loads(cache.read_text(encoding="utf-8"))
-          target.write_text(json.dumps(meta,indent=2),encoding="utf-8")
-          PY
-            echo "Merged saved ROM cache into the selected kernel source workspace without replacing the source tree."
-          fi
-
-          mkdir -p "$RUNNER_TEMP/prep-reports/root-manager-artifacts"
-          if [[ "$TASK" == "kernel" && ( -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ) ]]; then
-            mkdir -p "$DEST/rom-reference" "$RUNNER_TEMP/prep-reports"
-            fetch_reference_image() {
-              local label="$1"
-              local url="$2"
-              local expected="$3"
-              local output="$DEST/rom-reference/${label}.img"
-              local work="$RUNNER_TEMP/image-intake-${label}"
-              mkdir -p "$work"
-              python3 scripts/fetch_source.py --url "$url" --dest "$work/source" \
-                --metadata "$work/metadata.json" --raw-output "$output" --purpose kernel \
-                --max-bytes 536870912
-              python3 - "$output" "$expected" "$label" "$RUNNER_TEMP/prep-reports/$label-image.json" <<'PY'
+                if [[ "$TASK" == "kernel" ]]; then
+            mkdir -p "$RUNNER_TEMP/prep-reports"
+            if [[ -n "$BOOT_IMAGE_URL" || -n "$INIT_BOOT_IMAGE_URL" ]]; then
+              mkdir -p "$DEST/rom-reference"
+              fetch_reference_image() {
+                local label="$1"
+                local url="$2"
+                local expected="$3"
+                local output="$DEST/rom-reference/\${label}.img"
+                local work="$RUNNER_TEMP/image-intake-\${label}"
+                mkdir -p "$work"
+                python3 scripts/fetch_source.py --url "$url" --dest "$work/source" \
+                  --metadata "$work/metadata.json" --raw-output "$output" --purpose kernel \
+                  --max-bytes 536870912
+                python3 - "$output" "$expected" "$label" "$RUNNER_TEMP/prep-reports/$label-image.json" <<'PY'
           import hashlib,json,pathlib,sys
           path=pathlib.Path(sys.argv[1]); expected=sys.argv[2].encode(); label=sys.argv[3]
           with path.open("rb") as f: header=f.read(len(expected))
@@ -473,10 +316,14 @@ jobs:
           pathlib.Path(sys.argv[4]).write_text(json.dumps(report,indent=2),encoding="utf-8")
           print(json.dumps(report,indent=2))
           PY
-              python3 scripts/kernel_image_intake.py --image "$output" --expected-role "$label" --report "$RUNNER_TEMP/prep-reports/$label-image-layout.json"
-            }
-            if [[ -n "$BOOT_IMAGE_URL" ]]; then fetch_reference_image "boot" "$BOOT_IMAGE_URL" "ANDROID!"; fi
-            if [[ -n "$INIT_BOOT_IMAGE_URL" ]]; then fetch_reference_image "init_boot" "$INIT_BOOT_IMAGE_URL" "ANDROID!"; fi
+                python3 scripts/kernel_image_intake.py --image "$output" --expected-role "$label" --report "$RUNNER_TEMP/prep-reports/$label-image-layout.json"
+              }
+              if [[ -n "$BOOT_IMAGE_URL" ]]; then fetch_reference_image "boot" "$BOOT_IMAGE_URL" "ANDROID!"; fi
+              if [[ -n "$INIT_BOOT_IMAGE_URL" ]]; then fetch_reference_image "init_boot" "$INIT_BOOT_IMAGE_URL" "ANDROID!"; fi
+            fi
+
+            # Also inspect boot/init_boot references automatically discovered
+            # beside a moving SourceForge ROM release.
             if [[ -d "$DEST/rom-reference" ]]; then
               for image_file in "$DEST"/rom-reference/*.img; do
                 [[ -f "$image_file" ]] || continue
