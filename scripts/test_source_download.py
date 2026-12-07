@@ -121,8 +121,113 @@ def test_redirect_resolution_precedes_single_asset_transfer():
         assert target.read_bytes() == payload
 
 
+def test_zeroone_track_selects_newest_version_and_same_folder_images():
+    releases = [
+        {
+            "name": "ZeroOne-v17-20261203-onyx-OFFICIAL-a1b9db0bcd.zip",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261203/ZeroOne-v17-20261203-onyx-OFFICIAL-a1b9db0bcd.zip",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261203/ZeroOne-v17-20261203-onyx-OFFICIAL-a1b9db0bcd.zip/download",
+            "pub_date": "Sun, 06 Dec 2026 08:00:00 +0000",
+        },
+        {
+            "name": "ZeroOne-v17-20261206-onyx-OFFICIAL-4919f6ea96.zip",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261206/ZeroOne-v17-20261206-onyx-OFFICIAL-4919f6ea96.zip",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261206/ZeroOne-v17-20261206-onyx-OFFICIAL-4919f6ea96.zip/download",
+            "pub_date": "Mon, 07 Dec 2026 03:00:00 +0000",
+        },
+        {
+            "name": "ZeroOne-v18-20261207-onyx-OFFICIAL-f18e123456.zip",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/ZeroOne-v18-20261207-onyx-OFFICIAL-f18e123456.zip",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/ZeroOne-v18-20261207-onyx-OFFICIAL-f18e123456.zip/download",
+            "pub_date": "Tue, 08 Dec 2026 03:00:00 +0000",
+        },
+        {
+            "name": "boot-20261207.img",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/boot-20261207.img",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/boot-20261207.img/download",
+            "pub_date": "Tue, 08 Dec 2026 02:00:00 +0000",
+        },
+        {
+            "name": "init_boot-20261207.img",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/init_boot-20261207.img",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/init_boot-20261207.img/download",
+            "pub_date": "Tue, 08 Dec 2026 02:01:00 +0000",
+        },
+        {
+            "name": "init_boot-20261206.img",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261206/init_boot-20261206.img",
+            "url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261206/init_boot-20261206.img/download",
+            "pub_date": "Mon, 07 Dec 2026 02:00:00 +0000",
+        },
+    ]
+    selected = fetch.resolve_latest_zeroone_release(
+        releases, "/projects/fakhrads-builds/files/onyx/ZeroOne"
+    )
+    assert selected["rom_version"] == "v18", selected
+    assert selected["build_date"] == "20261207", selected
+    assert selected["package_name"] == "ZeroOne-v18-20261207-onyx-OFFICIAL-f18e123456.zip", selected
+    paired = {item["role"]: item["name"] for item in selected["matching_reference_assets"]}
+    assert paired == {
+        "boot": "boot-20261207.img",
+        "init_boot": "init_boot-20261207.img",
+    }, paired
+
+
+def test_zeroone_track_moves_to_new_build_within_same_rom_version():
+    releases = [
+        {
+            "name": "ZeroOne-v17-20261203-onyx-OFFICIAL-a1b9db0bcd.zip",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261203/ZeroOne-v17-20261203-onyx-OFFICIAL-a1b9db0bcd.zip",
+            "url": "https://sourceforge.net/old.zip",
+            "pub_date": "Sun, 06 Dec 2026 08:00:00 +0000",
+        },
+        {
+            "name": "ZeroOne-v17-20261206-onyx-OFFICIAL-4919f6ea96.zip",
+            "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261206/ZeroOne-v17-20261206-onyx-OFFICIAL-4919f6ea96.zip",
+            "url": "https://sourceforge.net/new.zip",
+            "pub_date": "Mon, 07 Dec 2026 03:00:00 +0000",
+        },
+    ]
+    selected = fetch.resolve_latest_zeroone_release(
+        releases, "/projects/fakhrads-builds/files/onyx/ZeroOne"
+    )
+    assert selected["rom_version"] == "v17", selected
+    assert selected["build_date"] == "20261206", selected
+    assert selected["package_url"] == "https://sourceforge.net/new.zip", selected
+
+
+def test_zeroone_track_rejects_ambiguous_latest_builds():
+    base = {
+        "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/",
+        "pub_date": "Tue, 08 Dec 2026 03:00:00 +0000",
+    }
+    files = [
+        {
+            **base,
+            "name": "ZeroOne-v18-20261207-onyx-OFFICIAL-aaaaaaaaaa.zip",
+            "url": "https://sourceforge.net/a.zip",
+            "path": base["path"] + "ZeroOne-v18-20261207-onyx-OFFICIAL-aaaaaaaaaa.zip",
+        },
+        {
+            **base,
+            "name": "ZeroOne-v18-20261207-onyx-OFFICIAL-bbbbbbbbbb.zip",
+            "url": "https://sourceforge.net/b.zip",
+            "path": base["path"] + "ZeroOne-v18-20261207-onyx-OFFICIAL-bbbbbbbbbb.zip",
+        },
+    ]
+    try:
+        fetch.resolve_latest_zeroone_release(files, "/projects/fakhrads-builds/files/onyx/ZeroOne")
+    except SystemExit as exc:
+        assert "multiple equally ranked packages" in str(exc), exc
+    else:
+        raise AssertionError("Ambiguous latest ROMs must be rejected rather than guessed.")
+
+
 if __name__ == "__main__":
     test_resume_after_read_timeout()
     test_server_ignoring_range_restarts_cleanly()
     test_redirect_resolution_precedes_single_asset_transfer()
-    print("Source download regression tests passed: resumable transfer, safe restart, single-pass redirect.")
+    test_zeroone_track_selects_newest_version_and_same_folder_images()
+    test_zeroone_track_moves_to_new_build_within_same_rom_version()
+    test_zeroone_track_rejects_ambiguous_latest_builds()
+    print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
