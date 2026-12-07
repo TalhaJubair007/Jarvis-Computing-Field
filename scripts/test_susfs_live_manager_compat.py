@@ -83,72 +83,46 @@ def main() -> None:
         if len(manager_commit) != 40:
             raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: manager fork did not resolve to an immutable SHA.")
 
-        compatibility_url, compatibility_commit = kernel_adapt.resolve_compatibility_source(discovery)
-        patch_repo = kernel_adapt.git_checkout_commit(
-            compatibility_url, compatibility_commit, root / "compatibility-patches"
+        git_status_before = run([
+            "git", "-C", str(manager_root), "status", "--porcelain",
+        ], timeout=30)
+        if git_status_before:
+            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: fresh manager checkout is unexpectedly dirty.")
+
+        result = kernel_adapt.apply_manager_compatibility_set(
+            manager_root, discovery, root / "reports"
         )
-        prefix = discovery["compatibility_source"]["patch_prefix"] + selected + "/"
-        patch_paths = [
-            item for item in discovery["compatibility_source"]
-                .get("compatibility_patch_files_by_version", {}).get(selected, [])
-            if item.startswith(prefix)
-            and item.endswith(".patch")
-            and not item.endswith("fix_50_add_susfs_in_gki-android16-6.12.patch")
-        ]
-        if not patch_paths:
-            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: no manager compatibility patches were registered.")
-
-        # Diagnose the complete patch set in order on a disposable staging copy.
-        # A conflict is recorded instead of stopping at the first file so the
-        # report shows every incompatible/already-integrated patch.
-        staging = root / "manager-patch-staging"
-        import shutil
-        shutil.copytree(
-            manager_root, staging, symlinks=True,
-            ignore=shutil.ignore_patterns(".git", ".repo", "out", "build", ".gradle")
-        )
-        patch_results = []
-        for relative in patch_paths:
-            patch_file = patch_repo / relative
-            forward = kernel_adapt.run(
-                ["patch", "--batch", "--forward", "--dry-run", "-p1", "-i", str(patch_file)],
-                cwd=staging, timeout=120
+        if result.get("status") != "native-susfs-integration-verified":
+            raise SystemExit(
+                "LIVE SUSFS PREFLIGHT FAILED: selected manager fork does not expose a complete "
+                "native SUSFS integration and is not safe for the old compatibility overlay: "
+                + json.dumps(result, indent=2)
             )
-            if forward.returncode == 0:
-                applied = kernel_adapt.run(
-                    ["patch", "--batch", "--forward", "-p1", "-i", str(patch_file)],
-                    cwd=staging, timeout=120
-                )
-                patch_results.append({
-                    "patch": relative.rsplit("/", 1)[-1],
-                    "status": "applicable-and-applied" if applied.returncode == 0 else "apply-failed",
-                    "detail": (applied.stdout + applied.stderr)[-1600:],
-                })
-                continue
 
-            reverse = kernel_adapt.run(
-                ["patch", "--batch", "--reverse", "--dry-run", "-p1", "-i", str(patch_file)],
-                cwd=staging, timeout=120
+        required_checks = {
+            "feature_kconfig", "feature_options", "kbuild_susfs_guards",
+            "early_susfs_initialization", "zygote_setuid_integration",
+            "exec_and_path_compatibility", "susfs_umount_path",
+            "selinux_batch_sid_handling", "susfs_supercall_dispatch",
+            "unified_toolkit_handler",
+        }
+        passed = set(result.get("checks", []))
+        if passed != required_checks:
+            raise SystemExit(
+                "LIVE SUSFS PREFLIGHT FAILED: native integration checks are incomplete: "
+                + json.dumps({"passed": sorted(passed), "expected": sorted(required_checks)}, indent=2)
             )
-            if reverse.returncode == 0:
-                patch_results.append({
-                    "patch": relative.rsplit("/", 1)[-1],
-                    "status": "already-applied",
-                    "detail": (reverse.stdout + reverse.stderr)[-1600:],
-                })
-            else:
-                patch_results.append({
-                    "patch": relative.rsplit("/", 1)[-1],
-                    "status": "conflict-or-partially-applied",
-                    "forward": (forward.stdout + forward.stderr)[-2000:],
-                    "reverse": (reverse.stdout + reverse.stderr)[-2000:],
-                })
 
-        conflicts = [item for item in patch_results if item["status"] in {
-            "apply-failed", "conflict-or-partially-applied"
-        }]
-        report = {
-            "result": "failed" if conflicts else "passed",
+        git_status_after = run([
+            "git", "-C", str(manager_root), "status", "--porcelain",
+        ], timeout=30)
+        if git_status_after:
+            raise SystemExit(
+                "LIVE SUSFS PREFLIGHT FAILED: native integration verification modified manager source unexpectedly."
+            )
+
+        print(json.dumps({
+            "result": "passed",
             "manager_repository": KSU_REPOSITORY,
             "manager_branch": KSU_BRANCH,
             "manager_commit": manager_commit,
@@ -158,13 +132,11 @@ def main() -> None:
             "susfs_version": selected,
             "susfs_source_commit": discovery["primary_source"]["commit"],
             "compatibility_repository": discovery["compatibility_source"]["repository"],
-            "compatibility_commit": compatibility_commit,
-            "patches": patch_results,
-        }
-        print(json.dumps(report, indent=2))
-        if conflicts:
-            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: one or more versioned manager patches conflict with the selected fork.")
-
+            "compatibility_commit": discovery["compatibility_commit"],
+            "native_integration": result,
+            "versioned_patch_overlay": "skipped because native integration was fully verified",
+            "manager_source_clean": True,
+        }, indent=2))
 
 if __name__ == "__main__":
     main()
