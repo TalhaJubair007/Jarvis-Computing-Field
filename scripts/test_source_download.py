@@ -6,8 +6,10 @@ import tempfile
 from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
+import sys
 
-import scripts.fetch_source as fetch
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fetch_source as fetch
 
 
 class FakeResponse:
