@@ -3,11 +3,13 @@
 from __future__ import annotations
 import argparse, http.client, time, bz2, gzip, hashlib, ipaddress, json, lzma, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
 DOWNLOAD_TIMEOUT = 240
 DOWNLOAD_RETRIES = 8
+SOURCEFORGE_RELEASE_SELECTION: dict = {}
 UA = "Jarvis-Universal-Builder/1.1"
 
 def die(message: str) -> None:
@@ -378,7 +380,7 @@ def sourceforge_file_candidates(files: list[dict], purpose: str) -> list[dict]:
     return candidates
 
 
-def sourceforge_rss_files(url: str) -> tuple[list[dict], str]:
+def sourceforge_rss_files(url: str, include_assets: bool = False) -> tuple[list[dict], str]:
     parsed_url = urllib.parse.urlsplit(url)
     match = re.match(r"^/projects/([^/]+)/files(?:/(.*))?/?$", urllib.parse.unquote(parsed_url.path))
     if not match:
@@ -398,17 +400,18 @@ def sourceforge_rss_files(url: str) -> tuple[list[dict], str]:
         root = ET.fromstring(data)
     except ET.ParseError:
         die("SourceForge returned a browser/login page instead of its folder RSS listing.")
+
     files, seen = [], set()
     archive_ext = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
+    reference_ext = archive_ext + (".img", ".img.xz", ".img.gz", ".img.lz4", ".sha256", ".sha256sum", ".txt")
     for item in root.iter():
         if item.tag.rsplit("}", 1)[-1].lower() != "item":
             continue
         fields = {}
         for child in item:
             key = child.tag.rsplit("}", 1)[-1].lower()
-            if key in {"title", "link", "guid"}:
+            if key in {"title", "link", "guid", "pubdate", "date"}:
                 fields[key] = (child.text or "").strip()
-        title = fields.get("title", "")
         link = fields.get("link", "") or fields.get("guid", "")
         if not link:
             continue
@@ -422,17 +425,151 @@ def sourceforge_rss_files(url: str) -> tuple[list[dict], str]:
         remote_path = urllib.parse.unquote(remote.path)
         if remote_path.endswith("/download"):
             remote_path = remote_path[:-len("/download")]
-        name = title.strip() or remote_path.rstrip("/").rsplit("/", 1)[-1]
-        if not name.lower().endswith(archive_ext):
-            name = remote_path.rstrip("/").rsplit("/", 1)[-1]
-        if not name.lower().endswith(archive_ext) or (name, remote_path) in seen:
+        name = remote_path.rstrip("/").rsplit("/", 1)[-1]
+        if not name:
+            name = fields.get("title", "").strip()
+        suffixes = reference_ext if include_assets else archive_ext
+        if not name.lower().endswith(suffixes):
+            continue
+        if (name, remote_path) in seen:
             continue
         seen.add((name, remote_path))
         download_path = remote_path.rstrip("/") + "/download"
         download_url = urllib.parse.urlunsplit((remote.scheme, remote.netloc, download_path, "", ""))
-        files.append({"name": name, "url": download_url, "text": title})
+        files.append({
+            "name": name,
+            "url": download_url,
+            "path": remote_path,
+            "text": fields.get("title", ""),
+            "pub_date": fields.get("pubdate", "") or fields.get("date", ""),
+        })
     return files, feed_url
 
+
+def _release_sort_date(value: str) -> float:
+    if not value:
+        return 0.0
+    try:
+        parsed = parsedate_to_datetime(value)
+        return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def _release_version_key(value: str) -> tuple[int, ...]:
+    parts = tuple(int(part) for part in value.split("."))
+    while len(parts) > 1 and parts[-1] == 0:
+        parts = parts[:-1]
+    return parts
+
+
+def resolve_latest_zeroone_release(files: list[dict], requested_path: str) -> dict:
+    """Pick the newest ZeroOne Onyx ROM release across version/date folders.
+
+    Selection order is ROM version, embedded build date, then SourceForge RSS
+    publication time. Equal top-ranked builds are rejected rather than guessed.
+    """
+    global SOURCEFORGE_RELEASE_SELECTION
+    SOURCEFORGE_RELEASE_SELECTION = {}
+
+    normalized_root = urllib.parse.unquote(requested_path).rstrip("/")
+    package_re = re.compile(
+        r"^ZeroOne[-_]v(?P<version>\d+(?:\.\d+)*)[-_](?P<date>20\d{6})"
+        r"[-_]onyx[-_]official(?:[-_](?P<build>[a-z0-9]+))?\.zip$",
+        re.I,
+    )
+    candidates = []
+    for item in files:
+        match = package_re.fullmatch(item["name"])
+        if not match:
+            continue
+        item_path = str(item.get("path", ""))
+        if not item_path.startswith(normalized_root + "/"):
+            continue
+        version = match.group("version")
+        build_date = match.group("date")
+        candidates.append({
+            **item,
+            "version": version,
+            "version_key": _release_version_key(version),
+            "build_date": build_date,
+            "build_id": match.group("build") or "",
+            "published_at": _release_sort_date(item.get("pub_date", "")),
+        })
+
+    if not candidates:
+        die(
+            "No dated official ZeroOne Onyx ROM package was found under the selected release track. "
+            "Use the stable SourceForge family folder (ending in /onyx/ZeroOne/), not a one-off download URL."
+        )
+
+    candidates.sort(
+        key=lambda item: (
+            item["version_key"],
+            item["build_date"],
+            item["published_at"],
+            item["name"].lower(),
+        ),
+        reverse=True,
+    )
+    best = candidates[0]
+    best_rank = (best["version_key"], best["build_date"], best["published_at"])
+    tied = [
+        item for item in candidates
+        if (item["version_key"], item["build_date"], item["published_at"]) == best_rank
+    ]
+    if len(tied) > 1:
+        die(
+            "The newest ZeroOne release has multiple equally ranked packages. "
+            "Jarvis will not guess between builds: " + ", ".join(item["name"] for item in tied[:8])
+        )
+
+    selected_folder = best["path"].rsplit("/", 1)[0]
+    assets = []
+    unresolved = []
+    for role in ("boot", "init_boot"):
+        role_re = re.compile(r"^" + re.escape(role) + r"(?:[-_].*)?\.img$", re.I)
+        role_items = [
+            item for item in files
+            if item.get("path", "").rsplit("/", 1)[0] == selected_folder
+            and role_re.fullmatch(item["name"])
+        ]
+        dated = [
+            item for item in role_items
+            if best["build_date"] in item["name"]
+        ]
+        choices = dated if dated else role_items
+        if len(choices) == 1:
+            chosen = dict(choices[0])
+            chosen["role"] = role
+            assets.append(chosen)
+        elif len(choices) > 1:
+            unresolved.append({"role": role, "candidates": [item["name"] for item in choices]})
+
+    if unresolved:
+        details = "; ".join(
+            item["role"] + ": " + ", ".join(item["candidates"])
+            for item in unresolved
+        )
+        die("The selected ZeroOne ROM has ambiguous matching boot images; no image was guessed: " + details)
+
+    SOURCEFORGE_RELEASE_SELECTION = {
+        "provider": "SourceForge",
+        "rom_family": "ZeroOne",
+        "device": "onyx",
+        "rom_version": "v" + best["version"],
+        "build_date": best["build_date"],
+        "build_id": best["build_id"],
+        "package_name": best["name"],
+        "package_path": best["path"],
+        "package_url": best["url"],
+        "matching_reference_assets": [
+            {"role": item["role"], "name": item["name"], "path": item["path"], "url": item["url"]}
+            for item in assets
+        ],
+        "selection_policy": "highest ROM version, then newest dated build, then newest SourceForge publication; sibling images must come from the exact package folder",
+    }
+    return SOURCEFORGE_RELEASE_SELECTION
 
 def sourceforge_rom_candidates(files: list[dict]) -> list[dict]:
     markers = ("derpfest", "evolution", "lineage", "crdroid", "pixelos", "rom", "aosp", "resurrection")
@@ -441,11 +578,7 @@ def sourceforge_rom_candidates(files: list[dict]) -> list[dict]:
 
 
 def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int = 2) -> str:
-    """Resolve a SourceForge directory using its project RSS listing.
-
-    A ROM ZIP may be fetched as a kernel baseline reference, but archive
-    inspection will not mistake prebuilt images for compilable source code.
-    """
+    """Resolve a SourceForge folder without pinning a dated ROM build."""
     u = urllib.parse.urlsplit(url)
     if (u.hostname or "").lower() != "sourceforge.net":
         return url
@@ -454,6 +587,28 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
         return url
     if Path(path.rstrip("/")).suffix:
         return url
+
+    is_zeroone_track = bool(
+        purpose == "kernel"
+        and re.search(r"/onyx/ZeroOne(?:/\d+)?/?$", path, re.I)
+    )
+    if is_zeroone_track:
+        files, feed = sourceforge_rss_files(url, include_assets=True)
+        selection = resolve_latest_zeroone_release(files, path.rstrip("/"))
+        print(
+            "SourceForge moving release track selected "
+            + selection["rom_version"] + " build " + selection["build_date"]
+            + ": " + selection["package_name"]
+        )
+        if selection["matching_reference_assets"]:
+            print(
+                "Matching same-folder reference images: "
+                + ", ".join(item["name"] for item in selection["matching_reference_assets"])
+            )
+        else:
+            print("No same-folder boot/init_boot files were listed; ROM-contained payload evidence will be inspected.")
+        return selection["package_url"]
+
     files, feed = sourceforge_rss_files(url)
     candidates = sourceforge_file_candidates(files, purpose)
     if purpose == "kernel" and not candidates:
@@ -475,7 +630,6 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
             ", ".join(item["name"] for item in candidates[:20]))
     visible = ", ".join(item["name"] for item in files[:24]) or "(no downloadable archives listed)"
     die("No unambiguous archive was found in the SourceForge folder. Listing: " + feed + ". Entries: " + visible)
-
 
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
     env = git_environment(url)
@@ -1043,6 +1197,42 @@ def resolve_public_download_page(url: str, purpose: str) -> str:
     return winners[0]
 
 
+
+def download_sourceforge_release_images(dest: Path) -> None:
+    """Download only boot/init_boot siblings belonging to the chosen ROM package."""
+    selection = SOURCEFORGE_RELEASE_SELECTION
+    if not selection:
+        return
+    reference = dest / "rom-reference"
+    reference.mkdir(parents=True, exist_ok=True)
+    downloaded = []
+    for item in selection.get("matching_reference_assets", []):
+        role = item["role"]
+        target = reference / (role + ".img")
+        if target.exists() and target.stat().st_size >= 100:
+            print("Keeping ROM-provided " + role + ".img; a same-folder duplicate was not downloaded.")
+            continue
+        print("Downloading " + item["name"] + " from the selected ROM's exact release folder.")
+        download_public_asset(item["url"], target, "kernel")
+        profile = classify_kernel_input(target)
+        expected = {"boot": "android-boot-image", "init_boot": "android-boot-image"}.get(role)
+        if target.stat().st_size < 100 or (expected and profile.get("format") != expected):
+            target.unlink(missing_ok=True)
+            die("The selected release's " + role + " reference image failed content validation.")
+        downloaded.append({
+            "role": role,
+            "filename": target.name,
+            "size": target.stat().st_size,
+            "sha256": sha256_file(target),
+            "source_name": item["name"],
+            "source_path": item["path"],
+        })
+    selection["downloaded_reference_assets"] = downloaded
+    report = reference / "sourceforge-release-selection.json"
+    report.write_text(json.dumps(selection, indent=2), encoding="utf-8")
+    print("Selected ROM release and matching reference image set:")
+    print(json.dumps(selection, indent=2))
+
 def main():
     global MAX_BYTES
     parser = argparse.ArgumentParser()
@@ -1107,6 +1297,7 @@ def main():
                     print("Binary input recognized and preserved. A boot/init_boot image is not compiled as source; matching source and boot layout are resolved separately.")
                 elif archive_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
                     rom_meta = preserve_rom_reference(archive, dest, archive_profile)
+                    download_sourceforge_release_images(dest)
                     revision = "rom-reference-sha256:" + sha256_file(archive)
                     kind = "rom-package"
                     label = "Android ROM package (prebuilt baseline reference)"
@@ -1129,6 +1320,10 @@ def main():
         "source_ref_requested": ref or None,
         "source_root": str(dest),
     }
+    if SOURCEFORGE_RELEASE_SELECTION:
+        data["source_release_selection"] = SOURCEFORGE_RELEASE_SELECTION
+        selection_report = metadata_path.parent / "sourceforge-release-selection.json"
+        selection_report.write_text(json.dumps(SOURCEFORGE_RELEASE_SELECTION, indent=2), encoding="utf-8")
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
     metadata_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     print(json.dumps(data, indent=2))
