@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Universal source intake for Jarvis: Git repositories and public archives."""
 from __future__ import annotations
-import argparse, bz2, gzip, hashlib, ipaddress, json, lzma, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
+import argparse, http.client, time, bz2, gzip, hashlib, ipaddress, json, lzma, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, urllib.error, urllib.parse, urllib.request, zipfile, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
+DOWNLOAD_TIMEOUT = 240
+DOWNLOAD_RETRIES = 8
 UA = "Jarvis-Universal-Builder/1.1"
 
 def die(message: str) -> None:
@@ -98,47 +100,232 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         check_public_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-def open_url(url: str, timeout: int = 90):
+def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str, str] | None = None):
     check_public_url(url)
     opener = urllib.request.build_opener(SafeRedirect())
     host = urllib.parse.urlsplit(url).hostname or ""
-    request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **request_headers(host)})
+    headers = {
+        "User-Agent": UA,
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        **request_headers(host),
+        **(extra_headers or {}),
+    }
+    request = urllib.request.Request(url, headers=headers)
     return opener.open(request, timeout=timeout)
 
-def stream_to_file(response, target: Path) -> str:
-    length = response.headers.get("Content-Length", "")
-    if length.isdigit() and int(length) > MAX_BYTES:
-        die("The source archive exceeds the remote builder's 6 GB intake limit.")
-    total = 0
-    with target.open("wb") as output:
-        while True:
-            block = response.read(1024 * 1024)
-            if not block:
-                break
-            total += len(block)
-            if total > MAX_BYTES:
+
+def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
+    """Stream an HTTP response with bounded retries and byte-range resume.
+
+    A retry is accepted only when the server confirms the exact requested
+    Content-Range. If a mirror ignores Range, the partial file is discarded
+    before reading the new full response; mixed or duplicated bytes are never
+    appended silently.
+    """
+    download_url = response.geturl()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    expected_total = None
+    filename = response.headers.get_filename() or Path(
+        urllib.parse.urlsplit(download_url).path
+    ).name or "downloaded-source"
+
+    if initial_data:
+        if len(initial_data) > MAX_BYTES:
+            die("The downloaded content exceeds the remote builder's 6 GB intake limit.")
+        target.write_bytes(initial_data)
+    elif not target.exists():
+        target.touch()
+
+    active = response
+    preserve_initial_prefix = bool(initial_data)
+    attempts = 0
+
+    while True:
+        offset = target.stat().st_size if target.exists() else 0
+        try:
+            if active is None:
+                range_headers = {"Range": f"bytes={offset}-"} if offset else {}
+                active = open_url(download_url, timeout=DOWNLOAD_TIMEOUT, extra_headers=range_headers)
+
+            status = int(getattr(active, "status", None) or active.getcode() or 200)
+            content_length_text = active.headers.get("Content-Length", "")
+            content_length = int(content_length_text) if str(content_length_text).isdigit() else None
+
+            if status == 206:
+                content_range = active.headers.get("Content-Range", "")
+                match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range.strip(), re.I)
+                if not match or int(match.group(1)) != offset or int(match.group(2)) < offset:
+                    active.close()
+                    active = None
+                    target.write_bytes(b"")
+                    expected_total = None
+                    preserve_initial_prefix = False
+                    raise ConnectionError("server returned an invalid Content-Range; restarting from byte zero")
+                range_total = None if match.group(3) == "*" else int(match.group(3))
+                if range_total is not None:
+                    if range_total > MAX_BYTES:
+                        die("The source archive exceeds the remote builder's 6 GB intake limit.")
+                    if expected_total is not None and expected_total != range_total:
+                        active.close()
+                        active = None
+                        target.write_bytes(b"")
+                        expected_total = None
+                        preserve_initial_prefix = False
+                        raise ConnectionError("download mirror changed the asset size; restarting safely")
+                    expected_total = range_total
+            elif status == 200:
+                # A server that ignores Range is sending the whole object.
+                # Truncate stale partial data before accepting the response.
+                if offset and not preserve_initial_prefix:
+                    target.write_bytes(b"")
+                    offset = 0
+                    expected_total = None
+                if content_length is not None:
+                    if content_length > MAX_BYTES:
+                        die("The source archive exceeds the remote builder's 6 GB intake limit.")
+                    if expected_total is not None and expected_total != content_length:
+                        expected_total = None
+                    expected_total = content_length
+            else:
+                raise ConnectionError(f"unexpected download HTTP status {status}")
+
+            if expected_total is not None and expected_total > MAX_BYTES:
                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
-            output.write(block)
-    if total < 100:
-        die("The downloaded content is empty or too small to be a source archive.")
-    return response.headers.get_filename() or Path(urllib.parse.urlsplit(response.geturl()).path).name or "downloaded-source"
+
+            expected_body_bytes = content_length
+            if preserve_initial_prefix and status == 200 and content_length is not None:
+                if len(initial_data) > content_length:
+                    die("The download response length is smaller than its inspected prefix.")
+                expected_body_bytes = content_length - len(initial_data)
+
+            received = 0
+            with target.open("ab" if offset else "wb") as output:
+                while True:
+                    try:
+                        block = active.read(1024 * 1024)
+                    except http.client.IncompleteRead as exc:
+                        if exc.partial:
+                            received += len(exc.partial)
+                            if offset + received > MAX_BYTES:
+                                die("The source archive exceeds the remote builder's 6 GB intake limit.")
+                            output.write(exc.partial)
+                            output.flush()
+                        raise ConnectionError("server closed the response before the declared body was complete") from exc
+                    if not block:
+                        break
+                    received += len(block)
+                    if offset + received > MAX_BYTES:
+                        die("The source archive exceeds the remote builder's 6 GB intake limit.")
+                    output.write(block)
+                    output.flush()
+
+            if expected_body_bytes is not None and received != expected_body_bytes:
+                raise ConnectionError(
+                    f"incomplete response body ({received} of {expected_body_bytes} bytes received)"
+                )
+
+            actual_size = target.stat().st_size
+            if expected_total is not None and actual_size != expected_total:
+                raise ConnectionError(
+                    f"incomplete download ({actual_size} of {expected_total} bytes received)"
+                )
+            if actual_size < 100:
+                die("The downloaded content is empty or too small to be a source archive.")
+            return filename
+
+        except urllib.error.HTTPError as exc:
+            try:
+                exc.close()
+            except Exception:
+                pass
+            range_total = None
+            content_range = exc.headers.get("Content-Range", "") if exc.headers else ""
+            match = re.fullmatch(r"bytes\s+\*/(\d+)", content_range.strip(), re.I)
+            if match:
+                range_total = int(match.group(1))
+            if exc.code == 416 and offset >= 100 and (
+                (expected_total is not None and offset == expected_total) or
+                (range_total is not None and offset == range_total)
+            ):
+                return filename
+            if exc.code not in {408, 425, 429, 500, 502, 503, 504} and exc.code != 416:
+                die(f"The download server returned HTTP {exc.code}.")
+            if exc.code == 416 and offset:
+                target.write_bytes(b"")
+                expected_total = None
+                preserve_initial_prefix = False
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError,
+                http.client.HTTPException, ConnectionError) as exc:
+            if active is not None:
+                try:
+                    active.close()
+                except Exception:
+                    pass
+            active = None
+            preserve_initial_prefix = False
+            retained = target.stat().st_size if target.exists() else 0
+            if retained > MAX_BYTES:
+                die("The source archive exceeds the remote builder's 6 GB intake limit.")
+            if expected_total is not None and retained > expected_total:
+                target.write_bytes(b"")
+                retained = 0
+                expected_total = None
+
+            attempts += 1
+            if attempts > DOWNLOAD_RETRIES:
+                die(
+                    f"Download interrupted after {DOWNLOAD_RETRIES} resume attempts; "
+                    f"{retained / (1024 * 1024):.1f} MiB were retained. Last error: {exc}"
+                )
+            print(
+                f"Download interrupted ({exc}); retaining {retained / (1024 * 1024):.1f} MiB "
+                f"and retrying with HTTP Range ({attempts}/{DOWNLOAD_RETRIES})."
+            )
+            time.sleep(min(2 * attempts, 10))
+        finally:
+            preserve_initial_prefix = False
+
+
+def download_url_to_file(url: str, target: Path) -> str:
+    """Open a public URL with bounded retries, then stream it resumably."""
+    last_error = None
+    for attempt in range(DOWNLOAD_RETRIES + 1):
+        try:
+            with open_url(url, timeout=DOWNLOAD_TIMEOUT) as response:
+                return stream_to_file(response, target)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {408, 425, 429, 500, 502, 503, 504}:
+                die(f"The download server returned HTTP {exc.code}.")
+            last_error = exc
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError,
+                http.client.HTTPException) as exc:
+            last_error = exc
+        if attempt >= DOWNLOAD_RETRIES:
+            die(f"Could not connect to the download host after {DOWNLOAD_RETRIES} retries: {last_error}")
+        print(f"Download connection failed ({last_error}); retrying ({attempt + 1}/{DOWNLOAD_RETRIES}).")
+        time.sleep(min(2 * (attempt + 1), 10))
+    die("Download failed unexpectedly.")
+
+
+def download_public_asset(url: str, target: Path, purpose: str) -> str:
+    """Resolve a public page once, then download its final asset exactly once."""
+    download_url = resolve_mediafire(normalize_download_url(url))
+    host = (urllib.parse.urlsplit(download_url).hostname or "").lower()
+    if "drive.google.com" in host:
+        return google_drive_download(download_url, target)
+
+    resolved_url = resolve_public_download_page(download_url, purpose)
+    if resolved_url != download_url:
+        print("Public page resolved to a direct asset URL; downloading that asset once.")
+    return download_url_to_file(resolved_url, target)
 
 def google_drive_download(url: str, target: Path) -> str:
     with open_url(url) as response:
         data = response.read(3 * 1024 * 1024)
         final_url = response.geturl()
         if "text/html" not in response.headers.get("Content-Type", "").lower():
-            with target.open("wb") as output:
-                output.write(data)
-                total = len(data)
-                while True:
-                    block = response.read(1024 * 1024)
-                    if not block:
-                        break
-                    total += len(block)
-                    if total > MAX_BYTES:
-                        die("The Google Drive file exceeds the 6 GB intake limit.")
-                    output.write(block)
+            stream_to_file(response, target, initial_data=data)
             return "Google Drive public download"
     html = data.decode("utf-8", "ignore")
     match = re.search(r"""confirm=([0-9A-Za-z_-]+)""", html)
@@ -150,8 +337,7 @@ def google_drive_download(url: str, target: Path) -> str:
     query = urllib.parse.parse_qs(parsed.query)
     query["confirm"] = [match.group(1)]
     next_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(query, doseq=True), ""))
-    with open_url(next_url) as response:
-        return stream_to_file(response, target)
+    return download_url_to_file(next_url, target)
 
 def resolve_mediafire(url: str) -> str:
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -885,19 +1071,7 @@ def main():
         os.close(fd)
         temp_file = Path(temp_name)
         try:
-            if "drive.google.com" in (urllib.parse.urlsplit(download_url).hostname or ""):
-                label = google_drive_download(download_url, temp_file)
-            else:
-                with open_url(download_url) as response:
-                    label = stream_to_file(response, temp_file)
-            resolved_page = resolve_public_download_page(download_url, args.purpose)
-            if resolved_page != download_url:
-                print("Public page resolved to a direct image/file asset.")
-                if "drive.google.com" in (urllib.parse.urlsplit(resolved_page).hostname or ""):
-                    label = google_drive_download(resolved_page, temp_file)
-                else:
-                    with open_url(resolved_page) as response:
-                        label = stream_to_file(response, temp_file)
+            label = download_public_asset(original, temp_file, args.purpose)
             raw_output = Path(args.raw_output).resolve()
             raw_output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(temp_file, raw_output)
@@ -921,16 +1095,7 @@ def main():
             os.close(fd)
             archive = Path(temp_name)
             try:
-                if "drive.google.com" in (urllib.parse.urlsplit(download_url).hostname or ""):
-                    label = google_drive_download(download_url, archive)
-                else:
-                    with open_url(download_url) as response:
-                        label = stream_to_file(response, archive)
-                resolved_page = resolve_public_download_page(download_url, args.purpose)
-                if resolved_page != download_url:
-                    print("Public page resolved to a direct asset URL.")
-                    with open_url(resolved_page) as response:
-                        label = stream_to_file(response, archive)
+                label = download_public_asset(source_url, archive, args.purpose)
                 archive_profile = inspect_archive_profile(archive)
                 raw_profile = classify_kernel_input(archive)
                 if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
