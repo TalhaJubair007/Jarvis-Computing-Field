@@ -447,7 +447,7 @@ class RelaySelfTests(unittest.TestCase):
 
     def test_request_file_detection_uses_git_diff(self) -> None:
         path = f"{REQUEST_PREFIX}request-6c5d2448-bb38-48a8-8721-76940ef4fbcd.json"
-        with patch(__name__ + "._run_git", return_value=f"M\\t{path}"):
+        with patch(__name__ + "._run_git", return_value=f"M{chr(9)}{path}"):
             found = _changed_request_paths({"before": "1" * 40, "commits": []}, "2" * 40)
         self.assertEqual(found, [path])
 
