@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "request_id": "a11a4d4d-0b45-4d6a-88d8-95e07a5c5c31",
+  "workflow": "jarvis-universal-builder.yml",
+  "ref": "main",
+  "inputs": {
+    "task": "kernel",
+    "source_mode": "source",
+    "source_url": "https://sourceforge.net/projects/fakhrads-builds/files/onyx/ZeroOne/",
+    "rom_input_url": "",
+    "generated_files_json": "",
+    "source_ref": "",
+    "project_brief": "",
+    "mode": "build",
+    "device": "onyx",
+    "target": "",
+    "abis": "arm64-v8a",
+    "kernel_version": "6.12",
+    "root_manager": "kernelsu-next",
+    "root_manager_url": "",
+    "root_manager_ref": "",
+    "root_manager_mode": "ci-latest",
+    "root_manager_variant": "spoofed",
+    "susfs_requested": true,
+    "susfs_version": "latest",
+    "susfs_android_version": "",
+    "susfs_userspace_version": "latest",
+    "susfs_profile": "all",
+    "susfs_features": "",
+    "susfs_package_userspace": true,
+    "kernel_reference_json": "{}"
+  }
+}
