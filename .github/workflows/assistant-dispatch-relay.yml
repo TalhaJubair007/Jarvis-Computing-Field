@@ -1,5 +1,5 @@
 name: Assistant Workflow Dispatch Relay
-run-name: "Assistant dispatch relay · \${{ github.run_number }}"
+run-name: "Assistant dispatch relay · ${{ github.run_number }}"
 
 on:
   push:
@@ -36,9 +36,9 @@ jobs:
 
       - name: Consume and dispatch approved request
         env:
-          GITHUB_TOKEN: \${{ github.token }}
-          GITHUB_API_URL: \${{ github.api_url }}
-          GITHUB_REPOSITORY: \${{ github.repository }}
-          GITHUB_EVENT_PATH: \${{ github.event_path }}
-          GITHUB_SHA: \${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          GITHUB_SHA: ${{ github.sha }}
         run: python scripts/assistant_dispatch_relay.py
