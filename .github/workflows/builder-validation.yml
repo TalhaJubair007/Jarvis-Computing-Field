@@ -20,6 +20,8 @@ jobs:
           python-version: "3.12"
       - name: Compile Python helper scripts
         run: python -m py_compile scripts/*.py
+      - name: Validate single-pass and resumable source downloads
+        run: python scripts/test_source_download.py
       - name: Validate all GitHub Actions workflow YAML
         run: |
           python -m pip install --disable-pip-version-check pyyaml
