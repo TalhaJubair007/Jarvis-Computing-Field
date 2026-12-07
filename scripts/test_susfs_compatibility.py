@@ -193,7 +193,7 @@ def test_native_susfs_manager_is_verified_and_old_overlay_is_skipped():
                 manager, discovery_report(), root / "reports"
             )
         assert result["status"] == "native-susfs-integration-verified", result
-        assert len(result["checks"]) == 9, result
+        assert len(result["checks"]) == 10, result
         assert result["changed_manager_files"] == [], result
         assert result["patches"] == [], result
 
