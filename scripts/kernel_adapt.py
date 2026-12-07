@@ -318,18 +318,37 @@ def manager_repository_root(current: dict) -> Path:
     die("The active root manager is not backed by a verifiable source checkout. SUSFS manager patches cannot be applied safely to an opaque embedded directory.")
 
 
+def resolve_compatibility_source(discovery: dict) -> tuple[str, str]:
+    """Resolve the immutable compatibility-patch repository commit across report schemas.
+
+    New reports expose compatibility_commit at the top level; older reports
+    stored the same GitHub tree HEAD as compatibility_source.commit.
+    """
+    source=discovery.get("compatibility_source")
+    if not isinstance(source,dict):
+        die("SUSFS discovery report has no compatibility_source object.")
+    repository=str(source.get("repository") or "").strip()
+    commit=str(discovery.get("compatibility_commit") or source.get("commit") or "").strip().lower()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repository):
+        die("SUSFS compatibility repository name is missing or invalid.")
+    if not re.fullmatch(r"[0-9a-f]{40}",commit):
+        die("SUSFS compatibility repository did not resolve to a full immutable Git commit. The manager patch set was not applied.")
+    return "https://github.com/"+repository+".git",commit
+
+
 def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_root: Path) -> dict:
     selected=discovery["selected_version"]
-    prefix=discovery["compatibility_source"]["patch_prefix"]+selected+"/"
-    paths=discovery["compatibility_source"].get("compatibility_patch_files_by_version",{}).get(selected,[])
+    source=discovery["compatibility_source"]
+    prefix=source["patch_prefix"]+selected+"/"
+    paths=source.get("compatibility_patch_files_by_version",{}).get(selected,[])
     manager_patches=[p for p in paths if p.startswith(prefix) and p.endswith(".patch")
                      and not p.endswith("fix_50_add_susfs_in_gki-android16-6.12.patch")]
     if not manager_patches:
         return {"status":"no-manager-fix-patches","version":selected,"message":"No manager-side patch files were registered for this version set."}
 
+    compatibility_repository,compatibility_commit=resolve_compatibility_source(discovery)
     patch_repo=report_root/"susfs-compatibility-patches"
-    git_checkout_commit("https://github.com/WildKernels/kernel_patches.git",
-                        discovery["compatibility_commit"],patch_repo)
+    git_checkout_commit(compatibility_repository,compatibility_commit,patch_repo)
     patch_files=[]
     for rel in manager_patches:
         patch_file=patch_repo/rel
@@ -366,8 +385,8 @@ def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_
         destination.write_bytes(data)
         copied.append(rel.as_posix())
     return {"status":"applied-or-already-present","version":selected,
-            "compatibility_repository":discovery["compatibility_source"]["repository"],
-            "compatibility_commit":discovery["compatibility_commit"],
+            "compatibility_repository":source["repository"],
+            "compatibility_commit":compatibility_commit,
             "patches":states,"changed_manager_files":copied}
 
 
