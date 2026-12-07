@@ -336,7 +336,93 @@ def resolve_compatibility_source(discovery: dict) -> tuple[str, str]:
     return "https://github.com/"+repository+".git",commit
 
 
+def inspect_native_susfs_manager(manager_root: Path) -> dict:
+    """Verify an already-SUSFS-enabled KernelSU manager tree without overlaying stale patches."""
+    paths = {
+        "kconfig": manager_root / "kernel/Kconfig",
+        "kbuild": manager_root / "kernel/Kbuild",
+        "init": manager_root / "kernel/core/init.c",
+        "setuid": manager_root / "kernel/hook/setuid_hook.c",
+        "sucompat": manager_root / "kernel/feature/sucompat.c",
+        "kernel_umount": manager_root / "kernel/feature/kernel_umount.c",
+        "selinux_rules": manager_root / "kernel/selinux/rules.c",
+        "dispatch": manager_root / "kernel/supercall/dispatch.c",
+        "supercall": manager_root / "kernel/supercall/supercall.c",
+    }
+    contents = {name: read_small(path) for name, path in paths.items()}
+    kconfig = contents["kconfig"]
+    if not re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$", kconfig):
+        return {"status": "not-native-susfs", "checks": []}
+
+    checks = {
+        "feature_kconfig": bool(re.search(r"(?m)^\s*config\s+KSU_SUSFS\s*$", kconfig)),
+        "feature_options": all(re.search(r"(?m)^\s*config\s+" + symbol + r"\s*$", kconfig) for symbol in (
+            "KSU_SUSFS_SUS_PATH", "KSU_SUSFS_SUS_MOUNT", "KSU_SUSFS_SUS_KSTAT",
+            "KSU_SUSFS_SPOOF_UNAME", "KSU_SUSFS_ENABLE_LOG",
+            "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+            "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG", "KSU_SUSFS_OPEN_REDIRECT",
+            "KSU_SUSFS_SUS_MAP",
+        )),
+        "kbuild_susfs_guards": (
+            "# Hooks (excluded for SuSFS)" in contents["kbuild"]
+            and "ifneq ($(strip $(CONFIG_KSU_SUSFS)),y)" in contents["kbuild"]
+            and "SUSFS_VERSION" in contents["kbuild"]
+        ),
+        "early_susfs_initialization": (
+            "#ifdef CONFIG_KSU_SUSFS" in contents["init"]
+            and "susfs_init();" in contents["init"]
+        ),
+        "zygote_setuid_integration": (
+            "susfs_set_current_proc_no_su" in contents["setuid"]
+            and "handle_zygote_next_setresuid" in contents["setuid"]
+            and "susfs_zygote_sid" in contents["setuid"]
+        ),
+        "exec_and_path_compatibility": (
+            "ksu_handle_execveat_init" in contents["sucompat"]
+            and "ksu_handle_faccessat" in contents["sucompat"]
+            and "ksu_handle_stat" in contents["sucompat"]
+            and "ksu_compat_sulog" in contents["sucompat"]
+        ),
+        "susfs_umount_path": "#ifndef CONFIG_KSU_SUSFS" in contents["kernel_umount"],
+        "selinux_batch_sid_handling": "susfs_set_batch_sid" in contents["selinux_rules"],
+        "susfs_supercall_dispatch": (
+            "SUSFS_MAGIC" in contents["dispatch"]
+            and "CMD_SUSFS_ADD_SUS_PATH" in contents["dispatch"]
+            and "CMD_SUSFS_SET_PRIORITY_UID_FILTER" in contents["dispatch"]
+        ),
+        "unified_toolkit_handler": (
+            "ksu_handle_toolkit_reboot" in contents["dispatch"]
+            and "ksu_handle_toolkit_reboot" in contents["supercall"]
+        ),
+    }
+    missing = [name for name, passed in checks.items() if not passed]
+    if missing:
+        die(
+            "The manager declares CONFIG_KSU_SUSFS but its native integration is incomplete or unknown. "
+            "Missing verification: " + ", ".join(missing) +
+            ". Jarvis will not apply an older compatibility patch bundle over this tree."
+        )
+    return {
+        "status": "native-susfs-integration-verified",
+        "checks": sorted(checks),
+        "check_results": checks,
+        "manager_source": "manager-provided SUSFS integration",
+        "overlay_policy": "skipped-versioned-manager-patch-bundle-to-avoid-duplicating-or-conflicting-with-native-SUSFS",
+    }
+
+
 def apply_manager_compatibility_set(manager_root: Path, discovery: dict, report_root: Path) -> dict:
+    native = inspect_native_susfs_manager(manager_root)
+    if native["status"] == "native-susfs-integration-verified":
+        native.update({
+            "version": discovery["selected_version"],
+            "compatibility_repository": discovery["compatibility_source"]["repository"],
+            "compatibility_commit": resolve_compatibility_source(discovery)[1],
+            "patches": [],
+            "changed_manager_files": [],
+        })
+        return native
+
     selected=discovery["selected_version"]
     source=discovery["compatibility_source"]
     prefix=source["patch_prefix"]+selected+"/"
