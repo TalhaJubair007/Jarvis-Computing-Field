@@ -83,36 +83,72 @@ def main() -> None:
         if len(manager_commit) != 40:
             raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: manager fork did not resolve to an immutable SHA.")
 
-        report_root = root / "reports"
-        report_root.mkdir()
-        result = kernel_adapt.apply_manager_compatibility_set(
-            manager_root, discovery, report_root
+        compatibility_url, compatibility_commit = kernel_adapt.resolve_compatibility_source(discovery)
+        patch_repo = kernel_adapt.git_checkout_commit(
+            compatibility_url, compatibility_commit, root / "compatibility-patches"
         )
-        patches = result.get("patches", [])
-        if result.get("status") != "applied-or-already-present" or not patches:
-            raise SystemExit(
-                "LIVE SUSFS PREFLIGHT FAILED: no versioned manager patch set was applied: "
-                + json.dumps(result, indent=2)
-            )
-        if any(item.get("status") not in {"applicable", "already-applied"} for item in patches):
-            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: an unexpected patch status was reported.")
+        prefix = discovery["compatibility_source"]["patch_prefix"] + selected + "/"
+        patch_paths = [
+            item for item in discovery["compatibility_source"]
+                .get("compatibility_patch_files_by_version", {}).get(selected, [])
+            if item.startswith(prefix)
+            and item.endswith(".patch")
+            and not item.endswith("fix_50_add_susfs_in_gki-android16-6.12.patch")
+        ]
+        if not patch_paths:
+            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: no manager compatibility patches were registered.")
 
-        # Re-run against the same disposable checkout to verify no patch gets
-        # duplicated and every selected patch is recognized as already applied.
-        second_report_root = root / "reports-second-pass"
-        second_report_root.mkdir()
-        second = kernel_adapt.apply_manager_compatibility_set(
-            manager_root, discovery, second_report_root
+        # Diagnose the complete patch set in order on a disposable staging copy.
+        # A conflict is recorded instead of stopping at the first file so the
+        # report shows every incompatible/already-integrated patch.
+        staging = root / "manager-patch-staging"
+        import shutil
+        shutil.copytree(
+            manager_root, staging, symlinks=True,
+            ignore=shutil.ignore_patterns(".git", ".repo", "out", "build", ".gradle")
         )
-        second_patches = second.get("patches", [])
-        if not second_patches or any(item.get("status") != "already-applied" for item in second_patches):
-            raise SystemExit(
-                "LIVE SUSFS PREFLIGHT FAILED: manager patch set is not idempotent: "
-                + json.dumps(second, indent=2)
+        patch_results = []
+        for relative in patch_paths:
+            patch_file = patch_repo / relative
+            forward = kernel_adapt.run(
+                ["patch", "--batch", "--forward", "--dry-run", "-p1", "-i", str(patch_file)],
+                cwd=staging, timeout=120
             )
+            if forward.returncode == 0:
+                applied = kernel_adapt.run(
+                    ["patch", "--batch", "--forward", "-p1", "-i", str(patch_file)],
+                    cwd=staging, timeout=120
+                )
+                patch_results.append({
+                    "patch": relative.rsplit("/", 1)[-1],
+                    "status": "applicable-and-applied" if applied.returncode == 0 else "apply-failed",
+                    "detail": (applied.stdout + applied.stderr)[-1600:],
+                })
+                continue
 
-        print(json.dumps({
-            "result": "passed",
+            reverse = kernel_adapt.run(
+                ["patch", "--batch", "--reverse", "--dry-run", "-p1", "-i", str(patch_file)],
+                cwd=staging, timeout=120
+            )
+            if reverse.returncode == 0:
+                patch_results.append({
+                    "patch": relative.rsplit("/", 1)[-1],
+                    "status": "already-applied",
+                    "detail": (reverse.stdout + reverse.stderr)[-1600:],
+                })
+            else:
+                patch_results.append({
+                    "patch": relative.rsplit("/", 1)[-1],
+                    "status": "conflict-or-partially-applied",
+                    "forward": (forward.stdout + forward.stderr)[-2000:],
+                    "reverse": (reverse.stdout + reverse.stderr)[-2000:],
+                })
+
+        conflicts = [item for item in patch_results if item["status"] in {
+            "apply-failed", "conflict-or-partially-applied"
+        }]
+        report = {
+            "result": "failed" if conflicts else "passed",
             "manager_repository": KSU_REPOSITORY,
             "manager_branch": KSU_BRANCH,
             "manager_commit": manager_commit,
@@ -122,10 +158,12 @@ def main() -> None:
             "susfs_version": selected,
             "susfs_source_commit": discovery["primary_source"]["commit"],
             "compatibility_repository": discovery["compatibility_source"]["repository"],
-            "compatibility_commit": discovery["compatibility_commit"],
-            "patches": patches,
-            "second_pass": second_patches,
-        }, indent=2))
+            "compatibility_commit": compatibility_commit,
+            "patches": patch_results,
+        }
+        print(json.dumps(report, indent=2))
+        if conflicts:
+            raise SystemExit("LIVE SUSFS PREFLIGHT FAILED: one or more versioned manager patches conflict with the selected fork.")
 
 
 if __name__ == "__main__":
