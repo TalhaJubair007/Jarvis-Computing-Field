@@ -10,6 +10,7 @@ import subprocess
 import sys
 import unittest
 import uuid
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -270,7 +271,19 @@ def _changed_request_paths(event: dict[str, Any], after: str) -> list[str]:
                 if len(columns) >= 2 and columns[0] in {"A", "M"}:
                     candidates.add(columns[-1])
         except subprocess.CalledProcessError:
-            # Push payload is a fallback when the before commit is not available.
+            # Fall back to the checked-out commit and webhook payload below.
+            pass
+    # A shallow checkout cannot compare the push's before SHA. Inspect the pushed
+    # commit itself as a safe fallback; full-history checkout is also enabled in
+    # the relay workflow so multi-commit pushes are handled by the diff above.
+    if not candidates:
+        try:
+            latest = _run_git("show", "--name-status", "--format=", after, "--", REQUEST_PREFIX)
+            for line in latest.splitlines():
+                columns = line.split("\t")
+                if len(columns) >= 2 and columns[0] in {"A", "M"}:
+                    candidates.add(columns[-1])
+        except subprocess.CalledProcessError:
             pass
     for commit in event.get("commits", []) or []:
         if not isinstance(commit, dict):
@@ -431,6 +444,12 @@ class RelaySelfTests(unittest.TestCase):
         request = {"version": 1, "request_id": request_id, "workflow": "validate.yml", "ref": "dev", "inputs": {}}
         with self.assertRaises(RelayError):
             validate_request(request, f"{REQUEST_PREFIX}request-{request_id}.json", self.root)
+
+    def test_request_file_detection_uses_git_diff(self) -> None:
+        path = f"{REQUEST_PREFIX}request-6c5d2448-bb38-48a8-8721-76940ef4fbcd.json"
+        with patch(__name__ + "._run_git", return_value=f"M\\t{path}"):
+            found = _changed_request_paths({"before": "1" * 40, "commits": []}, "2" * 40)
+        self.assertEqual(found, [path])
 
 
 def main() -> int:
