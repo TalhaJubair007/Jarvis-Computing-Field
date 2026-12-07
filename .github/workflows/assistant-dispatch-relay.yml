@@ -1,0 +1,44 @@
+name: Assistant Workflow Dispatch Relay
+run-name: "Assistant dispatch relay · \${{ github.run_number }}"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/dispatch-requests/*.json"
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  relay:
+    if: github.repository == 'TalhaJubair007/Jarvis-Computing-Field' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the exact request commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the workflow schema parser
+        run: python -m pip install --disable-pip-version-check pyyaml
+
+      - name: Self-test dispatch validation
+        run: python scripts/assistant_dispatch_relay.py --self-test
+
+      - name: Consume and dispatch approved request
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+          GITHUB_API_URL: \${{ github.api_url }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          GITHUB_EVENT_PATH: \${{ github.event_path }}
+          GITHUB_SHA: \${{ github.sha }}
+        run: python scripts/assistant_dispatch_relay.py
