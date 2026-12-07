@@ -24,6 +24,7 @@ MAX_REQUEST_BYTES = 65_535
 MAX_INPUT_PROPERTIES = 25
 MAX_STRING_LENGTH = 60_000
 DEFAULT_BRANCH = "main"
+ALLOWED_REQUEST_ACTORS = {"TalhaJubair007"}
 
 # Explicitly allowlisted entry points. Reusable workflow_call-only files are not
 # dispatchable through this bridge. The workflow YAML remains the source of truth
@@ -295,6 +296,13 @@ def _changed_request_paths(event: dict[str, Any], after: str) -> list[str]:
     return sorted(path for path in candidates if REQUEST_RE.fullmatch(path))
 
 
+def is_authorized_request_actor(event: dict[str, Any]) -> bool:
+    sender = event.get("sender")
+    if not isinstance(sender, dict):
+        return False
+    return sender.get("login") in ALLOWED_REQUEST_ACTORS
+
+
 def dispatch_new_requests() -> int:
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     repository = os.environ.get("GITHUB_REPOSITORY", "")
@@ -310,6 +318,11 @@ def dispatch_new_requests() -> int:
     if not after:
         raise RelayError("GITHUB_SHA is missing")
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    if not is_authorized_request_actor(event):
+        sender = event.get("sender", {})
+        actor = sender.get("login") if isinstance(sender, dict) else None
+        print(f"Ignoring dispatch request from untrusted repository actor: {actor!r}")
+        return 0
     ref = event.get("ref", "")
     if ref != f"refs/heads/{DEFAULT_BRANCH}":
         print(f"Ignoring event on non-default branch: {ref}")
@@ -450,6 +463,11 @@ class RelaySelfTests(unittest.TestCase):
         with patch(__name__ + "._run_git", return_value=f"M{chr(9)}{path}"):
             found = _changed_request_paths({"before": "1" * 40, "commits": []}, "2" * 40)
         self.assertEqual(found, [path])
+
+    def test_only_repository_owner_can_submit_requests(self) -> None:
+        self.assertTrue(is_authorized_request_actor({"sender": {"login": "TalhaJubair007"}}))
+        self.assertFalse(is_authorized_request_actor({"sender": {"login": "untrusted-user"}}))
+        self.assertFalse(is_authorized_request_actor({}))
 
 
 def main() -> int:
