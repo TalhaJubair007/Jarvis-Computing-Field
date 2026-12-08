@@ -750,6 +750,7 @@ jobs:
           SUSFS_PACKAGE_USERSPACE: ${{ inputs.susfs_package_userspace }}
           PROJECT_BRIEF: ${{ inputs.project_brief }}
           DEVICE: ${{ inputs.device }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           PREP="$RUNNER_TEMP/kernel-build-prep"
