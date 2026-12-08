@@ -26,6 +26,33 @@ const scriptEnd = html.indexOf("</script>", scriptBodyStart);
 assert.ok(scriptEnd > scriptBodyStart, "Could not find the end of the Jarvis UI script");
 
 const browserScript = html.slice(scriptBodyStart, scriptEnd);
+
+const requiredAgentWorkspaceFeatures = [
+  "AGENT_WORKSPACE_TOOL_DEFS",
+  "workspace_inspect",
+  "workspace_read_file",
+  "workspace_create_branch",
+  "workspace_write_file",
+  "workspace_apply_patch",
+  "workspace_run_checks",
+  "workspace_check_status",
+  "workspace_open_pull_request",
+  "workspaceValidateBranch",
+  "workspaceValidatePath",
+  "workspaceApplyUnifiedPatch",
+  "toolsForTask(task,extensionRegistry)",
+  "AUTONOMOUS SOFTWARE ENGINEERING MODE",
+];
+for (const feature of requiredAgentWorkspaceFeatures) {
+  assert.ok(worker.includes(feature), "The shared Jarvis Worker must include " + feature);
+}
+assert.match(worker, /if\\s*\\(name\\s*&&\\s*name\\.startsWith\\(["']workspace_["']\\)\\)/,
+  "Workspace operations must be dispatched through the guarded workspace tool handler");
+assert.match(worker, /isToolTask\\(task\\)\\s*\\?\\s*12\\s*:/,
+  "Agent tool-calling rounds must have a larger bounded budget than ordinary chat");
+assert.match(worker, /workspaceValidateBranch/,
+  "Workspace writes must be scoped to isolated Jarvis agent branches");
+
 const requiredBrowserHelpers = [
   "inferCloudBuilderTask",
   "normalizeCloudManager",
