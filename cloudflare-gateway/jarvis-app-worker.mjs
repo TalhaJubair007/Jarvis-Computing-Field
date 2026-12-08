@@ -2556,6 +2556,170 @@ function calculator(expression) {
   const sum = () => { let v = product(); while (tokens[i] === "+" || tokens[i] === "-") { const op = tokens[i++], r = product(); v = op === "+" ? v + r : v - r; } return v; };
   const result = sum(); if (i !== tokens.length || !Number.isFinite(result) || Math.abs(result) > 1e100) throw new Error("Invalid or excessive result"); return result;
 }
+
+const AGENT_WORKSPACE_TOOL_DEFS = [
+ {type:"function",function:{name:"workspace_inspect",description:"Inspect the configured repository, base branch, permissions, latest commit and tracked file tree. Always inspect before editing.",parameters:{type:"object",properties:{branch:{type:"string"}},required:[]}}},
+ {type:"function",function:{name:"workspace_read_file",description:"Read a tracked text file. Use startLine/endLine for focused sections of large files.",parameters:{type:"object",properties:{path:{type:"string"},branch:{type:"string"},startLine:{type:"integer",minimum:1},endLine:{type:"integer",minimum:1}},required:["path"]}}},
+ {type:"function",function:{name:"workspace_create_branch",description:"Create an isolated jarvis/agent-* working branch. Never edit the configured base/default branch.",parameters:{type:"object",properties:{goal:{type:"string"},baseBranch:{type:"string"}},required:["goal"]}}},
+ {type:"function",function:{name:"workspace_write_file",description:"Create or replace a text file on a Jarvis agent branch only. Workflow, secret and signing files are protected.",parameters:{type:"object",properties:{branch:{type:"string"},path:{type:"string"},content:{type:"string"},message:{type:"string"}},required:["branch","path","content","message"]}}},
+ {type:"function",function:{name:"workspace_apply_patch",description:"Apply a unified diff to one existing file on an agent branch. Exact context is verified; mismatches are rejected.",parameters:{type:"object",properties:{branch:{type:"string"},path:{type:"string"},patch:{type:"string"},message:{type:"string"}},required:["branch","path","patch","message"]}}},
+ {type:"function",function:{name:"workspace_run_checks",description:"Dispatch an allowlisted validation workflow on an agent branch. Supported: jarvis-ui-validation.yml, builder-validation.yml, jarvis-native-android.yml. Does not deploy production.",parameters:{type:"object",properties:{branch:{type:"string"},workflow:{type:"string"}},required:["branch","workflow"]}}},
+ {type:"function",function:{name:"workspace_check_status",description:"Inspect GitHub Actions status by run ID, or list latest runs for an agent branch. Includes failed job and step names.",parameters:{type:"object",properties:{branch:{type:"string"},runId:{type:"integer"}},required:[]}}},
+ {type:"function",function:{name:"workspace_open_pull_request",description:"Open a pull request only after checks on the exact latest agent-branch commit pass. Never merge or deploy.",parameters:{type:"object",properties:{branch:{type:"string"},title:{type:"string"},summary:{type:"string"}},required:["branch","title","summary"]}}}
+];
+function toolsForTask(task, extensionRegistry={tools:[]}) {
+ const builtins=isToolTask(task)?[...TOOL_DEFS,...AGENT_WORKSPACE_TOOL_DEFS]:TOOL_DEFS;
+ return [...builtins,...(extensionRegistry.tools||[])];
+}
+function workspaceConfig(env) {
+ const config=cloudBuilderConfig(env);
+ if(!config.configured) throw new Error("Jarvis's GitHub workspace is not configured. Required: GITHUB_BUILDER_OWNER, GITHUB_BUILDER_REPO and GITHUB_BUILDER_TOKEN.");
+ return config;
+}
+function workspaceRepoPath(config) { return "/repos/"+encodeURIComponent(config.owner)+"/"+encodeURIComponent(config.repo); }
+function workspaceEncodedPath(path) { return String(path||"").split("/").map(encodeURIComponent).join("/"); }
+function workspaceValidatePath(raw,allowProtected=false) {
+ const path=String(raw||"").trim().replace(/\\/g,"/");
+ if(!path||path.length>240||path.startsWith("/")||path.split("/").some(x=>!x||x==="."||x==="..")||/[\u0000-\u001f]/.test(path)) throw new Error("Workspace path is invalid.");
+ if(!allowProtected&&(/^\.github\/workflows\//i.test(path)||/(^|\/)\.env(?:\.|$)/i.test(path)||/(^|\/)(?:secrets?|credentials?|private[-_]?keys?|signing)(?:\/|$)/i.test(path)||/\.(?:pem|key|p12|pfx|jks|keystore)$/i.test(path)||/(?:id_rsa|id_ed25519|service-account\.json|credentials\.json)$/i.test(path))) throw new Error("Jarvis agent writes are blocked for workflow, secret, credential and signing files.");
+ return path;
+}
+function workspaceValidateBranch(branch) {
+ const value=String(branch||"");
+ if(!/^jarvis\/agent-[a-z0-9][a-z0-9-]{5,100}$/i.test(value)||value.includes("..")) throw new Error("Writes are allowed only on a branch created by the Jarvis agent (jarvis/agent-*).");
+ return value;
+}
+function workspaceDecodeBase64(value) {
+ const binary=atob(String(value||"").replace(/\s/g,""));
+ const bytes=new Uint8Array(binary.length);
+ for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+ return new TextDecoder("utf-8",{fatal:false}).decode(bytes);
+}
+function workspaceEncodeBase64(value) { return bytesToB64(new TextEncoder().encode(String(value))); }
+async function workspaceReadRaw(env,path,branch) {
+ const config=workspaceConfig(env);
+ const route=workspaceRepoPath(config)+"/contents/"+workspaceEncodedPath(path)+"?ref="+encodeURIComponent(branch);
+ const item=await githubBuilderApi(env,route);
+ if(item.type!=="file"||item.encoding!=="base64") throw new Error("The selected workspace path is not a supported text file.");
+ return {content:workspaceDecodeBase64(item.content),sha:item.sha,size:Number(item.size||0)};
+}
+async function workspaceWriteRaw(env,branch,path,content,message,existingSha="") {
+ const config=workspaceConfig(env);
+ const body={message:String(message||"Jarvis agent update").slice(0,180),content:workspaceEncodeBase64(content),branch};
+ if(existingSha) body.sha=existingSha;
+ return await githubBuilderApi(env,workspaceRepoPath(config)+"/contents/"+workspaceEncodedPath(path),{method:"PUT",body});
+}
+function workspaceApplyUnifiedPatch(original,patchText) {
+ const patch=String(patchText||"");
+ if(!patch||patch.length>90000) throw new Error("Unified patch must contain 1 to 90,000 characters.");
+ const lines=patch.replace(/\r\n/g,"\n").split("\n"),hunks=[];
+ for(let i=0;i<lines.length;i++) {
+  const m=lines[i].match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+  if(!m) continue;
+  const oldStart=Math.max(0,Number(m[1])-1),oldLines=[],newLines=[];
+  for(i++;i<lines.length&&!lines[i].startsWith("@@ ");i++) {
+   const line=lines[i];
+   if(line.startsWith("\\ No newline")) continue;
+   if(line.startsWith(" ")){oldLines.push(line.slice(1));newLines.push(line.slice(1));}
+   else if(line.startsWith("-")) oldLines.push(line.slice(1));
+   else if(line.startsWith("+")) newLines.push(line.slice(1));
+   else if(line==="") continue;
+   else throw new Error("Unsupported unified-diff line: "+line.slice(0,80));
+  }
+  if(!oldLines.length&&!newLines.length) throw new Error("Patch hunk is empty.");
+  hunks.push({oldStart,oldLines,newLines});i--;
+ }
+ if(!hunks.length) throw new Error("No unified-diff hunks were found.");
+ const trailing=String(original).endsWith("\n"),out=String(original).replace(/\r\n/g,"\n").split("\n");
+ if(trailing) out.pop();
+ let offset=0;
+ for(const h of hunks) {
+  let at=Math.max(0,Math.min(out.length,h.oldStart+offset));
+  const matches=index=>h.oldLines.every((line,j)=>out[index+j]===line);
+  if(!matches(at)) {
+   const found=[];for(let j=0;j<=out.length-h.oldLines.length;j++)if(matches(j))found.push(j);
+   if(found.length!==1)throw new Error(found.length?"Patch context is ambiguous; re-read the file and create a narrower patch.":"Patch context did not match current file; re-read and regenerate the patch.");
+   at=found[0];
+  }
+  out.splice(at,h.oldLines.length,...h.newLines);
+  offset+=h.newLines.length-h.oldLines.length;
+ }
+ return out.join("\n")+(trailing?"\n":"");
+}
+async function runAgentWorkspaceTool(env,name,args) {
+ const config=workspaceConfig(env),root=workspaceRepoPath(config);
+ if(name==="workspace_inspect") {
+  const branch=String(args.branch||config.ref),repo=await githubBuilderApi(env,root);
+  const ref=await githubBuilderApi(env,root+"/git/ref/heads/"+workspaceEncodedPath(branch)),sha=String(ref.object?.sha||"");
+  if(!sha)throw new Error("GitHub did not return the requested branch commit.");
+  const tree=await githubBuilderApi(env,root+"/git/trees/"+encodeURIComponent(sha)+"?recursive=1");
+  return {repository:repo.full_name,private:repo.private,defaultBranch:repo.default_branch,configuredBase:config.ref,requestedBranch:branch,headSha:sha,permissions:repo.permissions||null,truncated:!!tree.truncated||(tree.tree||[]).length>180,files:(tree.tree||[]).filter(x=>x.type==="blob").slice(0,180).map(x=>x.path)};
+ }
+ if(name==="workspace_read_file") {
+  const path=workspaceValidatePath(args.path,true),branch=String(args.branch||config.ref),file=await workspaceReadRaw(env,path,branch),lines=file.content.split("\n");
+  const start=Math.max(1,Number(args.startLine||1)),end=Math.min(lines.length,Math.max(start,Number(args.endLine||Math.min(lines.length,start+220))));
+  const selected=lines.slice(start-1,end).map((line,i)=>String(start+i).padStart(5," ")+" | "+line).join("\n");
+  return {path,branch,sha:file.sha,sizeBytes:file.size,totalLines:lines.length,startLine:start,endLine:end,content:selected.slice(0,28000),truncated:selected.length>28000||end<lines.length};
+ }
+ if(name==="workspace_create_branch") {
+  const goal=String(args.goal||"agent-work").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,36)||"agent-work",baseBranch=String(args.baseBranch||config.ref);
+  if(baseBranch.startsWith("jarvis/agent-"))throw new Error("Start new agent branches from the configured base or an existing non-agent branch.");
+  const base=await githubBuilderApi(env,root+"/git/ref/heads/"+workspaceEncodedPath(baseBranch)),baseSha=String(base.object?.sha||"");
+  if(!baseSha)throw new Error("The requested base branch has no commit.");
+  const branch="jarvis/agent-"+goal+"-"+crypto.randomUUID().slice(0,8);
+  const created=await githubBuilderApi(env,root+"/git/refs",{method:"POST",body:{ref:"refs/heads/"+branch,sha:baseSha}});
+  return {branch,baseBranch,baseSha,created:Boolean(created.ref),message:"Isolated working branch created. All writes must target it."};
+ }
+ if(name==="workspace_write_file"||name==="workspace_apply_patch") {
+  const branch=workspaceValidateBranch(args.branch),path=workspaceValidatePath(args.path,false);
+  let content=String(args.content||""),existing=await workspaceReadRaw(env,path,branch).catch(error=>/HTTP 404|Not Found/i.test(String(error.message||error))?null:(()=>{throw error;})());
+  let sha="";
+  if(name==="workspace_write_file") {
+   if(typeof args.content!=="string"||!args.content.length)throw new Error("Replacement file content is empty; refusing a destructive write.");
+   if(new TextEncoder().encode(content).length>220000)throw new Error("File writes are limited to 220 KB. Use a focused patch for large source files.");
+   if(existing)sha=existing.sha;
+  } else {
+   if(!existing)throw new Error("Patch target file does not exist on the selected branch.");
+   if(existing.size>1040000)throw new Error("Patch target exceeds the single-file safe editing limit.");
+   content=workspaceApplyUnifiedPatch(existing.content,args.patch);sha=existing.sha;
+  }
+  const result=await workspaceWriteRaw(env,branch,path,content,args.message||("Jarvis agent update: "+path),sha);
+  return {branch,path,commitSha:result.commit?.sha||null,contentSha:result.content?.sha||null,bytes:new TextEncoder().encode(content).length,changed:true};
+ }
+ if(name==="workspace_run_checks") {
+  const branch=workspaceValidateBranch(args.branch),workflow=String(args.workflow||"");
+  if(!new Set(["jarvis-ui-validation.yml","builder-validation.yml","jarvis-native-android.yml"]).has(workflow))throw new Error("That validation workflow is not allowlisted.");
+  await githubBuilderApi(env,root+"/actions/workflows/"+encodeURIComponent(workflow)+"/dispatches",{method:"POST",body:{ref:branch}});
+  const runs=await githubBuilderApi(env,root+"/actions/workflows/"+encodeURIComponent(workflow)+"/runs?branch="+encodeURIComponent(branch)+"&event=workflow_dispatch&per_page=5");
+  const run=(runs.workflow_runs||[]).find(x=>x.head_branch===branch);
+  return {dispatched:true,workflow,branch,runId:run?.id||null,runUrl:run?.html_url||null,note:run?"Validation run found; poll workspace_check_status.":"Dispatch accepted; query the branch again after the run appears."};
+ }
+ if(name==="workspace_check_status") {
+  if(args.runId) {
+   const id=encodeURIComponent(String(args.runId)),run=await githubBuilderApi(env,root+"/actions/runs/"+id),data=await githubBuilderApi(env,root+"/actions/runs/"+id+"/jobs?per_page=100"),jobs=[];
+   for(const job of (data.jobs||[]).slice(0,30)) {
+    const failedSteps=(job.steps||[]).filter(x=>x.conclusion==="failure").map(x=>({name:x.name,number:x.number}));
+    let annotations=[];const match=String(job.check_run_url||"").match(/\/check-runs\/(\d+)/);
+    if(match&&failedSteps.length)try{const a=await githubBuilderApi(env,root+"/check-runs/"+match[1]+"/annotations?per_page=50");annotations=(a||[]).slice(0,30).map(x=>({path:x.path,line:x.start_line,message:String(x.message||"").slice(0,1000),level:x.annotation_level}));}catch{}
+    jobs.push({name:job.name,status:job.status,conclusion:job.conclusion,failedSteps,annotations});
+   }
+   return {runId:run.id,name:run.name,branch:run.head_branch,headSha:run.head_sha,status:run.status,conclusion:run.conclusion,url:run.html_url,jobs};
+  }
+  const branch=String(args.branch||config.ref),runs=await githubBuilderApi(env,root+"/actions/runs?branch="+encodeURIComponent(branch)+"&per_page=12");
+  return {branch,runs:(runs.workflow_runs||[]).slice(0,12).map(x=>({id:x.id,name:x.name,status:x.status,conclusion:x.conclusion,headSha:x.head_sha,updatedAt:x.updated_at,url:x.html_url}))};
+ }
+ if(name==="workspace_open_pull_request") {
+  const branch=workspaceValidateBranch(args.branch),ref=await githubBuilderApi(env,root+"/git/ref/heads/"+workspaceEncodedPath(branch)),headSha=String(ref.object?.sha||"");
+  if(!headSha)throw new Error("Could not verify the agent branch's latest commit.");
+  const runs=await githubBuilderApi(env,root+"/actions/runs?branch="+encodeURIComponent(branch)+"&per_page=30"),matching=(runs.workflow_runs||[]).filter(x=>x.head_sha===headSha);
+  if(!matching.length||matching.some(x=>x.status!=="completed"||x.conclusion!=="success"))throw new Error("A pull request is blocked until every validation run for the exact latest branch commit has completed successfully.");
+  const body="## Jarvis agent implementation\n\n"+String(args.summary||"").slice(0,6000)+"\n\nWorking branch: "+branch+"\nVerified commit: "+headSha+"\nValidation: all runs for this commit completed successfully\n\nThis PR has not been merged or deployed.";
+  const pr=await githubBuilderApi(env,root+"/pulls",{method:"POST",body:{title:String(args.title||"Jarvis agent changes").slice(0,220),head:branch,base:config.ref,body}});
+  return {number:pr.number,url:pr.html_url,state:pr.state,headSha,base:config.ref,merged:Boolean(pr.merged),message:"PR opened after validation. No merge or deployment was performed."};
+ }
+ throw new Error("Unknown Jarvis workspace tool.");
+}
+
 const TOOL_DEFS = [
   { type: "function", function: { name: "calculator", description: "Evaluate a basic arithmetic expression. No arbitrary code execution.", parameters: { type: "object", properties: { expression: { type: "string" } }, required: ["expression"] } } },
   { type: "function", function: { name: "search_saved_memory", description: "Search the user's explicitly saved memory notes. Do not invent memories.", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } } }
@@ -2570,6 +2734,7 @@ const TELEGRAM_ALLOWED_TASKS = new Set([
   "securityagent", "securityCoding"
 ]);
 async function runTool(env, name, args, extensionMap = {}) {
+  if (name && name.startsWith("workspace_")) { try { return await runAgentWorkspaceTool(env,name,args || {}); } catch (e) { return { error:String(e?.message || e).slice(0,1600) }; } }
   if (name === "calculator") { try { return { result: calculator(args.expression) }; } catch (e) { return { error: e.message }; } }
   if (name === "search_saved_memory") { const q = "%" + String(args.query || "").slice(0, 80).replace(/[%_]/g, "") + "%"; const r = await env.DB.prepare("SELECT content, tags, created_at FROM memories WHERE content LIKE ?1 OR tags LIKE ?1 ORDER BY id DESC LIMIT 6").bind(q).all(); return { memories: r.results || [] }; }
   const extension = extensionMap[name];
