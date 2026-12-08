@@ -46,9 +46,9 @@ const requiredAgentWorkspaceFeatures = [
 for (const feature of requiredAgentWorkspaceFeatures) {
   assert.ok(worker.includes(feature), "The shared Jarvis Worker must include " + feature);
 }
-assert.match(worker, /if\\s*\\(name\\s*&&\\s*name\\.startsWith\\(["']workspace_["']\\)\\)/,
+assert.ok(/if\s*\(name\s*&&\s*name\.startsWith\(["']workspace_["']\)\)/.test(worker),
   "Workspace operations must be dispatched through the guarded workspace tool handler");
-assert.match(worker, /isToolTask\\(task\\)\\s*\\?\\s*12\\s*:/,
+assert.ok(/isToolTask\(task\)\s*\?\s*12\s*:/.test(worker),
   "Agent tool-calling rounds must have a larger bounded budget than ordinary chat");
 assert.match(worker, /workspaceValidateBranch/,
   "Workspace writes must be scoped to isolated Jarvis agent branches");
