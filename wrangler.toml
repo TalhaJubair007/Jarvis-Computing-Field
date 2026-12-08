@@ -14,3 +14,13 @@ compatibility_date = "2026-11-04"
 # GITHUB_OWNER
 # GITHUB_REPO
 # GITHUB_REF (optional; defaults to main)
+
+# Durable queue for long-running Telegram agent jobs. It survives webhook return,
+# Worker eviction and provider latency, then reports completion to the private chat.
+[[durable_objects.bindings]]
+name = "JARVIS_AGENT_JOBS"
+class_name = "JarvisAgentJobs"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["JarvisAgentJobs"]
