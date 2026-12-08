@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery } from './cloudflare-gateway/worker.js';
+import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, JarvisAgentJobs } from './cloudflare-gateway/worker.js';
 
 test('argument parser preserves quoted workspace names', () => {
   assert.deepEqual(parseArgs('https://github.com/a/b.git main arch/arm64/configs/foo_defconfig "poco f7"'), [
@@ -293,3 +293,89 @@ test('webhook returns quickly and schedules authenticated Telegram processing', 
     assert.equal(calls.length, 0);
   } finally { globalThis.fetch = original; }
 });
+
+
+test('Jarvis agent command durably queues project work without asking for a copied job brief', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  let enqueued = null;
+  const namespace = {
+    idFromName(name) { return { name }; },
+    get(id) {
+      assert.equal(id.name, 'telegram-owner-123');
+      return {
+        async fetch(url, options) {
+          enqueued = { url:String(url), body:JSON.parse(options.body) };
+          return Response.json({ queued:true, position:1, jobId:enqueued.body.id });
+        }
+      };
+    }
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url:String(url), options });
+    return Response.json({ ok:true, result:{} });
+  };
+  try {
+    await handleText({
+      TELEGRAM_BOT_TOKEN:'123:abc',
+      TELEGRAM_OWNER_ID:'123',
+      JARVIS_AGENT_JOBS:namespace
+    }, {
+      from:{id:123},
+      chat:{id:123,type:'private'},
+      text:'/agent inspect this repository, fix the real failure and rerun its tests'
+    });
+    assert.ok(enqueued);
+    assert.equal(enqueued.body.task,'agent');
+    assert.match(enqueued.body.prompt,/fix the real failure/);
+    assert.ok(calls.some(x=>x.url.includes('/sendMessage')));
+    assert.equal(calls.some(x=>x.url.includes('/api/bot/chat')),false,
+      'the webhook must enqueue durable work rather than run the long model call inside waitUntil');
+  } finally { globalThis.fetch = original; }
+});
+test('Jarvis durable agent queue persists a job, runs it and delivers its actual result', async () => {
+  const original = globalThis.fetch;
+  const store = new Map();
+  let alarmAt = null;
+  const storage = {
+    async get(key) { return store.get(key); },
+    async put(key,value) { store.set(key,value); },
+    async delete(key) { store.delete(key); },
+    async getAlarm() { return alarmAt; },
+    async setAlarm(value) { alarmAt=value; }
+  };
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({url:String(url),options});
+    if(String(url).includes('/api/bot/chat')) {
+      return Response.json({answer:'Inspected source, fixed the bug and all checks passed.'});
+    }
+    return Response.json({ok:true,result:{}});
+  };
+  try {
+    const jobs = new JarvisAgentJobs({storage},{
+      TELEGRAM_BOT_TOKEN:'123:abc',
+      TELEGRAM_OWNER_ID:'123',
+      JARVIS_WORKER_URL:'https://jarvis.example',
+      JARVIS_TELEGRAM_SECRET:'shared'
+    });
+    const accepted = await jobs.fetch(new Request('https://jobs.example/enqueue',{
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:'agent-job-1',ownerId:'123',chatId:'123',prompt:'Fix my app and test it',task:'agent'})
+    }));
+    assert.equal(accepted.status,200);
+    assert.equal((await accepted.json()).position,1);
+    assert.equal((await storage.get('queue')).length,1);
+    await jobs.alarm();
+    assert.equal((await storage.get('active')).status,'result');
+    assert.ok(calls.some(x=>x.url.includes('/api/bot/chat')));
+    assert.equal(alarmAt !== null,true);
+    await jobs.alarm();
+    assert.equal(await storage.get('active'),undefined);
+    const delivery=calls.find(x=>x.url.includes('/sendMessage'));
+    assert.ok(delivery);
+    assert.match(JSON.parse(delivery.options.body).text,/all checks passed/);
+  } finally { globalThis.fetch = original; }
+});
+
