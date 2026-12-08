@@ -1,10 +1,13 @@
-name: Jarvis UI Source Validation
+name: Jarvis UI and Agent Validation
 
 on:
   pull_request:
     branches: [main]
     paths:
       - "cloudflare-gateway/jarvis-app-worker.mjs"
+      - "cloudflare-gateway/worker.js"
+      - "wrangler.toml"
+      - "tests.mjs"
       - "scripts/validate_jarvis_ui_source.mjs"
       - ".github/workflows/jarvis-ui-validation.yml"
   workflow_dispatch:
@@ -13,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  validate-ui-source:
+  validate-jarvis:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -22,7 +25,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Validate Worker module syntax
+      - name: Validate shared Jarvis Worker module syntax
         run: node --check cloudflare-gateway/jarvis-app-worker.mjs
-      - name: Validate embedded browser UI
+      - name: Validate Telegram Gateway module syntax
+        run: node --check cloudflare-gateway/worker.js
+      - name: Run Telegram Gateway and durable-agent tests
+        run: node --test tests.mjs
+      - name: Validate embedded web workspace and autonomous agent guards
         run: node scripts/validate_jarvis_ui_source.mjs
+      - name: Validate Cloudflare Durable Object binding and Wrangler bundle without deploying
+        run: npx --yes wrangler@latest deploy --dry-run --outdir .wrangler-dry-run --config wrangler.toml
