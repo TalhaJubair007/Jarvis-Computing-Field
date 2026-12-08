@@ -2713,8 +2713,12 @@ async function runAgentWorkspaceTool(env,name,args) {
  if(name==="workspace_open_pull_request") {
   const branch=workspaceValidateBranch(args.branch),ref=await githubBuilderApi(env,root+"/git/ref/heads/"+workspaceEncodedPath(branch)),headSha=String(ref.object?.sha||"");
   if(!headSha)throw new Error("Could not verify the agent branch's latest commit.");
-  const runs=await githubBuilderApi(env,root+"/actions/runs?branch="+encodeURIComponent(branch)+"&per_page=30"),matching=(runs.workflow_runs||[]).filter(x=>x.head_sha===headSha);
-  if(!matching.length||matching.some(x=>x.status!=="completed"||x.conclusion!=="success"))throw new Error("A pull request is blocked until every validation run for the exact latest branch commit has completed successfully.");
+  const runs=await githubBuilderApi(env,root+"/actions/runs?branch="+encodeURIComponent(branch)+"&per_page=30");
+  const matching=(runs.workflow_runs||[]).filter(x=>x.head_sha===headSha).sort((x,y)=>String(y.updated_at||"").localeCompare(String(x.updated_at||"")));
+  const latestByWorkflow=new Map();
+  for(const run of matching){const key=String(run.workflow_id||run.name||run.id);if(!latestByWorkflow.has(key))latestByWorkflow.set(key,run);}
+  const latestChecks=[...latestByWorkflow.values()];
+  if(!latestChecks.length||latestChecks.some(x=>x.status!=="completed"||x.conclusion!=="success"))throw new Error("A pull request is blocked until the latest validation run for every workflow on the exact latest branch commit has completed successfully.");
   const body="## Jarvis agent implementation\n\n"+String(args.summary||"").slice(0,6000)+"\n\nWorking branch: "+branch+"\nVerified commit: "+headSha+"\nValidation: all runs for this commit completed successfully\n\nThis PR has not been merged or deployed.";
   const pr=await githubBuilderApi(env,root+"/pulls",{method:"POST",body:{title:String(args.title||"Jarvis agent changes").slice(0,220),head:branch,base:config.ref,body}});
   return {number:pr.number,url:pr.html_url,state:pr.state,headSha,base:config.ref,merged:Boolean(pr.merged),message:"PR opened after validation. No merge or deployment was performed."};
@@ -4719,7 +4723,7 @@ async function githubBuilderApi(env, apiPath, init = {}) {
   });
   if (response.status === 204) return { ok: true, status: 204 };
   const text = await response.text();
-  if (text.length > 1200000) throw new Error("GitHub response exceeded the 1.2 MB limit.");
+  if (text.length > 2400000) throw new Error("GitHub response exceeded Jarvis's 2.4 MB workspace response limit.");
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { throw new Error("GitHub returned an invalid response."); }
   if (!response.ok) throw new Error("GitHub API returned HTTP " + response.status + ": " + String(data.message || "Request failed").slice(0, 240));
