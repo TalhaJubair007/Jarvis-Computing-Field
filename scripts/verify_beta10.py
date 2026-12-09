@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Beta10 release gate for adaptive request handling and expanded voice studio."""
+"""Beta10 release gate for adaptive request handling and expanded voice studio. Rebuild branch validation: 2026-12-09."""
 import sys
 from pathlib import Path
 
