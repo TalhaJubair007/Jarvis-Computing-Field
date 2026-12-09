@@ -1,0 +1,85 @@
+--- a/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/core/JarvisApi.kt
++++ b/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/core/JarvisApi.kt
+@@ -137,10 +137,10 @@
+         val c = (URL(base + path).openConnection() as HttpURLConnection).apply {
+             requestMethod = method
+             connectTimeout = 15_000
+-            readTimeout = 90_000
++            readTimeout = 300_000
+             useCaches = false
+             setRequestProperty("Accept", "application/json")
+-            setRequestProperty("User-Agent", "Jarvis-Android-Assistant/1.17")
++            setRequestProperty("User-Agent", "Jarvis-Android-Assistant/1.22.0-beta10")
+             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+         }
+         return c
+--- a/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt
++++ b/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/MainActivity.kt
+@@ -47,6 +47,14 @@
+     val pitch: Float, val rate: Float
+ )
+ 
++/** Best-effort voice-name hint; Android TTS does not expose a formal gender field. */
++private fun isLikelyFeminineVoiceName(name: String): Boolean {
++    val value = name.lowercase(Locale.ROOT)
++    return Regex("female|woman|fem(?:inine)?|girl").containsMatchIn(value) ||
++        Regex("(?:^|[-_#])f(?:$|[-_#])").containsMatchIn(value) ||
++        Regex("(?:wavenet|neural2|standard|studio)[-_]f(?:$|[-_])").containsMatchIn(value)
++}
++
+ private object JarvisRecognitionServicePrefs {
+     const val NAME = "jarvis_assistant_setup"
+     const val KEY = "previous_speech_recognizer"
+@@ -455,12 +463,16 @@
+         val installed = runCatching { tts?.voices.orEmpty() }.getOrDefault(emptySet())
+         return installed.map { voice ->
+             val raw = voice.name
+-            val feminine = raw.contains("female", true) || raw.contains("woman", true) || raw.contains("fem_", true) || raw.contains("girl", true)
++            val feminine = isLikelyFeminineVoiceName(raw)
+             val number = Regex("(?i)(?:female|woman|fem)[_-]?(\\d+)").find(raw)?.groupValues?.getOrNull(1)
+             val clean = raw.replace(Regex("(?i)([-_](local|network))$"), "")
+                 .replace(Regex("[#_]+"), " ").replace(Regex("[-]+"), " ")
+                 .replace(Regex("\\s+"), " ").trim()
+-            val displayLabel = if (feminine) "Feminine voice${number?.let { " $it" }.orEmpty()}" else
++            val identity = clean
++                .replace(Regex("(?i)\\b(?:female|woman|fem|girl|local|network)\\b"), "")
++                .replace(Regex("(?i)^${Regex.escape(voice.locale.toLanguageTag().replace("-", " "))}\\s*"), "")
++                .replace(Regex("\\s+"), " ").trim()
++            val displayLabel = if (feminine) "Feminine · ${identity.ifBlank { number?.let { "Voice $it" } ?: "Voice" }}" else
+                 clean.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+             JarvisTtsVoiceOption(
+                 name = raw,
+@@ -519,7 +531,7 @@
+         val candidates = sameLanguage.ifEmpty { voices }
+         val likelyFemale = candidates.filter { voice ->
+             val name = voice.name
+-            name.contains("female", true) || name.contains("woman", true) || name.contains("fem_", true) || name.contains("girl", true)
++            isLikelyFeminineVoiceName(name)
+         }
+         val best = preferred ?: likelyFemale.sortedWith(
+             compareByDescending<Voice> { it.quality }
+@@ -540,6 +552,11 @@
+         JarvisVoiceStyle("confident", "Confident & clear", "Balanced, crisp and assured", 1.00f, 1.00f),
+         JarvisVoiceStyle("mature", "Mature & smooth", "Lower, composed and rounded", .94f, .92f),
+         JarvisVoiceStyle("playful", "Playful", "Expressive and animated", 1.16f, 1.10f),
++        JarvisVoiceStyle("sultry", "Sultry & alluring", "Lower, slower and softly expressive", .89f, .88f),
++        JarvisVoiceStyle("flirty", "Flirty & playful", "Light, bright and teasing", 1.22f, 1.08f),
++        JarvisVoiceStyle("velvet", "Velvet & intimate", "Rounded, gentle and close", .95f, .90f),
++        JarvisVoiceStyle("airy", "Airy & dreamy", "Light, delicate and unhurried", 1.13f, .89f),
++        JarvisVoiceStyle("graceful", "Feminine & graceful", "Softly bright, elegant and poised", 1.09f, .94f),
+         JarvisVoiceStyle("natural", "Natural", "Near the engine's natural delivery", 1.00f, .98f)
+     )
+ 
+--- a/android-assistant/app/build.gradle.kts
++++ b/android-assistant/app/build.gradle.kts
+@@ -12,8 +12,8 @@
+         applicationId = "ai.jarvis.mobile.assistant"
+         minSdk = 29
+         targetSdk = 36
+-        versionCode = 9
+-        versionName = "1.21.0-beta09"
++        versionCode = 10
++        versionName = "1.22.0-beta10"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+     }
+     buildTypes {
