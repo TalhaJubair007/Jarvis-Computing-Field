@@ -53,6 +53,24 @@ jobs:
           else
             echo "::warning::Beta05 patch asset is corrupt; continuing with the verified Beta04 source for diagnostic APK validation only."
           fi
+      - name: Prefill the production Jarvis Worker endpoint
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          source = Path(os.environ["RUNNER_TEMP"]) / "jarvis-source/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/JarvisApp.kt"
+          text = source.read_text(encoding="utf-8")
+          old = 'var endpoint by remember { mutableStateOf(api.savedBaseUrl()) }'
+          new = 'var endpoint by remember { mutableStateOf(api.savedBaseUrl().ifBlank { "https://jarvis.biplopbeee.workers.dev" }) }'
+          if old in text:
+              text = text.replace(old, new, 1)
+              source.write_text(text, encoding="utf-8")
+              print("Configured the existing production Jarvis Worker as the Android first-run default.")
+          elif new in text:
+              print("Production Jarvis Worker default is already configured.")
+          else:
+              raise SystemExit("Could not locate the expected Android Worker endpoint state.")
+          PY
       - name: Normalize Beta04 native unit-test expectations
         run: python3 scripts/fix_native_beta04_tests.py "$RUNNER_TEMP/jarvis-source/android-assistant/app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt" "$RUNNER_TEMP/jarvis-source/android-assistant"
       - uses: gradle/actions/setup-gradle@v4
