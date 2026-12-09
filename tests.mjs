@@ -510,6 +510,12 @@ test('Android durable agent job runs in its own context, forwards attachments an
     assert.deepEqual(payload.fileIds,['apk-source-1']);
     await jobs.alarm();
     assert.equal(await storage.get('active'),undefined);
+    const statusCall=calls.find(x=>x.url.includes('/api/bot/agent-job-status'));
+    assert.ok(statusCall,'completed Android jobs must persist status in shared Jarvis records');
+    const statusPayload=JSON.parse(statusCall.options.body);
+    assert.equal(statusPayload.agentId,'android');
+    assert.equal(statusPayload.status,'completed');
+    assert.match(statusPayload.result,/tests passed/);
     assert.equal(calls.some(x=>x.url.includes('/sendMessage')),false);
   } finally {globalThis.fetch=original}
 });
