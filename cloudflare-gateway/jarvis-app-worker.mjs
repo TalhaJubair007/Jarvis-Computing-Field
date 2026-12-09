@@ -2105,9 +2105,9 @@ async function fetchDirectProviderModelIds(env, provider, options = {}) {
     if (!id || id.length > 220 || /[^A-Za-z0-9_.:/-]/.test(id)) return null;
     const promptPrice = x.pricing?.prompt ?? x.pricing?.input ?? x.input_price ?? x.prompt_price;
     const completionPrice = x.pricing?.completion ?? x.pricing?.output ?? x.output_price ?? x.completion_price;
-    return { id, name:String(x.display_name || x.name || x.id || id).replace(/^models\//, "").slice(0,160),
-      context:Number(x.context_length || x.input_token_limit || x.context_window || 0) || null,
-      maxOutput:Number(x.max_completion_tokens || x.max_output_tokens || x.output_token_limit || 0) || null,
+    return { id, name:String(x.display_name || x.displayName || x.name || x.id || id).replace(/^models\//, "").slice(0,160),
+      context:Number(x.context_length || x.input_token_limit || x.inputTokenLimit || x.context_window || 0) || null,
+      maxOutput:Number(x.max_completion_tokens || x.max_output_tokens || x.output_token_limit || x.outputTokenLimit || 0) || null,
       promptPrice:promptPrice===undefined?null:Number(promptPrice), completionPrice:completionPrice===undefined?null:Number(completionPrice),
       methods:Array.isArray(x.supportedGenerationMethods)?x.supportedGenerationMethods:[] };
   }).filter(Boolean);
