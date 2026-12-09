@@ -983,7 +983,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
 
     cache_archive = ".jarvis-rom-cache.json" in set(profile.get("rom_markers", []))
     def write_member(name: str, kind: str, expected_size: int, reader):
-        nonlocal total
+        nonlocal total, last_extraction_report
         relative=PurePosixPath(name)
         # A Jarvis cache ZIP already contains a rom-reference/ root. Restore
         # that tree directly instead of nesting rom-reference/partitions twice.
@@ -1025,7 +1025,6 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         source_deadline_remaining("ROM reference hashing")
         extracted.append({"name":name,"kind":kind,"bytes":written,
                           "path":str(target.relative_to(dest)),"sha256":sha256_file(target)})
-        nonlocal last_extraction_report
         last_extraction_report=report_extraction_progress(
             "ROM reference",len(extracted),max(1,selected_count),total,
             sum(item[2] for item in selected),last_extraction_report
