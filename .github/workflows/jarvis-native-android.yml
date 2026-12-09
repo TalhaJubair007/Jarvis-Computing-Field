@@ -124,8 +124,6 @@ jobs:
           xz -t "$RUNNER_TEMP/jarvis-beta11-command.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta11-command.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-command.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-command.patch"
-      - name: Fix Stop All Actions spoken phrase matching
-        run: patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < scripts/patches/beta11/13-stop-all-active-jarvis.patch
       - name: Verify Beta11 independent Android Agent and Work controls
         run: python3 scripts/verify_beta11.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for diagnosis
