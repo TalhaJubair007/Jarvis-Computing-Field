@@ -442,7 +442,7 @@ test('Web and Android autonomous agents receive separate durable queues', async 
   };
   const env={
     TELEGRAM_OWNER_ID:'123',
-    JARVIS_AGENT_GATEWAY_SECRET:'gateway-secret',
+    JARVIS_TELEGRAM_SECRET:'gateway-secret',
     JARVIS_AGENT_JOBS:namespace
   };
   for (const agentId of ['web','android']) {
