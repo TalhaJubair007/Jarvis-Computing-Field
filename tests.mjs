@@ -529,16 +529,16 @@ test('Android durable agent job runs in its own context, forwards attachments an
 });
 
 
-test('Free everyday chat selects the strongest eligible all-round model, not a latency-first lite model', async () => {
-  const hydrogenPrimary = {
-    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google Free API',
-    routeType:'direct', directProvider:'google', directFreeVerified:true,
-    free:true, manualOnly:false, promptPrice:0, completionPrice:0,
+test('Free everyday chat chooses the strongest confirmed $0 all-round model and excludes unverified Hydrogen', async () => {
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google API',
+    routeType:'direct', directProvider:'google', directFreeVerified:false,
+    free:false, manualOnly:true, pricingUnknown:true,
     intelligenceRank:19, rank:19, supportsTools:true, supportsReasoning:true,
     modalities:['text','image','audio','video'], context:1048576
   };
   const geminiFlash = {
-    id:'direct::google::gemini-3.8-flash', name:'Gemini 3.8 Flash',
+    id:'direct::google::gemini-3.8-flash', name:'Gemini 3.8 Flash · direct Google Free API',
     routeType:'direct', directProvider:'google', directFreeVerified:true,
     free:true, manualOnly:false, promptPrice:0, completionPrice:0,
     intelligenceRank:58, rank:58, supportsTools:true, supportsReasoning:true,
@@ -557,28 +557,22 @@ test('Free everyday chat selects the strongest eligible all-round model, not a l
     intelligenceRank:95, rank:95, supportsTools:true, supportsReasoning:true,
     modalities:['text','image','video'], context:1000000
   };
-  const hydrogen = {
-    id:'google/gemini-4-hydrogen', name:'Gemini 4 Hydrogen · paid OpenRouter route',
-    routeType:'openrouter', free:false, manualOnly:true, promptPrice:1.5, completionPrice:7.5,
-    intelligenceRank:19, rank:19, supportsTools:true, supportsReasoning:true,
-    modalities:['text','image','audio','video'], context:1048576
-  };
-  const catalog = [flashLite,nemotronSuper,hydrogenPrimary,hydrogen,geminiFlash];
+  const catalog = [flashLite,nemotronSuper,hydrogenDirect,geminiFlash];
   assert.equal(
     await jarvisAppTest.resolveModel({},'general',undefined,catalog,[],'free','hi Jarvis'),
-    hydrogenPrimary.id
+    geminiFlash.id
   );
   await assert.rejects(
-    jarvisAppTest.resolveModel({},'general',hydrogen.id,catalog,[],'free','hello'),
+    jarvisAppTest.resolveModel({},'general',hydrogenDirect.id,catalog,[],'free','hello'),
     /outside the selected free tier/i
   );
 });
 
-test('Free automatic failover includes ranked free aggregators but never paid Hydrogen aggregator or Kimi routes', () => {
+test('Free automatic failover stays inside verified $0 routes and excludes unverified Hydrogen, Kimi and Qwen', () => {
   const primary = {
-    id:'direct::google::gemini-4-hydrogen', routeType:'direct', directProvider:'google',
+    id:'direct::google::gemini-3.8-flash', routeType:'direct', directProvider:'google',
     directFreeVerified:true, free:true, promptPrice:0, completionPrice:0,
-    intelligenceRank:19, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+    intelligenceRank:58, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
   };
   const nemotron = {
     id:'nvidia/nemotron-3.5-super-vl:free', routeType:'openrouter',
@@ -590,22 +584,34 @@ test('Free automatic failover includes ranked free aggregators but never paid Hy
     directFreeVerified:true, free:true, promptPrice:0, completionPrice:0,
     intelligenceRank:100, supportsTools:false, supportsReasoning:false, modalities:['text']
   };
-  const hydrogen = {
-    id:'google/gemini-4-hydrogen', routeType:'openrouter', directProvider:undefined,
-    directFreeVerified:false, free:false, manualOnly:true, promptPrice:1.5, completionPrice:7.5,
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen', routeType:'direct', directProvider:'google',
+    directFreeVerified:false, free:false, manualOnly:true, pricingUnknown:true,
     intelligenceRank:19, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+  };
+  const hydrogenAggregator = {
+    id:'google/gemini-4-hydrogen', routeType:'openrouter', free:false,
+    promptPrice:1.5, completionPrice:7.5, intelligenceRank:19,
+    supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
   };
   const kimiPaid = {
     id:'moonshotai/kimi-k3-pro', routeType:'openrouter', free:false,
     promptPrice:0.6, completionPrice:2.5, intelligenceRank:30,
     supportsTools:true, supportsReasoning:true, modalities:['text']
   };
-  const catalog = [primary,flashLite,nemotron,hydrogen,kimiPaid];
+  const qwenPaid = {
+    id:'qwen/qwen3.8-max', routeType:'openrouter', free:false,
+    promptPrice:0.8, completionPrice:2.4, intelligenceRank:34,
+    supportsTools:true, supportsReasoning:true, modalities:['text']
+  };
+  const catalog = [primary,flashLite,nemotron,hydrogenDirect,hydrogenAggregator,kimiPaid,qwenPaid];
   const fallbacks = jarvisAppTest.eligibleFallbackModelIds(catalog,primary.id,'general',[],false,'free',false);
   assert.ok(fallbacks.includes(nemotron.id),'free OpenRouter :free models must be eligible fallbacks');
   assert.ok(fallbacks.includes(flashLite.id),'other verified direct-free models must remain eligible');
-  assert.ok(!fallbacks.includes(hydrogen.id),'the paid OpenRouter Hydrogen route must never enter Free failover');
-  assert.ok(!fallbacks.includes(kimiPaid.id),'paid Kimi must never enter Free failover');
+  assert.ok(!fallbacks.includes(hydrogenDirect.id),'unknown-price direct Hydrogen must not enter Free failover');
+  assert.ok(!fallbacks.includes(hydrogenAggregator.id),'paid OpenRouter Hydrogen must not enter Free failover');
+  assert.ok(!fallbacks.includes(kimiPaid.id),'paid Kimi must not enter Free failover');
+  assert.ok(!fallbacks.includes(qwenPaid.id),'paid Qwen must not enter Free failover');
   const toolFallbacks = jarvisAppTest.eligibleFallbackModelIds(catalog,primary.id,'agent',[],true,'free',false);
   assert.ok(toolFallbacks.includes(nemotron.id),'tool-capable free fallbacks should be retained');
   assert.ok(!toolFallbacks.includes(flashLite.id),'non-tool free models must not be used for agent tool execution');
