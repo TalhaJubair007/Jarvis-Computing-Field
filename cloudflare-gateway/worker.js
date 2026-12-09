@@ -802,7 +802,7 @@ export default {
     if (request.method === "POST" && url.pathname === "/agent/enqueue") {
       const supplied=String(request.headers.get("authorization")||"");
       const token=supplied.startsWith("Bearer ")?supplied.slice(7):"";
-      if(!env.JARVIS_AGENT_GATEWAY_SECRET||!constantTimeTextEqual(token,env.JARVIS_AGENT_GATEWAY_SECRET)) return json({error:"Unauthorized agent gateway request."},401);
+      if(!env.JARVIS_AGENT_GATEWAY_SECRET||!timingSafeEqual(token,env.JARVIS_AGENT_GATEWAY_SECRET)) return json({error:"Unauthorized agent gateway request."},401);
       const body=await request.json().catch(()=>({}));
       if(String(body.ownerId||"")!==String(env.TELEGRAM_OWNER_ID)) return json({error:"Owner identity mismatch."},403);
       const agentId=String(body.agentId||"");
