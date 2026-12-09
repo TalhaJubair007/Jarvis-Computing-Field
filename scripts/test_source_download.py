@@ -359,8 +359,10 @@ def test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader():
     response = FakeResponse(
         payload, page, 200, {"Content-Type": "application/rss+xml", "Content-Length": str(len(payload))}
     )
-    with patch.object(fetch, "check_public_url", side_effect=urllib.parse.urlsplit), \\
-         patch.object(fetch, "open_url", return_value=response):
+    with (
+        patch.object(fetch, "check_public_url", side_effect=urllib.parse.urlsplit),
+        patch.object(fetch, "open_url", return_value=response),
+    ):
         files, feed = fetch.sourceforge_rss_files(page)
     assert files and files[0]["name"] == "kernel-source.zip", files
     assert feed.startswith("https://sourceforge.net/projects/demo/rss"), feed
