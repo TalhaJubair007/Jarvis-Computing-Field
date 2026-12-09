@@ -168,6 +168,24 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         check_public_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+def read_bounded_response(response, max_bytes: int, stage: str, initial_data: bytes = b"") -> bytes:
+    """Read a small response body in progress-aware chunks under the same deadline."""
+    data = bytearray(initial_data)
+    if len(data) > max_bytes:
+        die(f"{stage} exceeded its {max_bytes:,}-byte safety limit.")
+    reader = getattr(response, "read1", None) or response.read
+    while len(data) <= max_bytes:
+        source_deadline_remaining(stage)
+        block = reader(min(64 * 1024, max_bytes + 1 - len(data)))
+        source_deadline_remaining(stage)
+        if not block:
+            break
+        data.extend(block)
+        if len(data) > max_bytes:
+            die(f"{stage} exceeded its {max_bytes:,}-byte safety limit.")
+    return bytes(data)
+
+
 def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str, str] | None = None):
     host = urllib.parse.urlsplit(url).hostname or ""
     effective_timeout = source_http_timeout(timeout, "connection to " + host)
@@ -283,7 +301,8 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 while True:
                     source_deadline_remaining("archive download")
                     try:
-                        block = active.read(1024 * 1024)
+                        reader = getattr(active, "read1", None) or active.read
+                        block = reader(64 * 1024)
                     except http.client.IncompleteRead as exc:
                         if exc.partial:
                             received += len(exc.partial)
@@ -505,7 +524,7 @@ def sourceforge_rss_files(url: str, include_assets: bool = False) -> tuple[list[
     feed_url = "https://sourceforge.net/projects/" + project + "/rss?path=" + urllib.parse.quote(folder, safe="/")
     try:
         with open_url(feed_url, timeout=60) as response:
-            data = response.read(8 * 1024 * 1024)
+            data = read_bounded_response(response, 8 * 1024 * 1024, "SourceForge folder listing")
             final_url = response.geturl()
     except urllib.error.HTTPError as exc:
         die("SourceForge did not expose a listing for this folder (RSS HTTP " + str(exc.code) + "). Check the project and folder path.")
@@ -749,29 +768,55 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
     env = git_environment(url)
     try:
-        probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=45, env=env)
+        source_deadline_remaining("Git remote probe")
+        probe = subprocess.run(
+            ["git", "ls-remote", "--symref", url, "HEAD"],
+            capture_output=True, text=True,
+            timeout=source_subprocess_timeout(45, "Git remote probe"), env=env
+        )
         if probe.returncode != 0 or not probe.stdout.strip():
             return False, ""
         if ref and re.fullmatch(r"[0-9a-fA-F]{40,64}", ref):
             subprocess.run(["git", "init", str(dest)], check=True, capture_output=True, text=True)
             subprocess.run(["git", "-C", str(dest), "remote", "add", "origin", url], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "fetch", "--depth=1", "origin", ref], check=True, capture_output=True, text=True, timeout=360, env=env)
+            source_deadline_remaining("Git pinned commit fetch")
+            subprocess.run(
+                ["git", "-C", str(dest), "fetch", "--progress", "--depth=1", "origin", ref],
+                check=True, timeout=source_subprocess_timeout(360, "Git pinned commit fetch"), env=env
+            )
             subprocess.run(["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "submodule", "update", "--init", "--depth=1"], check=False, capture_output=True, text=True, timeout=360, env=env)
+            source_deadline_remaining("Git submodule update")
+            subprocess.run(
+                ["git", "-C", str(dest), "submodule", "update", "--progress", "--init", "--depth=1"],
+                check=False, timeout=source_subprocess_timeout(360, "Git submodule update"), env=env
+            )
         else:
-            command = ["git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
+            command = ["git", "clone", "--progress", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
             if ref:
                 command += ["--branch", ref]
             command += [url, str(dest)]
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=600, env=env)
-        revision = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            source_deadline_remaining("Git clone")
+            subprocess.run(
+                command, check=True, timeout=source_subprocess_timeout(600, "Git clone"), env=env
+            )
+        source_deadline_remaining("Git revision capture")
+        revision = subprocess.run(
+            ["git", "-C", str(dest), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+            timeout=source_subprocess_timeout(30, "Git revision capture")
+        ).stdout.strip()
         # Preserve the exact source revision for Kbuild's setlocalversion after
         # Git metadata is omitted from the inter-job source snapshot.
         if re.fullmatch(r"[0-9a-fA-F]{40,64}", revision):
             (dest / ".scmversion").write_text("-g" + revision[:12] + "\n", encoding="utf-8")
         return True, "git:" + revision
-    except subprocess.TimeoutExpired:
-        die("The source host timed out while resolving or downloading the repository.")
+    except subprocess.TimeoutExpired as exc:
+        host = urllib.parse.urlsplit(url).hostname or "unknown host"
+        die(
+            "Git source intake exceeded its operation or overall deadline for " + host
+            + " after " + f"{source_elapsed():.0f}s"
+            + ". Check repository availability and retry."
+        )
     except subprocess.CalledProcessError:
         shutil.rmtree(dest, ignore_errors=True)
         return False, ""
@@ -1259,7 +1304,7 @@ def resolve_public_download_page(url: str, purpose: str) -> str:
                 return response.geturl()
             if b"<html" not in preview.lower() and b"<!doctype" not in preview.lower() and "html" not in content_type:
                 return response.geturl()
-            html=preview+response.read(8*1024*1024-len(preview))
+            html=read_bounded_response(response, 8*1024*1024, "public download page", initial_data=preview)
             html=html.decode("utf-8","ignore")
             page_url=response.geturl()
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
@@ -1424,7 +1469,9 @@ def main():
             archive = Path(temp_name)
             try:
                 label = download_public_asset(source_url, archive, args.purpose)
+                source_deadline_remaining("archive inspection")
                 archive_profile = inspect_archive_profile(archive)
+                source_deadline_remaining("archive classification")
                 raw_profile = classify_kernel_input(archive)
                 if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
                     rom_meta = copy_unrecognized_input(archive, dest, raw_profile, label)
@@ -1434,7 +1481,9 @@ def main():
                     (metadata_path.parent / "kernel-input-inspection.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("Binary input recognized and preserved. A boot/init_boot image is not compiled as source; matching source and boot layout are resolved separately.")
                 elif archive_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
+                    source_deadline_remaining("ROM package extraction")
                     rom_meta = preserve_rom_reference(archive, dest, archive_profile)
+                    source_deadline_remaining("ROM reference completion")
                     download_sourceforge_release_images(dest)
                     revision = "rom-reference-sha256:" + sha256_file(archive)
                     kind = "rom-package"
@@ -1442,7 +1491,9 @@ def main():
                     (metadata_path.parent / "rom-reference-manifest.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("ROM package recognized. Boot references were preserved; no kernel source was replaced and compilation requires the matching source tree.")
                 else:
+                    source_deadline_remaining("archive extraction")
                     archive_type = safe_extract(archive, dest)
+                    source_deadline_remaining("archive extraction verification")
                     revision = archive_type + "-sha256:" + sha256_file(archive)
                     kind = "archive"
                 if ref:
