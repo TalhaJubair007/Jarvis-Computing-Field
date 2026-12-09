@@ -1841,7 +1841,9 @@ const FREE_PROVIDER_CATALOG = [
 ];
 // Only exact model IDs with a published $0 Standard API tier enter the direct-Google Free allowlist.
 const CURATED_DIRECT_FREE_MODELS = {
-  google:["gemini-3.8-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
+  // These exact Google model IDs currently have a published Free API route.
+  // Hydrogen is free-tier eligible through Google's direct API, not through its paid OpenRouter route.
+  google:["gemini-4-hydrogen","gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
   zai:["glm-4.7-flash","glm-4.5-flash"]
 };
 const FREE_API_DISCOVERY_SOURCES = [
@@ -2144,9 +2146,9 @@ async function getDirectModelRoutes(env, openRouterModels) {
         name:(reference?.name || row.name) + " · direct " + p.label,
         provider:p.label + " direct API", context:row.context || reference?.context || knownLimits.context || null,
         maxCompletionTokens:row.maxOutput || reference?.maxCompletionTokens || knownLimits.maxCompletionTokens || null,
-        // Most direct adapters are text-only; Gemini 4 Hydrogen is the multimodal exception.
-        modalities:p.id==="google" && /^gemini-4-hydrogen$/i.test(row.id) ? ["text","image","audio","video"] : p.id==="google" && /^gemini-(?:3\.1-flash-lite|3\.5-flash-lite)$/i.test(row.id) ? ["text","image","audio","video"] : ["text"],
-        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && (/^gemini-3\.8-flash$/i.test(row.id) || /^gemini-4-hydrogen$/i.test(row.id))),
+        // Google Gemini Flash routes support multimodal input; only tool-capable variants are advertised to agent tasks.
+        modalities:p.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash|3\.5-flash-lite|3\.1-flash-lite)$/i.test(row.id) ? ["text","image","audio","video"] : ["text"],
+        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash)$/i.test(row.id)),
         supportsReasoning:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="anthropic" && /claude[-_ ]?(opus|sonnet|haiku)[-_ ]?5[-_.]?5/i.test(row.id)) || (p.id==="google" && /gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(row.id)),
         free:explicitlyFree, directFreeVerified:explicitlyFree,
         promptPrice:explicitlyFree?0:undefined, completionPrice:explicitlyFree?0:undefined,
@@ -2271,6 +2273,10 @@ function curatedModelRankSignal(model, task="general") {
   // Dated task-specific benchmark priors. These are deliberately kept separate
   // from the live catalogue rank; one aggregate score must not decide every job.
   // Snapshot: Artificial Analysis v5, last checked 2026-11-03.
+  if (matches(/gemini\s*4\s*hydrogen|gemini4hydrogen/)) {
+    if (["general","research","vision","summarization","data","coding","codeagent","agent","kernelbuilder","rombuilder","appbuilder","modulebuilder","flashpreflight","apkaudit","softwareanalyst","softwarepatcher","driverengineer","firmwareanalyst","securityagent","math","reasoning","study","security","securityCoding"].includes(task)) return 13200;
+    return 12400;
+  }
   if (matches(/gemini\s*3[._ -]?8\s*flash|gemini38flash/)) {
     if (["general","research","vision","summarization","data","coding","codeagent","agent","kernelbuilder","rombuilder","appbuilder","modulebuilder","flashpreflight","apkaudit","softwareanalyst","softwarepatcher","driverengineer","firmwareanalyst","securityagent","math","reasoning","study","security","securityCoding"].includes(task)) return 11000;
     return 10800;
@@ -3199,9 +3205,9 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
   if (!provider || (provider.requiresApiKey !== false && !env[provider.secret])) throw new Error("Direct provider " + route.provider + " is not configured. Add " + (provider?.secret || "its API key") + " as a Worker secret.");
   if (provider.id==="kilo" && String(env.KILO_FREE_DATA_USE_ACCEPTED||"").toLowerCase()!=="true") throw new Error("Kilo Free is disabled until you explicitly set KILO_FREE_DATA_USE_ACCEPTED=true after reviewing its upstream prompt-logging/data-use warning.");
   const openAiResponsesAvailable=provider.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(modelId);
-  const googleFunctionCallingAvailable=provider.id==="google" && (/^gemini-3\.8-flash$/i.test(modelId) || /^gemini-4-hydrogen$/i.test(modelId));
+  const googleFunctionCallingAvailable=provider.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash)$/i.test(modelId);
   const enableTools=useTools || isToolTask(task) || task==="agent" || task==="codeagent";
-  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 3.8 Flash or Gemini 4 Hydrogen, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
+  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 4 Hydrogen or another verified tool-capable Google model, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
   if (provider.kind!=="google" && messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("This direct provider adapter currently accepts text-only messages. Use a compatible multimodal route for image, audio, video or PDF attachments.");
   const flat = messages.map(m => ({ role:m.role, content:flattenMessageContent(m.content) }));
   const maxOutput = Math.max(0, Number(generationOptions.maxOutputTokens || 0));
