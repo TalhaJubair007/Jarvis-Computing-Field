@@ -26,6 +26,36 @@ const scriptEnd = html.indexOf("</script>", scriptBodyStart);
 assert.ok(scriptEnd > scriptBodyStart, "Could not find the end of the Jarvis UI script");
 
 const browserScript = html.slice(scriptBodyStart, scriptEnd);
+
+const requiredAgentWorkspaceFeatures = [
+  "AGENT_WORKSPACE_TOOL_DEFS",
+  "workspace_inspect",
+  "workspace_read_file",
+  "workspace_create_branch",
+  "workspace_write_file",
+  "workspace_apply_patch",
+  "workspace_run_checks",
+  "workspace_check_status",
+  "workspace_open_pull_request",
+  "workspaceValidateBranch",
+  "workspaceValidatePath",
+  "workspaceApplyUnifiedPatch",
+  "toolsForTask(task,extensionRegistry)",
+  "AUTONOMOUS SOFTWARE ENGINEERING MODE",
+  "indirectProjectIntent",
+];
+for (const feature of requiredAgentWorkspaceFeatures) {
+  assert.ok(worker.includes(feature), "The shared Jarvis Worker must include " + feature);
+}
+assert.ok(/if\s*\(name\s*&&\s*name\.startsWith\(["']workspace_["']\)\)/.test(worker),
+  "Workspace operations must be dispatched through the guarded workspace tool handler");
+assert.ok(/isToolTask\(task\)\s*\?\s*12\s*:/.test(worker),
+  "Agent tool-calling rounds must have a larger bounded budget than ordinary chat");
+assert.match(worker, /workspaceValidateBranch/,
+  "Workspace writes must be scoped to isolated Jarvis agent branches");
+assert.match(worker, /buildSoftware\s*\|\|\s*softwareIntent\s*\|\|\s*indirectProjectIntent/,
+  "Indirect continuation requests for Jarvis projects must enter autonomous engineering mode");
+
 const requiredBrowserHelpers = [
   "inferCloudBuilderTask",
   "normalizeCloudManager",

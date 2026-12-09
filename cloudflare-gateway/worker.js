@@ -1,13 +1,13 @@
 const TASKS = new Set([
   "general", "reasoning", "writing", "research", "math", "study", "coding",
-  "security", "data", "translation", "summarization", "planning", "creative",
+  "security", "data", "translation", "summarization", "planning", "creative", "agent",
   "health", "legal", "finance", "travel", "shopping", "presentation"
 ]);
 const SHORTCUTS = {
   ask: "general", do: "general", code: "coding", study: "study", math: "math",
   write: "writing", think: "reasoning", research: "research", security: "security",
   data: "data", translate: "translation", summarize: "summarization", plan: "planning",
-  creative: "creative", travel: "travel", shop: "shopping", present: "presentation",
+  creative: "creative", travel: "travel", shop: "shopping", present: "presentation", agent: "agent",
   health: "health", legal: "legal", finance: "finance"
 };
 const API = "https://api.github.com";
@@ -478,18 +478,54 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
   const desc = targetType === "local-lab" ? "a generated local training fixture" : (targetType + " target " + targetUrl);
   return send(env, chatId, "Jarvis Security Lab selected its " + targetType + " test profile and queued the assessment.\\nTarget: " + desc + "\\nFocus: " + String(plan.focus || "automatic security review").slice(0, 300) + "\\nThe workflow will produce evidence, severity counts, remediation notes and a SHA-256 report checksum. Use /status for the run and /job <run-id> for details.");
 }
-async function askJarvis(env, userId, prompt, task, research) {
+async function askJarvis(env, userId, prompt, task, research, timeoutMs = 26000) {
   if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
   const base = String(env.JARVIS_WORKER_URL).replace(/\/$/, "");
   const r = await fetch(`${base}/api/bot/chat`, {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${env.JARVIS_TELEGRAM_SECRET}` },
     body: JSON.stringify({ telegramUserId: String(userId), message: prompt.slice(0, 5000), task, webSearch: research }),
-    signal: AbortSignal.timeout(26000)
+    signal: AbortSignal.timeout(Math.max(26000,Math.min(Number(timeoutMs)||26000,260000)))
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(String(d.error || `Jarvis returned HTTP ${r.status}`).slice(0, 600));
   return String(d.answer || "Jarvis returned an empty response.");
 }
+
+function agentJobNamespace(env) {
+  if (!env.JARVIS_AGENT_JOBS) throw new Error("Jarvis's durable agent-job queue is not configured. No long-running task was started.");
+  return env.JARVIS_AGENT_JOBS;
+}
+async function queueAgentWork(env, chatId, prompt, task = "agent", research = false) {
+  const namespace = agentJobNamespace(env);
+  const id = crypto.randomUUID();
+  const objectId = namespace.idFromName("telegram-owner-" + String(env.TELEGRAM_OWNER_ID));
+  const stub = namespace.get(objectId);
+  const response = await stub.fetch("https://jarvis-agent-jobs/enqueue", {
+    method:"POST",
+    headers:{"content-type":"application/json"},
+    body:JSON.stringify({
+      id,
+      ownerId:String(env.TELEGRAM_OWNER_ID),
+      chatId:String(chatId),
+      prompt:String(prompt||"").trim().slice(0,5000),
+      task:String(task||"agent").slice(0,40),
+      research:research===true
+    })
+  });
+  const data = await response.json().catch(()=>({}));
+  if(!response.ok) throw new Error(String(data.error||"Jarvis could not enqueue the autonomous task.").slice(0,500));
+  await send(env,chatId,
+    "🛠 Jarvis picked up your task.\nJob: "+id+"\nQueue position: "+String(data.position||1)+"\n\nI’ll inspect the real workspace, make changes on an isolated branch, run the relevant checks, and send the actual result here. You do not need to copy a job brief into another tool.");
+  return data;
+}
+function isAgentWorkRequest(raw) {
+  const prompt = String(raw || "");
+  const directProjectIntent = /\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update)\b[\s\S]{0,120}\b(app|application|website|web\s?app|repository|repo|codebase|project|client|worker|bot|workflow|software|api|feature|script|module|backend|frontend|android|telegram|jarvis)\b/i.test(prompt);
+  const indirectProjectIntent = /\b(?:do the same|same (?:thing|workflow|behavior|approach)|work on|take care of|handle|finish|complete|pick up|resume)\b/i.test(prompt)
+    && /\b(?:jarvis|web\s?app|website|android(?:\s+app(?:lication)?)?|application|telegram(?:\s+(?:client|bot))?|client|project|codebase|repository|repo|worker|bot)\b/i.test(prompt);
+  return directProjectIntent || indirectProjectIntent;
+}
+
 async function resetJarvis(env, userId) {
   const base = String(env.JARVIS_WORKER_URL || "").replace(/\/$/, "");
   if (!base || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
@@ -506,8 +542,8 @@ function help() {
     "General AI is routed to your existing Jarvis Worker. Compiler jobs use GitHub's public runners.",
     "",
     "AI: send a plain message, or use /ask, /research, /task <mode> <prompt>.",
-    "Modes: general, reasoning, writing, research, math, study, coding, security, data, translation, summarization, planning, creative, health, legal, finance, travel, shopping, presentation.",
-    "Shortcuts: /code /study /math /write /think /data /translate /summarize /plan /creative /travel /shop /present /security /health /legal /finance.",
+    "Modes: general, reasoning, writing, research, math, study, coding, agent, security, data, translation, summarization, planning, creative, health, legal, finance, travel, shopping, presentation.",
+    "Shortcuts: /agent /code /study /math /write /think /data /translate /summarize /plan /creative /travel /shop /present /security /health /legal /finance.",
     "Conversation: /new resets Telegram chat history in Jarvis. /cancel cancels a pending build choice.",
     "",
     "Builder: /build <describe the project; include any source or download link you have>",
@@ -607,6 +643,10 @@ async function handleText(env, message) {
     if (!argument) return send(env, chatId, "Tell Jarvis what to build. You can include a public Git, SourceForge, Dropbox, Google Drive or direct archive link. Example: /build build a kernel for POCO F7 from https://sourceforge.net/projects/example/files/kernel.zip. For a clean project: /build create an Android app from zero.");
     return buildFromNaturalLanguage(env, fromId, chatId, argument);
   }
+  if (command === "/agent") {
+    if (!argument) throw new Error("Usage: /agent <describe the work>. Jarvis will inspect, edit, test and repair the project itself.");
+    return queueAgentWork(env,chatId,argument,"agent",false);
+  }
   if (command === "/securitylab") {
     if (!argument) return send(env, chatId, "Describe what you want tested. Examples: /securitylab audit this APK https://example.org/app.apk ; /securitylab audit my source https://example.org/project.zip ; /securitylab check my website security headers https://example.org ; /securitylab create a local security testing lab.");
     return runSecurityLabFromNaturalLanguage(env, fromId, chatId, argument);
@@ -646,16 +686,19 @@ Use /status to monitor it.`);
   if (command === "/task") {
     const m = argument.match(/^(\S+)\s+([\s\S]+)$/);
     if (!m || !TASKS.has(m[1].toLowerCase())) throw new Error("Usage: /task <mode> <prompt>. Use /help to list modes.");
+    if (m[1].toLowerCase() === "agent") return queueAgentWork(env,chatId,m[2],"agent",false);
     return send(env, chatId, await askJarvis(env, fromId, m[2], m[1].toLowerCase(), m[1].toLowerCase() === "research"));
   }
   if (command.startsWith("/")) {
     const key = command.slice(1);
     if (SHORTCUTS[key]) {
       if (!argument) throw new Error(`Usage: ${command} <prompt>`);
+      if (SHORTCUTS[key] === "agent") return queueAgentWork(env,chatId,argument,"agent",false);
       return send(env, chatId, await askJarvis(env, fromId, argument, SHORTCUTS[key], SHORTCUTS[key] === "research"));
     }
     throw new Error("Unknown command. Send /help.");
   }
+  if (isAgentWorkRequest(raw)) return queueAgentWork(env,chatId,raw,"agent",false);
   return send(env, chatId, await askJarvis(env, fromId, raw, "general", false));
 }
 async function processUpdate(env, update) {
@@ -677,6 +720,77 @@ async function processUpdate(env, update) {
     catch (sendError) { console.error("Telegram reply failed", String(sendError).slice(0, 200)); }
   }
 }
+
+export class JarvisAgentJobs {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+  async fetch(request) {
+    const url=new URL(request.url);
+    if(request.method!=="POST"||url.pathname!=="/enqueue") return json({error:"Not found"},404);
+    let job;
+    try{job=await request.json();}catch{return json({error:"Invalid job JSON"},400);}
+    if(String(job.ownerId||"")!==String(this.env.TELEGRAM_OWNER_ID)||String(job.chatId||"")!==String(this.env.TELEGRAM_OWNER_ID)) return json({error:"This private job queue is owner-only."},403);
+    const prompt=String(job.prompt||"").trim().slice(0,5000);
+    if(!prompt) return json({error:"A non-empty task description is required."},400);
+    const queue=await this.ctx.storage.get("queue")||[];
+    if(queue.length>=8) return json({error:"Jarvis already has eight queued Telegram jobs. Check back after one finishes."},429);
+    const item={
+      id:String(job.id||crypto.randomUUID()).slice(0,80),
+      ownerId:String(job.ownerId),
+      chatId:String(job.chatId),
+      prompt,
+      task:String(job.task||"agent").slice(0,40),
+      research:job.research===true,
+      createdAt:Date.now()
+    };
+    if(queue.some(x=>x.id===item.id)||(await this.ctx.storage.get("active"))?.id===item.id) return json({jobId:item.id,duplicate:true,position:0});
+    queue.push(item);
+    await this.ctx.storage.put("queue",queue);
+    if(await this.ctx.storage.getAlarm()===null) await this.ctx.storage.setAlarm(Date.now()+250);
+    return json({jobId:item.id,position:queue.length,queued:true});
+  }
+  async alarm() {
+    const active=await this.ctx.storage.get("active");
+    if(active) {
+      if(active.status==="result") {
+        try {
+          await send(this.env,active.chatId,active.reply);
+          await this.ctx.storage.delete("active");
+          const remaining=await this.ctx.storage.get("queue")||[];
+          if(remaining.length) await this.ctx.storage.setAlarm(Date.now()+1000);
+          return;
+        } catch(error) {
+          await this.ctx.storage.setAlarm(Date.now()+30000);
+          return;
+        }
+      }
+      await this.ctx.storage.put("active",{
+        ...active,
+        status:"result",
+        reply:"⚠️ Jarvis job "+active.id+" was interrupted before a verifiable result was saved. I did not repeat it automatically because it may already have made repository changes. Check the working branch before asking Jarvis to resume."
+      });
+      await this.ctx.storage.setAlarm(Date.now()+250);
+      return;
+    }
+    const queue=await this.ctx.storage.get("queue")||[];
+    if(!queue.length) return;
+    const job=queue.shift();
+    await this.ctx.storage.put("queue",queue);
+    await this.ctx.storage.put("active",{...job,status:"running"});
+    let reply;
+    try {
+      const answer=await askJarvis(this.env,job.ownerId,job.prompt,job.task,job.research,255000);
+      reply="✅ Jarvis finished job "+job.id+".\n\n"+answer;
+    } catch(error) {
+      reply="⚠️ Jarvis could not complete job "+job.id+".\n\n"+String(error?.message||error).slice(0,1800)+"\n\nNo successful result is being claimed. Any working-branch changes should be inspected before resuming.";
+    }
+    await this.ctx.storage.put("active",{...job,status:"result",reply});
+    await this.ctx.storage.setAlarm(Date.now()+250);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
