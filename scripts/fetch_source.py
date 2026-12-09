@@ -7,6 +7,9 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 24 * 1024 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 250_000
+MAX_COMPRESSION_RATIO = 500
 DOWNLOAD_TIMEOUT = 240
 DOWNLOAD_RETRIES = 8
 DEFAULT_SOURCE_INTAKE_TIMEOUT_SECONDS = 90 * 60
@@ -184,6 +187,19 @@ def read_bounded_response(response, max_bytes: int, stage: str, initial_data: by
         if len(data) > max_bytes:
             die(f"{stage} exceeded its {max_bytes:,}-byte safety limit.")
     return bytes(data)
+
+
+def report_extraction_progress(stage: str, entries_done: int, entries_total: int, bytes_done: int, bytes_total: int, last_report_at: float) -> float:
+    now = time.monotonic()
+    if now - last_report_at >= 3 or entries_done >= entries_total:
+        byte_label = f"{bytes_done:,}/{bytes_total:,} bytes" if bytes_total else f"{bytes_done:,} bytes"
+        print(
+            f"SOURCE EXTRACTION: {stage} · {entries_done}/{entries_total} entries · {byte_label} · "
+            f"{source_elapsed(now):.0f}s total elapsed.",
+            flush=True,
+        )
+        return now
+    return last_report_at
 
 
 def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str, str] | None = None):
@@ -458,7 +474,7 @@ def download_public_asset(url: str, target: Path, purpose: str) -> str:
 
 def google_drive_download(url: str, target: Path) -> str:
     with open_url(url) as response:
-        data = response.read(3 * 1024 * 1024)
+        data = read_bounded_response(response, 3 * 1024 * 1024, "Google Drive download page")
         final_url = response.geturl()
         if "text/html" not in response.headers.get("Content-Type", "").lower():
             stream_to_file(response, target, initial_data=data)
@@ -480,7 +496,7 @@ def resolve_mediafire(url: str) -> str:
     if "mediafire.com" not in host:
         return url
     with open_url(url) as response:
-        html = response.read(4 * 1024 * 1024).decode("utf-8", "ignore")
+        html = read_bounded_response(response, 4 * 1024 * 1024, "MediaFire download page").decode("utf-8", "ignore")
         page_url = response.geturl()
     patterns = [
         r"""id=["']downloadButton["'][^>]*href=["']([^"']+)""",
@@ -1061,53 +1077,172 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
 
 
 def safe_extract(archive: Path, dest: Path) -> str:
+    """Extract supported archives with path/link checks, expansion caps and live progress."""
+    dest.mkdir(parents=True, exist_ok=True)
+
+    def checked_target(name: str) -> Path:
+        normalized = str(name).replace("\\", "/")
+        path = PurePosixPath(normalized)
+        if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+            die("The archive contains an unsafe path and was not extracted: " + str(name)[:180])
+        target = dest.joinpath(*path.parts)
+        try:
+            target.resolve().relative_to(dest.resolve())
+        except ValueError:
+            die("The archive contains a path outside the extraction directory.")
+        return target
+
+    def extract_files(entries, open_member, kind: str) -> str:
+        if len(entries) > MAX_ARCHIVE_ENTRIES:
+            die(f"The {kind} contains {len(entries):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+        planned_total = sum(max(0, int(item["size"])) for item in entries if item["type"] == "file")
+        if planned_total > MAX_EXTRACTED_BYTES:
+            die(f"The {kind} expands to more than the {MAX_EXTRACTED_BYTES / (1024 ** 3):.0f} GiB safety limit.")
+        if archive.stat().st_size and planned_total / max(1, archive.stat().st_size) > MAX_COMPRESSION_RATIO:
+            die(f"The {kind} compression ratio exceeds the {MAX_COMPRESSION_RATIO}:1 safety limit.")
+        print(
+            f"SOURCE EXTRACTION: starting {kind} · {len(entries):,} entries · "
+            f"{planned_total:,} declared file bytes.",
+            flush=True,
+        )
+        bytes_done = 0
+        entries_done = 0
+        last_report = time.monotonic()
+        for item in entries:
+            source_deadline_remaining(kind + " extraction")
+            target = checked_target(item["name"])
+            if item["type"] == "dir":
+                target.mkdir(parents=True, exist_ok=True)
+                entries_done += 1
+                last_report = report_extraction_progress(kind, entries_done, len(entries), bytes_done, planned_total, last_report)
+                continue
+            if item["type"] != "file":
+                die(f"The {kind} contains a link, device or unsupported entry: {str(item['name'])[:160]}")
+            expected = int(item["size"])
+            if expected < 0 or expected > MAX_EXTRACTED_BYTES or bytes_done + expected > MAX_EXTRACTED_BYTES:
+                die(f"The {kind} exceeds the expanded-size safety limit.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            try:
+                with open_member(item) as source, target.open("wb") as output:
+                    while True:
+                        source_deadline_remaining(kind + " extraction")
+                        chunk = source.read(1024 * 1024)
+                        source_deadline_remaining(kind + " extraction")
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > expected or written > MAX_EXTRACTED_BYTES or bytes_done + written > MAX_EXTRACTED_BYTES:
+                            die(f"The {kind} entry expanded beyond its declared size: {str(item['name'])[:160]}")
+                        output.write(chunk)
+                        now = time.monotonic()
+                        if now - last_report >= 3:
+                            projected = bytes_done + written
+                            last_report = report_extraction_progress(kind, entries_done, len(entries), projected, planned_total, last_report - 4)
+                if written != expected:
+                    target.unlink(missing_ok=True)
+                    die(f"The {kind} entry size did not match its archive metadata: {str(item['name'])[:160]}")
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+            bytes_done += written
+            entries_done += 1
+            last_report = report_extraction_progress(kind, entries_done, len(entries), bytes_done, planned_total, last_report)
+        print(f"SOURCE EXTRACTION COMPLETE: {kind} · {entries_done:,} entries · {bytes_done:,} bytes.", flush=True)
+        return kind
+
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
-            for item in z.infolist():
-                p = PurePosixPath(item.filename)
-                mode = (item.external_attr >> 16) & 0o170000
-                if p.is_absolute() or ".." in p.parts or mode == 0o120000:
-                    die("The ZIP contains an unsafe path or symbolic link and was not extracted.")
-            z.extractall(dest)
-        return "zip"
+            infos = z.infolist()
+            if len(infos) > MAX_ARCHIVE_ENTRIES:
+                die(f"The ZIP contains {len(infos):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+            entries = []
+            for info in infos:
+                source_deadline_remaining("ZIP archive inspection")
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000:
+                    die("The ZIP contains a symbolic link and was not extracted.")
+                if info.is_dir():
+                    entries.append({"name": info.filename, "size": 0, "type": "dir", "info": info})
+                else:
+                    if info.file_size > MAX_EXTRACTED_BYTES:
+                        die("A ZIP member exceeds the expanded-size safety limit.")
+                    ratio = info.file_size / max(1, info.compress_size)
+                    if ratio > MAX_COMPRESSION_RATIO:
+                        die(f"A ZIP member exceeds the {MAX_COMPRESSION_RATIO}:1 compression-ratio limit.")
+                    entries.append({"name": info.filename, "size": info.file_size, "type": "file", "info": info})
+            return extract_files(entries, lambda item: z.open(item["info"]), "ZIP")
     try:
         with tarfile.open(archive, "r:*") as tf:
             members = tf.getmembers()
-            for item in members:
-                p = PurePosixPath(item.name)
-                if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev():
-                    die("The TAR contains an unsafe path, link or device entry.")
-            tf.extractall(dest, members=members)
-        return "tar"
+            entries = []
+            for member in members:
+                source_deadline_remaining("TAR archive inspection")
+                if member.isdir():
+                    entries.append({"name": member.name, "size": 0, "type": "dir", "member": member})
+                elif member.isfile():
+                    entries.append({"name": member.name, "size": member.size, "type": "file", "member": member})
+                else:
+                    die("The TAR contains an unsafe link, device or non-regular entry: " + member.name[:160])
+            return extract_files(entries, lambda item: tf.extractfile(item["member"]), "TAR")
     except tarfile.ReadError:
         pass
-    # libarchive and 7-Zip handle 7z/RAR/ISO/CAB/CPIO and additional archive
-    # families without using the filename extension as a security decision.
+
     if shutil.which("bsdtar"):
-        listing=subprocess.run(["bsdtar","-tf",str(archive)],capture_output=True,text=True,timeout=90)
-        if listing.returncode==0:
-            names=[line for line in listing.stdout.splitlines() if line]
+        source_deadline_remaining("libarchive inventory")
+        listing = subprocess.run(
+            ["bsdtar", "-tf", str(archive)], capture_output=True, text=True,
+            timeout=source_subprocess_timeout(90, "libarchive inventory")
+        )
+        if listing.returncode == 0:
+            names = [line for line in listing.stdout.splitlines() if line]
+            if len(names) > MAX_ARCHIVE_ENTRIES:
+                die("The archive exceeds the entry-count safety limit.")
             for name in names:
-                p=PurePosixPath(name)
-                if p.is_absolute() or ".." in p.parts:
-                    die("The archive contains an unsafe path and was not extracted.")
-            extracted=subprocess.run(["bsdtar","-xf",str(archive),"-C",str(dest)],capture_output=True,text=True,timeout=600)
-            if extracted.returncode==0: return "libarchive"
-            die("libarchive could not safely extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
-    if shutil.which("7z"):
-        listing=subprocess.run(["7z","l","-slt",str(archive)],capture_output=True,text=True,timeout=90)
-        if listing.returncode==0:
+                checked_target(name)
+            source_deadline_remaining("libarchive extraction")
+            print(f"SOURCE EXTRACTION: libarchive is extracting {len(names):,} inspected entries.", flush=True)
+            extracted = subprocess.run(
+                ["bsdtar", "-xvf", str(archive), "-C", str(dest)],
+                timeout=source_subprocess_timeout(600, "libarchive extraction")
+            )
+            if extracted.returncode == 0:
+                source_deadline_remaining("libarchive extraction completion")
+                print("SOURCE EXTRACTION COMPLETE: libarchive.", flush=True)
+                return "libarchive"
+            die("libarchive could not safely extract this archive (exit " + str(extracted.returncode) + ").")
+
+    tool = shutil.which("7z") or shutil.which("7zz")
+    if tool:
+        source_deadline_remaining("7-Zip archive inventory")
+        listing = subprocess.run(
+            [tool, "l", "-slt", str(archive)], capture_output=True, text=True,
+            timeout=source_subprocess_timeout(90, "7-Zip archive inventory")
+        )
+        if listing.returncode == 0:
+            names = []
             for line in listing.stdout.splitlines():
                 if line.startswith("Path = "):
-                    name=line[7:]; p=PurePosixPath(name)
-                    if p.is_absolute() or ".." in p.parts:
-                        die("The archive contains an unsafe path and was not extracted.")
+                    name = line[7:]
+                    checked_target(name)
+                    names.append(name)
                 if line.startswith("Symbolic Link = ") or line.startswith("Hard Link = "):
                     die("The archive contains links. Jarvis refuses to extract untrusted links.")
-            extracted=subprocess.run(["7z","x","-y","-o"+str(dest),str(archive)],capture_output=True,text=True,timeout=600)
-            if extracted.returncode==0: return "7z"
-            die("7-Zip could not extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
+            if len(names) > MAX_ARCHIVE_ENTRIES:
+                die("The archive exceeds the entry-count safety limit.")
+            source_deadline_remaining("7-Zip extraction")
+            print(f"SOURCE EXTRACTION: 7-Zip is extracting {len(names):,} inspected entries.", flush=True)
+            extracted = subprocess.run(
+                [tool, "x", "-y", "-bsp1", "-o" + str(dest), str(archive)],
+                timeout=source_subprocess_timeout(600, "7-Zip extraction")
+            )
+            if extracted.returncode == 0:
+                source_deadline_remaining("7-Zip extraction completion")
+                print("SOURCE EXTRACTION COMPLETE: 7-Zip.", flush=True)
+                return "7z"
+            die("7-Zip could not safely extract this archive (exit " + str(extracted.returncode) + ").")
     die("This binary was stored and content-inspected, but no safe archive extractor recognized its container. Its bytes remain available in the input inspection report.")
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
