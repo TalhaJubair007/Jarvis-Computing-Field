@@ -31,6 +31,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_susfs_feature_profiles.py'
           python -m unittest discover -s tests -p 'test_builder_recovery.py'
+          python -m unittest discover -s tests -p 'test_root_manager_sync.py'
       - name: Validate single-pass and resumable source downloads
         run: python scripts/test_source_download.py
       - name: Validate KernelSU-Next SUSFS compatibility commit handoff and patch application
