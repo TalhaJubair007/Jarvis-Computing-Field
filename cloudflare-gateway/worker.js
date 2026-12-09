@@ -519,7 +519,11 @@ async function queueAgentWork(env, chatId, prompt, task = "agent", research = fa
   return data;
 }
 function isAgentWorkRequest(raw) {
-  return /\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update)\b[\s\S]{0,120}\b(app|application|website|web\s?app|repository|repo|codebase|project|client|worker|bot|workflow|software|api|feature|script|module|backend|frontend|android|telegram|jarvis)\b/i.test(String(raw||""));
+  const prompt = String(raw || "");
+  const directProjectIntent = /\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update)\b[\s\S]{0,120}\b(app|application|website|web\s?app|repository|repo|codebase|project|client|worker|bot|workflow|software|api|feature|script|module|backend|frontend|android|telegram|jarvis)\b/i.test(prompt);
+  const indirectProjectIntent = /\b(?:do the same|same (?:thing|workflow|behavior|approach)|work on|take care of|handle|finish|complete|pick up|resume)\b/i.test(prompt)
+    && /\b(?:jarvis|web\s?app|website|android(?:\s+app(?:lication)?)?|application|telegram(?:\s+(?:client|bot))?|client|project|codebase|repository|repo|worker|bot)\b/i.test(prompt);
+  return directProjectIntent || indirectProjectIntent;
 }
 
 async function resetJarvis(env, userId) {
