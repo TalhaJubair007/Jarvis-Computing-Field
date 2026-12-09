@@ -4954,7 +4954,7 @@ async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[]
     .bind(jobId,client,prompt,String(task||"agent").slice(0,40)).run();
   await recordAgentActivity(env,client,jobId,"queued","Task accepted",prompt);
   try {
-    const base=String(env.JARVIS_AGENT_GATEWAY_URL).replace(/\/+$/,"");
+    const base=gatewayUrl.replace(/\/+$/,"");
     const response=await fetch(base+"/agent/enqueue",{
       method:"POST",
       headers:{"content-type":"application/json","authorization":"Bearer "+gatewaySecret},
