@@ -9,12 +9,78 @@ from pathlib import Path, PurePosixPath
 MAX_BYTES = 6 * 1024 * 1024 * 1024
 DOWNLOAD_TIMEOUT = 240
 DOWNLOAD_RETRIES = 8
+DEFAULT_SOURCE_INTAKE_TIMEOUT_SECONDS = 90 * 60
+DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS = 180
+SOURCE_INTAKE_STARTED_AT: float | None = None
+SOURCE_INTAKE_DEADLINE_AT: float | None = None
+SOURCE_STALL_TIMEOUT_SECONDS = DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS
 SOURCEFORGE_RELEASE_SELECTION: dict = {}
 UA = "Jarvis-Universal-Builder/1.1"
 
 def die(message: str) -> None:
     print("SOURCE ERROR: " + message, file=sys.stderr)
     raise SystemExit(2)
+
+
+def source_elapsed(now: float | None = None) -> float:
+    if SOURCE_INTAKE_STARTED_AT is None:
+        return 0.0
+    current = time.monotonic() if now is None else now
+    return max(0.0, current - SOURCE_INTAKE_STARTED_AT)
+
+
+def source_deadline_remaining(stage: str) -> float | None:
+    if SOURCE_INTAKE_DEADLINE_AT is None:
+        return None
+    remaining = SOURCE_INTAKE_DEADLINE_AT - time.monotonic()
+    if remaining <= 0:
+        die(
+            f"Overall source-intake deadline exceeded during {stage} after "
+            f"{source_elapsed():.0f}s. Check the source host, network and selected archive, "
+            "then retry with a fresh source link."
+        )
+    return remaining
+
+
+def source_http_timeout(requested: float, stage: str) -> float:
+    limits = [float(requested), float(SOURCE_STALL_TIMEOUT_SECONDS)]
+    remaining = source_deadline_remaining(stage)
+    if remaining is not None:
+        limits.append(remaining)
+    return max(1.0, min(limits))
+
+
+def source_subprocess_timeout(requested: float, stage: str) -> float:
+    remaining = source_deadline_remaining(stage)
+    return max(1.0, min(float(requested), remaining)) if remaining is not None else float(requested)
+
+
+def source_sleep(seconds: float, stage: str) -> None:
+    remaining = source_deadline_remaining(stage)
+    delay = max(0.0, float(seconds))
+    if remaining is not None:
+        delay = min(delay, remaining)
+    if delay:
+        time.sleep(delay)
+    source_deadline_remaining(stage)
+
+
+def ensure_source_stall(
+    last_progress_at: float,
+    stage: str,
+    host: str,
+    bytes_received: int,
+    now: float | None = None,
+) -> None:
+    current = time.monotonic() if now is None else now
+    stalled_for = max(0.0, current - last_progress_at)
+    if stalled_for >= SOURCE_STALL_TIMEOUT_SECONDS:
+        die(
+            f"{stage} stalled: no bytes received for {stalled_for:.0f}s from {host or 'unknown host'}; "
+            f"{bytes_received:,} bytes received after {source_elapsed(current):.0f}s total. "
+            "Check the source link or mirror and retry."
+        )
+
 
 def check_public_url(value: str) -> urllib.parse.SplitResult:
     try:
@@ -103,9 +169,10 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str, str] | None = None):
+    host = urllib.parse.urlsplit(url).hostname or ""
+    effective_timeout = source_http_timeout(timeout, "connection to " + host)
     check_public_url(url)
     opener = urllib.request.build_opener(SafeRedirect())
-    host = urllib.parse.urlsplit(url).hostname or ""
     headers = {
         "User-Agent": UA,
         "Accept": "*/*",
@@ -114,18 +181,18 @@ def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str,
         **(extra_headers or {}),
     }
     request = urllib.request.Request(url, headers=headers)
-    return opener.open(request, timeout=timeout)
+    return opener.open(request, timeout=effective_timeout)
 
 
 def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
-    """Stream an HTTP response with bounded retries and byte-range resume.
+    """Stream an HTTP response with bounded retries, progress and byte-range resume.
 
     A retry is accepted only when the server confirms the exact requested
-    Content-Range. If a mirror ignores Range, the partial file is discarded
-    before reading the new full response; mixed or duplicated bytes are never
-    appended silently.
+    Content-Range. Each socket read is stall-bounded and the whole source intake
+    shares one finite monotonic deadline.
     """
     download_url = response.geturl()
+    host = urllib.parse.urlsplit(download_url).hostname or "unknown host"
     target.parent.mkdir(parents=True, exist_ok=True)
     expected_total = None
     filename = response.headers.get_filename() or Path(
@@ -142,8 +209,20 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
     active = response
     preserve_initial_prefix = bool(initial_data)
     attempts = 0
+    transfer_started = time.monotonic()
+    last_progress_at = transfer_started
+    last_report_at = transfer_started
+    initial_size = target.stat().st_size if target.exists() else 0
+    last_report_size = initial_size
+    print(
+        "SOURCE INTAKE: downloading from " + host + " · "
+        + (f"{expected_total:,} bytes expected" if expected_total else "total size unknown")
+        + f" · stall limit {SOURCE_STALL_TIMEOUT_SECONDS}s.",
+        flush=True,
+    )
 
     while True:
+        source_deadline_remaining("archive download")
         offset = target.stat().st_size if target.exists() else 0
         try:
             if active is None:
@@ -156,7 +235,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
 
             if status == 206:
                 content_range = active.headers.get("Content-Range", "")
-                match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range.strip(), re.I)
+                match = re.fullmatch(r"bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", content_range.strip(), re.I)
                 if not match or int(match.group(1)) != offset or int(match.group(2)) < offset:
                     active.close()
                     active = None
@@ -177,8 +256,6 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                         raise ConnectionError("download mirror changed the asset size; restarting safely")
                     expected_total = range_total
             elif status == 200:
-                # A server that ignores Range is sending the whole object.
-                # Truncate stale partial data before accepting the response.
                 if offset and not preserve_initial_prefix:
                     target.write_bytes(b"")
                     offset = 0
@@ -204,6 +281,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
             received = 0
             with target.open("ab" if offset else "wb") as output:
                 while True:
+                    source_deadline_remaining("archive download")
                     try:
                         block = active.read(1024 * 1024)
                     except http.client.IncompleteRead as exc:
@@ -213,7 +291,9 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
                             output.write(exc.partial)
                             output.flush()
+                            last_progress_at = time.monotonic()
                         raise ConnectionError("server closed the response before the declared body was complete") from exc
+                    source_deadline_remaining("archive download")
                     if not block:
                         break
                     received += len(block)
@@ -221,7 +301,28 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                         die("The source archive exceeds the remote builder's 6 GB intake limit.")
                     output.write(block)
                     output.flush()
+                    now = time.monotonic()
+                    last_progress_at = now
+                    current_size = offset + received
+                    if now - last_report_at >= 5:
+                        elapsed = max(now - transfer_started, 0.001)
+                        delta_seconds = max(now - last_report_at, 0.001)
+                        speed = (current_size - last_report_size) / delta_seconds / (1024 * 1024)
+                        average = max(current_size - initial_size, 0) / elapsed / (1024 * 1024)
+                        if expected_total:
+                            percent = f"{min(100.0, current_size / expected_total * 100):.1f}%"
+                        else:
+                            percent = "total size unknown"
+                        print(
+                            f"SOURCE PROGRESS: {current_size:,} bytes · {percent} · "
+                            f"{speed:.2f} MiB/s recent · {average:.2f} MiB/s average · "
+                            f"{elapsed:.0f}s elapsed · last progress 0s ago.",
+                            flush=True,
+                        )
+                        last_report_at = now
+                        last_report_size = current_size
 
+            source_deadline_remaining("archive verification")
             if expected_body_bytes is not None and received != expected_body_bytes:
                 raise ConnectionError(
                     f"incomplete response body ({received} of {expected_body_bytes} bytes received)"
@@ -234,6 +335,14 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 )
             if actual_size < 100:
                 die("The downloaded content is empty or too small to be a source archive.")
+            elapsed = max(time.monotonic() - transfer_started, 0.001)
+            average = max(actual_size - initial_size, 0) / elapsed / (1024 * 1024)
+            print(
+                f"SOURCE COMPLETE: {actual_size:,} bytes received from {host} in {elapsed:.1f}s "
+                f"· {average:.2f} MiB/s average."
+                + (f" Expected {expected_total:,} bytes." if expected_total is not None else " Total size was unknown."),
+                flush=True,
+            )
             return filename
 
         except urllib.error.HTTPError as exc:
@@ -243,7 +352,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 pass
             range_total = None
             content_range = exc.headers.get("Content-Range", "") if exc.headers else ""
-            match = re.fullmatch(r"bytes\s+\*/(\d+)", content_range.strip(), re.I)
+            match = re.fullmatch(r"bytes\\s+\\*/(\\d+)", content_range.strip(), re.I)
             if match:
                 range_total = int(match.group(1))
             if exc.code == 416 and offset >= 100 and (
@@ -259,6 +368,10 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 preserve_initial_prefix = False
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError,
                 http.client.HTTPException, ConnectionError) as exc:
+            now = time.monotonic()
+            current_size = target.stat().st_size if target.exists() else 0
+            ensure_source_stall(last_progress_at, "Download", host, current_size, now=now)
+            source_deadline_remaining("download retry")
             if active is not None:
                 try:
                     active.close()
@@ -266,7 +379,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                     pass
             active = None
             preserve_initial_prefix = False
-            retained = target.stat().st_size if target.exists() else 0
+            retained = current_size
             if retained > MAX_BYTES:
                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
             if expected_total is not None and retained > expected_total:
@@ -278,13 +391,15 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
             if attempts > DOWNLOAD_RETRIES:
                 die(
                     f"Download interrupted after {DOWNLOAD_RETRIES} resume attempts; "
-                    f"{retained / (1024 * 1024):.1f} MiB were retained. Last error: {exc}"
+                    f"{retained / (1024 * 1024):.1f} MiB were retained from {host} after "
+                    f"{source_elapsed(now):.0f}s. Last error: {exc}"
                 )
             print(
                 f"Download interrupted ({exc}); retaining {retained / (1024 * 1024):.1f} MiB "
-                f"and retrying with HTTP Range ({attempts}/{DOWNLOAD_RETRIES})."
+                f"from {host}; retrying with HTTP Range ({attempts}/{DOWNLOAD_RETRIES}).",
+                flush=True,
             )
-            time.sleep(min(2 * attempts, 10))
+            source_sleep(min(2 * attempts, 10), "download retry")
         finally:
             preserve_initial_prefix = False
 
@@ -305,8 +420,8 @@ def download_url_to_file(url: str, target: Path) -> str:
             last_error = exc
         if attempt >= DOWNLOAD_RETRIES:
             die(f"Could not connect to the download host after {DOWNLOAD_RETRIES} retries: {last_error}")
-        print(f"Download connection failed ({last_error}); retrying ({attempt + 1}/{DOWNLOAD_RETRIES}).")
-        time.sleep(min(2 * (attempt + 1), 10))
+        print(f"Download connection failed ({last_error}); retrying ({attempt + 1}/{DOWNLOAD_RETRIES}).", flush=True)
+        source_sleep(min(2 * (attempt + 1), 10), "download connection retry")
     die("Download failed unexpectedly.")
 
 
@@ -1234,7 +1349,7 @@ def download_sourceforge_release_images(dest: Path) -> None:
     print(json.dumps(selection, indent=2))
 
 def main():
-    global MAX_BYTES
+    global MAX_BYTES, SOURCE_INTAKE_STARTED_AT, SOURCE_INTAKE_DEADLINE_AT, SOURCE_STALL_TIMEOUT_SECONDS
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True)
     parser.add_argument("--ref", default="")
@@ -1242,12 +1357,35 @@ def main():
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--raw-output", default="", help="Save a public download exactly as received instead of unpacking it.")
     parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
+    parser.add_argument(
+        "--intake-timeout-seconds", type=int,
+        default=int(os.environ.get("JARVIS_SOURCE_INTAKE_TIMEOUT_SECONDS", str(DEFAULT_SOURCE_INTAKE_TIMEOUT_SECONDS))),
+        help="Overall finite source-intake deadline; default 5400 seconds (90 minutes).",
+    )
+    parser.add_argument(
+        "--stall-timeout-seconds", type=int,
+        default=int(os.environ.get("JARVIS_SOURCE_STALL_TIMEOUT_SECONDS", str(DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS))),
+        help="Abort a transfer after this many seconds without socket progress; default 180 seconds.",
+    )
     parser.add_argument("--purpose", choices=["auto","kernel","android-app","zygisk","kpm","module-zip","apk"], default="auto")
     args = parser.parse_args()
     if args.max_bytes < 1024 or args.max_bytes > 6 * 1024 * 1024 * 1024:
         die("--max-bytes must be between 1 KiB and 6 GiB.")
+    if not 60 <= args.intake_timeout_seconds <= 4 * 60 * 60:
+        die("--intake-timeout-seconds must be between 60 seconds and 4 hours.")
+    if not 10 <= args.stall_timeout_seconds <= 15 * 60:
+        die("--stall-timeout-seconds must be between 10 and 900 seconds.")
     MAX_BYTES = args.max_bytes
+    SOURCE_STALL_TIMEOUT_SECONDS = args.stall_timeout_seconds
+    SOURCE_INTAKE_STARTED_AT = time.monotonic()
+    SOURCE_INTAKE_DEADLINE_AT = SOURCE_INTAKE_STARTED_AT + args.intake_timeout_seconds
+    print(
+        f"SOURCE INTAKE: started with a {args.intake_timeout_seconds // 60} minute overall deadline "
+        f"and a {SOURCE_STALL_TIMEOUT_SECONDS}s no-progress timeout.",
+        flush=True,
+    )
     original = args.url.strip()
+    source_deadline_remaining("URL validation / DNS")
     check_public_url(original)
     ref = args.ref.strip() or infer_repository_ref_from_page(original)
     dest = Path(args.dest).resolve()
