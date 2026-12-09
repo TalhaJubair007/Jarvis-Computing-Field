@@ -37,7 +37,7 @@ permissions:
   contents: read
 concurrency:
   group: jarvis-native-android-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
