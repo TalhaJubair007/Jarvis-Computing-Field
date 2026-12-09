@@ -117,6 +117,13 @@ jobs:
           xz -t "$RUNNER_TEMP/jarvis-beta11-speech.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta11-speech.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-speech.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-speech.patch"
+      - name: Apply Beta11 Stop All Jarvis Actions alias
+        run: |
+          base64 --decode scripts/patches/beta11/14-stop-all-jarvis-alias.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta11-command.patch.xz"
+          echo "1452883c204fa3e359266f7b197cd85fbe8c431ecefe0887b2901789f974024d  $RUNNER_TEMP/jarvis-beta11-command.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta11-command.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta11-command.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-command.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-command.patch"
       - name: Verify Beta11 independent Android Agent and Work controls
         run: python3 scripts/verify_beta11.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for diagnosis
