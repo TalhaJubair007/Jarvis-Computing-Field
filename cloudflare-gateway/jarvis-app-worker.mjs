@@ -5011,7 +5011,8 @@ async function apiRoute(req, env, ctx) {
     if (!equalish(String(b.telegramUserId || ""), String(env.TELEGRAM_OWNER_ID))) return json({ error: "This Jarvis bot is private to its owner." }, 403);
     const message = String(b.message || "").trim().slice(0, 5000);
     if (!message) return json({ error: "Send a message after /ask or /research." }, 400);
-    const agentId=JARVIS_CLIENT_AGENTS.has(String(b.agentId||""))?String(b.agentId):"telegram";
+    const clientHint=String(b.agentId||b.client||"");
+    const agentId=JARVIS_CLIENT_AGENTS.has(clientHint)?clientHint:"telegram";
     const sessionId=agentId==="telegram"?"telegram-owner":"agent-"+agentId;
     const jobId=String(b.jobId||"").slice(0,80);
     const rawIds=Array.isArray(b.fileIds)?b.fileIds:[];
@@ -5398,15 +5399,21 @@ async function apiRoute(req, env, ctx) {
     return json({agentId,jobs:result.results||[]});
   }
   if (method === "GET" && path === "/api/agent/activity") {
-    const result=await env.DB.prepare("SELECT id,agent_id,job_id,event_type,title,detail,created_at FROM agent_activity ORDER BY id DESC LIMIT 60").all();
-    return json({activity:result.results||[]});
+    const result=await env.DB.prepare(
+      "SELECT CAST(a.id AS TEXT) AS id,a.agent_id AS client,COALESCE(j.task,'agent') AS task,COALESCE(j.goal,a.title) AS prompt,"+
+      "CASE WHEN a.event_type='completed' THEN 'completed' WHEN a.event_type='failed' THEN 'failed' WHEN a.event_type='running' THEN 'running' ELSE 'queued' END AS status,"+
+      "a.detail AS summary,'' AS model,a.created_at,COALESCE(j.updated_at,a.created_at) AS updated_at "+
+      "FROM agent_activity a LEFT JOIN agent_jobs j ON j.id=a.job_id ORDER BY a.id DESC LIMIT 60"
+    ).all();
+    return json({activities:result.results||[]});
   }
   if (method === "GET" && path === "/api/messages") {
-    const agentId=jarvisClientAgentId(url.searchParams.get("agentId")||"web");
-    const sessionId="agent-"+agentId;
-    const r=await env.DB.prepare("SELECT role,content,model,task,created_at FROM messages WHERE session_id IN (?1,?2) ORDER BY id DESC LIMIT 80")
-      .bind(sessionId,agentId==="web"?"main":sessionId).all();
-    return json({agentId,messages:(r.results||[]).reverse()});
+    const r=await env.DB.prepare(
+      "SELECT role,content,model,task,created_at,"+
+      "CASE WHEN session_id='agent-android' THEN 'android' WHEN session_id='agent-web' OR session_id='main' THEN 'web' WHEN session_id='telegram-owner' THEN 'telegram' ELSE 'shared' END AS client "+
+      "FROM messages ORDER BY id DESC LIMIT 120"
+    ).all();
+    return json({messages:(r.results||[]).reverse()});
   }
   if (method === "DELETE" && path === "/api/messages") { await env.DB.prepare("DELETE FROM messages").run(); return json({ cleared: true }); }
   if (method === "POST" && path === "/api/kernel-source-upload/session") { try{return json(await createKernelSourceUploadSession(env,await readJson(req)))}catch(error){return json({error:String(error.message||error).slice(0,500)},400)} }
@@ -5472,7 +5479,7 @@ async function apiRoute(req, env, ctx) {
     const effectiveTask = task === "manual" || ((task === "general" || task === "coding") && isToolTask(inferredIntent)) ? inferredIntent : task;
     const explicitConnectedToolRequest = jarvisWantsConnectedTools(message);
     const connectedToolsRequested = isToolTask(effectiveTask) || explicitConnectedToolRequest;
-    const clientAgentId = jarvisClientAgentId(b.agentId || "web");
+    const clientAgentId = jarvisClientAgentId(b.agentId || b.client || "web");
     if(isToolTask(effectiveTask) && b.runSynchronously!==true) {
       try {
         const job=await enqueueJarvisClientAgent(env,clientAgentId,message,effectiveTask,ids,b.webSearch===true);
