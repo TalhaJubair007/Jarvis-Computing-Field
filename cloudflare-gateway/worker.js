@@ -478,12 +478,12 @@ async function runSecurityLabFromNaturalLanguage(env, userId, chatId, request) {
   const desc = targetType === "local-lab" ? "a generated local training fixture" : (targetType + " target " + targetUrl);
   return send(env, chatId, "Jarvis Security Lab selected its " + targetType + " test profile and queued the assessment.\\nTarget: " + desc + "\\nFocus: " + String(plan.focus || "automatic security review").slice(0, 300) + "\\nThe workflow will produce evidence, severity counts, remediation notes and a SHA-256 report checksum. Use /status for the run and /job <run-id> for details.");
 }
-async function askJarvis(env, userId, prompt, task, research, timeoutMs = 26000) {
+async function askJarvis(env, userId, prompt, task, research, timeoutMs = 26000, agentId = "telegram", jobId = "", fileIds = []) {
   if (!env.JARVIS_WORKER_URL || !env.JARVIS_TELEGRAM_SECRET) throw new Error("Jarvis Worker connection is not configured.");
   const base = String(env.JARVIS_WORKER_URL).replace(/\/$/, "");
   const r = await fetch(`${base}/api/bot/chat`, {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${env.JARVIS_TELEGRAM_SECRET}` },
-    body: JSON.stringify({ telegramUserId: String(userId), message: prompt.slice(0, 5000), task, webSearch: research }),
+    body: JSON.stringify({ telegramUserId: String(userId), message: prompt.slice(0, 5000), task, webSearch: research, agentId, jobId, fileIds:Array.isArray(fileIds)?fileIds.slice(0,10):[] }),
     signal: AbortSignal.timeout(Math.max(26000,Math.min(Number(timeoutMs)||26000,260000)))
   });
   const d = await r.json().catch(() => ({}));
@@ -495,28 +495,29 @@ function agentJobNamespace(env) {
   if (!env.JARVIS_AGENT_JOBS) throw new Error("Jarvis's durable agent-job queue is not configured. No long-running task was started.");
   return env.JARVIS_AGENT_JOBS;
 }
-async function queueAgentWork(env, chatId, prompt, task = "agent", research = false) {
+async function queueAgentWork(env, chatId, prompt, task = "agent", research = false, agentId = "telegram", notify = true, requestedJobId = "", fileIds = []) {
   const namespace = agentJobNamespace(env);
-  const id = crypto.randomUUID();
-  const objectId = namespace.idFromName("telegram-owner-" + String(env.TELEGRAM_OWNER_ID));
+  const id = String(requestedJobId || crypto.randomUUID()).slice(0,80);
+  const client = ["web","android"].includes(String(agentId)) ? String(agentId) : "telegram";
+  const queueName = client === "telegram" ? "telegram-owner-" : "client-agent-"+client+"-";
+  const objectId = namespace.idFromName(queueName + String(env.TELEGRAM_OWNER_ID));
   const stub = namespace.get(objectId);
   const response = await stub.fetch("https://jarvis-agent-jobs/enqueue", {
     method:"POST",
     headers:{"content-type":"application/json"},
     body:JSON.stringify({
-      id,
-      ownerId:String(env.TELEGRAM_OWNER_ID),
-      chatId:String(chatId),
+      id, ownerId:String(env.TELEGRAM_OWNER_ID), chatId:String(chatId),
       prompt:String(prompt||"").trim().slice(0,5000),
       task:String(task||"agent").slice(0,40),
-      research:research===true
+      research:research===true, agentId:client, notify:notify===true,
+      fileIds:Array.isArray(fileIds)?fileIds.map(String).slice(0,10):[]
     })
   });
   const data = await response.json().catch(()=>({}));
   if(!response.ok) throw new Error(String(data.error||"Jarvis could not enqueue the autonomous task.").slice(0,500));
-  await send(env,chatId,
+  if(notify) await send(env,chatId,
     "🛠 Jarvis picked up your task.\nJob: "+id+"\nQueue position: "+String(data.position||1)+"\n\nI’ll inspect the real workspace, make changes on an isolated branch, run the relevant checks, and send the actual result here. You do not need to copy a job brief into another tool.");
-  return data;
+  return {...data,jobId:id,agentId:client};
 }
 function isAgentWorkRequest(raw) {
   const prompt = String(raw || "");
@@ -732,6 +733,7 @@ export class JarvisAgentJobs {
     let job;
     try{job=await request.json();}catch{return json({error:"Invalid job JSON"},400);}
     if(String(job.ownerId||"")!==String(this.env.TELEGRAM_OWNER_ID)||String(job.chatId||"")!==String(this.env.TELEGRAM_OWNER_ID)) return json({error:"This private job queue is owner-only."},403);
+    const agentId=["web","android"].includes(String(job.agentId))?String(job.agentId):"telegram";
     const prompt=String(job.prompt||"").trim().slice(0,5000);
     if(!prompt) return json({error:"A non-empty task description is required."},400);
     const queue=await this.ctx.storage.get("queue")||[];
@@ -743,6 +745,9 @@ export class JarvisAgentJobs {
       prompt,
       task:String(job.task||"agent").slice(0,40),
       research:job.research===true,
+      agentId,
+      notify:job.notify!==false,
+      fileIds:Array.isArray(job.fileIds)?job.fileIds.map(String).slice(0,10):[],
       createdAt:Date.now()
     };
     if(queue.some(x=>x.id===item.id)||(await this.ctx.storage.get("active"))?.id===item.id) return json({jobId:item.id,duplicate:true,position:0});
@@ -756,7 +761,7 @@ export class JarvisAgentJobs {
     if(active) {
       if(active.status==="result") {
         try {
-          await send(this.env,active.chatId,active.reply);
+          if(active.notify!==false) await send(this.env,active.chatId,active.reply);
           await this.ctx.storage.delete("active");
           const remaining=await this.ctx.storage.get("queue")||[];
           if(remaining.length) await this.ctx.storage.setAlarm(Date.now()+1000);
@@ -781,7 +786,7 @@ export class JarvisAgentJobs {
     await this.ctx.storage.put("active",{...job,status:"running"});
     let reply;
     try {
-      const answer=await askJarvis(this.env,job.ownerId,job.prompt,job.task,job.research,255000);
+      const answer=await askJarvis(this.env,job.ownerId,job.prompt,job.task,job.research,255000,job.agentId,job.id,job.fileIds);
       reply="✅ Jarvis finished job "+job.id+".\n\n"+answer;
     } catch(error) {
       reply="⚠️ Jarvis could not complete job "+job.id+".\n\n"+String(error?.message||error).slice(0,1800)+"\n\nNo successful result is being claimed. Any working-branch changes should be inspected before resuming.";
@@ -794,6 +799,20 @@ export class JarvisAgentJobs {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/agent/enqueue") {
+      const supplied=String(request.headers.get("authorization")||"");
+      const token=supplied.startsWith("Bearer ")?supplied.slice(7):"";
+      if(!env.JARVIS_AGENT_GATEWAY_SECRET||!constantTimeTextEqual(token,env.JARVIS_AGENT_GATEWAY_SECRET)) return json({error:"Unauthorized agent gateway request."},401);
+      const body=await request.json().catch(()=>({}));
+      if(String(body.ownerId||"")!==String(env.TELEGRAM_OWNER_ID)) return json({error:"Owner identity mismatch."},403);
+      const agentId=String(body.agentId||"");
+      if(!["web","android"].includes(agentId)) return json({error:"Agent ID must be web or android."},400);
+      if(!body.jobId||!/^[-a-f0-9]{36}$/i.test(String(body.jobId))) return json({error:"A valid job ID is required."},400);
+      try {
+        const result=await queueAgentWork(env,env.TELEGRAM_OWNER_ID,String(body.prompt||""),String(body.task||"agent"),body.research===true,agentId,false,String(body.jobId),Array.isArray(body.fileIds)?body.fileIds:[]);
+        return json({queued:true,jobId:result.jobId,agentId,position:result.position||1},202);
+      } catch(error) { return json({error:String(error?.message||error).slice(0,700)},503); }
+    }
     if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, service: "jarvis-telegram-gateway", mode: "cloudflare-webhook", buildCompute: "github-actions-public-runners" });
     if (request.method !== "POST" || url.pathname !== "/telegram") return json({ error: "Not found" }, 404);
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_OWNER_ID) return json({ error: "Gateway is not configured" }, 503);
