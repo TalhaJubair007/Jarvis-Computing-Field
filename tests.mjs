@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, JarvisAgentJobs } from './cloudflare-gateway/worker.js';
+import jarvisAppWorker, { __test as jarvisAppTest } from './cloudflare-gateway/jarvis-app-worker.mjs';
 
 test('argument parser preserves quoted workspace names', () => {
   assert.deepEqual(parseArgs('https://github.com/a/b.git main arch/arm64/configs/foo_defconfig "poco f7"'), [
@@ -15,6 +16,13 @@ test('validates repository URLs, branches and defconfigs', () => {
   assert.throws(() => validBranch('../main'));
   assert.equal(configName('vendor/device_defconfig'), 'vendor/device_defconfig');
   assert.throws(() => configName('../bad_defconfig'));
+});
+test('natural Jarvis project implementation requests route to the durable agent', () => {
+  assert.equal(jarvisAppTest.isJarvisProjectWorkRequest('Rebuild Jarvis Assistant'), true);
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'general', 'Rebuild Jarvis Assistant'), 'agent');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('coding', 'coding', 'Fix my Jarvis web app'), 'agent');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'appbuilder', 'Build an Android app'), 'appbuilder');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'general', 'Explain Java recursion with an example'), 'general');
 });
 test('timing-safe webhook secret equality', () => {
   assert.equal(timingSafeEqual('secret-token', 'secret-token'), true);
