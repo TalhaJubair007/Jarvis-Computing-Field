@@ -3065,7 +3065,7 @@ async function geminiGenerateWithTools(env, messages, modelId, task, generationO
   if(!modernGemini) generationConfig.temperature=isCodingTask(task)?0.35:0.65;
   if(maxOutput>0) generationConfig.maxOutputTokens=maxOutput;
   const effort=String(generationOptions.reasoningEffort||"auto");
-  if(modernGemini&&generationOptions.modelInfo?.supportsReasoning&&["low","medium","high","xhigh","max"].includes(effort)) generationConfig.thinkingConfig={thinkingLevel:(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
+  if(modernGemini&&generationOptions.modelInfo?.supportsReasoning&&["low","medium","high","xhigh","max"].includes(effort)) generationConfig.thinkingConfig={thinkingLevel:(/^gemini-4-hydrogen$/i.test(modelId)&&(effort==="xhigh"||effort==="max"))?"XHIGH":(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
   let text="",finishReason="STOP",promptTokens=0,completionTokens=0,totalTokens=0,reported=false,executed=0;
   const maxToolRounds=isToolTask(task)?12:5;
   for(let round=0;round<maxToolRounds;round++){
@@ -3110,9 +3110,9 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
   if (!provider || (provider.requiresApiKey !== false && !env[provider.secret])) throw new Error("Direct provider " + route.provider + " is not configured. Add " + (provider?.secret || "its API key") + " as a Worker secret.");
   if (provider.id==="kilo" && String(env.KILO_FREE_DATA_USE_ACCEPTED||"").toLowerCase()!=="true") throw new Error("Kilo Free is disabled until you explicitly set KILO_FREE_DATA_USE_ACCEPTED=true after reviewing its upstream prompt-logging/data-use warning.");
   const openAiResponsesAvailable=provider.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(modelId);
-  const googleFunctionCallingAvailable=provider.id==="google" && /^gemini-3\.8-flash$/i.test(modelId);
+  const googleFunctionCallingAvailable=provider.id==="google" && (/^gemini-3\.8-flash$/i.test(modelId) || /^gemini-4-hydrogen$/i.test(modelId));
   const enableTools=useTools || isToolTask(task) || task==="agent" || task==="codeagent";
-  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 3.8 Flash, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
+  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 3.8 Flash or Gemini 4 Hydrogen, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
   if (messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("The direct provider adapter currently accepts text-only messages. Use a compatible multimodal OpenRouter route for image, audio, video or PDF attachments.");
   const flat = messages.map(m => ({ role:m.role, content:flattenMessageContent(m.content) }));
   const maxOutput = Math.max(0, Number(generationOptions.maxOutputTokens || 0));
@@ -3166,7 +3166,7 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
     if(maxOutput>0)generationConfig.maxOutputTokens=maxOutput;
     const effort=String(generationOptions.reasoningEffort||"auto");
     if(modernGemini && generationOptions.modelInfo?.supportsReasoning && ["low","medium","high","xhigh","max"].includes(effort)){
-      generationConfig.thinkingConfig={thinkingLevel:(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
+      generationConfig.thinkingConfig={thinkingLevel:(/^gemini-4-hydrogen$/i.test(modelId)&&(effort==="xhigh"||effort==="max"))?"XHIGH":(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
     }
     const body = { contents, generationConfig };
     if (system) body.systemInstruction = { parts:[{text:system}] };
