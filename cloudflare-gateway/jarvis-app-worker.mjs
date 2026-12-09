@@ -884,7 +884,7 @@ print("This ran outside your phone or PC.")</textarea></div>
 <button class="secondary" type="button" data-mcp-preset="supabase" data-mcp-name="Supabase MCP · project read-only" data-mcp-url="https://mcp.supabase.com/mcp?project_ref=uvcficewzdwsukuwrlcx&amp;read_only=true&amp;features=docs%2Cdatabase%2Cdebugging%2Cfunctions">Supabase · project read-only first</button>
 </div>
 <div class="notice">One-time credentials are still required: a fine-grained GitHub PAT (or GitHub OAuth in a client that supports it), a Cloudflare API token with only the account permissions you intend to grant, or a Supabase PAT scoped to this project. Supabase starts read-only here. Create separate, narrowly scoped tokens; do not paste account passwords or Global API Keys. The existing GitHub workspace agent remains available without a second connector.</div>
-<div class="panel"><h2>Add a remote MCP server</h2><p class="muted">Use a public HTTPS Streamable HTTP MCP endpoint. Bearer tokens are encrypted before storage and never sent to the browser after saving.</p>
+<h2>Add a remote MCP server</h2><p class="muted">Use a public HTTPS Streamable HTTP MCP endpoint. Bearer tokens are encrypted before storage and never sent to the browser after saving.</p>
 <div class="field"><label>Extension name</label><input id="mcpName" maxlength="60" placeholder="e.g. GitHub tools, Browser automation"></div>
 <div class="field"><label>MCP endpoint URL (HTTPS)</label><input id="mcpUrl" type="url" placeholder="https://example.com/mcp"></div>
 <div class="field"><label>Optional bearer token</label><input id="mcpToken" type="password" autocomplete="off" placeholder="Leave blank if public"></div>
