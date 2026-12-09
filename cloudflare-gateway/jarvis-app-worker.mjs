@@ -2524,22 +2524,9 @@ async function resolveModel(env, task, requested, catalog, files = [], tier = "f
   }
   if (tier === "free") {
     if (!allowed.length && !env.OPENROUTER_API_KEY && catalog.some(m=>m.routeType==="direct")) throw new Error("No verified zero-priced model route is connected. Your direct API keys may be billable. Select Frontier, review the provider's pricing, and choose a model manually.");
-    // Simple turns get a latency-first route instead of always choosing the highest intelligence-ranked model.
-    // Prefer small/Flash-Lite models, then Flash/Mini models; hard tasks keep the full specialist ranking below.
-    if (jarvisIsQuickTurn(message, task) && task !== "general") {
-      const quickRanked = allowed.filter(m => modelSupports(m, modalities))
-        .map(m => {
-          const label = (String(m.id || "") + " " + String(m.name || "") + " " + String(m.description || "")).toLowerCase();
-          let score = modelTaskScore(m, task, "free") * 0.15;
-          if (/\b(flash[- ]?lite|nano|mini|haiku|instant|swift|small)\b/.test(label)) score += 6000;
-          else if (/\bflash\b/.test(label)) score += 3000;
-          if (/\b(pro|max|opus|reasoner|thinking|super)\b/.test(label)) score -= 2000;
-          if (m.routeType === "direct") score += 250;
-          return { model: m, score };
-        })
-        .sort((a, b) => b.score - a.score || Number(a.model.rank || 999) - Number(b.model.rank || 999));
-      if (quickRanked.length && quickRanked[0].score > 0) return quickRanked[0].model.id;
-    }
+    // Keep the strongest compatible Free model for short and long everyday turns alike.
+    // Latency is managed through request deadlines and bounded fallback, not by
+    // silently demoting ordinary questions to a lower-capability Lite model.
     // Rank the entire live catalogue first. Curated IDs are fallbacks only, so stale model picks never outrank a newer specialist automatically.
     if (isCodingTask(task)) {
       const rankedCodeModels = allowed.map(m => ({model:m,score:Number(m.codingRank)>0?Math.max(0,10000-Number(m.codingRank)*20):codingModelScore(m)*180})).filter(x=>x.score>0&&modelSupports(x.model,modalities)&&(!isToolTask(task)||x.model.supportsTools===true)).sort((a,b)=>b.score-a.score || Number(a.model.intelligenceRank||a.model.rank||999)-Number(b.model.intelligenceRank||b.model.rank||999));
