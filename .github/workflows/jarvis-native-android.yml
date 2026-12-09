@@ -1,5 +1,21 @@
 name: Jarvis native Android build
 on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/jarvis-native-android.yml"
+      - "releases/source-v1.19.0-beta07/**"
+      - "scripts/patches/beta07/**"
+      - "scripts/patches/beta08/**"
+      - "scripts/verify_beta07.py"
+      - "scripts/verify_beta08.py"
+      - "scripts/patches/beta09/**"
+      - "scripts/verify_beta09.py"
+      - "scripts/patches/beta10/**"
+      - "scripts/verify_beta10.py"
+      - "scripts/patches/wake-hotfix/**"
+      - "scripts/patches/beta11/**"
+      - "scripts/verify_beta11.py"
   push:
     branches: ["main", "jarvis/**"]
     paths:
