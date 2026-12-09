@@ -5070,7 +5070,7 @@ function agentGatewayFailureMessage(response,bodyText,gatewaySecret,targetUrl) {
   let detail=String(data.error||data.message||data.detail||bodyText||"").trim();
   if(gatewaySecret) detail=detail.split(gatewaySecret).join("[redacted]");
   detail=detail
-    .replace(/Bearer\s+[^\\s"']+/gi,"Bearer [redacted]")
+    .replace(/Bearer\s+[^\s"']+/gi,"Bearer [redacted]")
     .replace(/([?&](?:token|access_token|signature|sig|auth)=)[^&\s]+/gi,"$1[redacted]")
     .replace(/<script[\s\S]*?<\/script>/gi," ")
     .replace(/<[^>]*>/g," ")
