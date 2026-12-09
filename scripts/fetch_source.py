@@ -1012,6 +1012,12 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
                 if written>expected_size or written>max_member:
                     raise ValueError("Archive member expanded beyond its declared size: "+name)
                 output.write(chunk)
+                now=time.monotonic()
+                if now-last_extraction_report >= 3:
+                    last_extraction_report=report_extraction_progress(
+                        "ROM reference",len(extracted),max(1,selected_count),
+                        total+written,sum(item[2] for item in selected),last_extraction_report
+                    )
         if written!=expected_size:
             target.unlink(missing_ok=True)
             raise ValueError("Archive member size mismatch: "+name)
