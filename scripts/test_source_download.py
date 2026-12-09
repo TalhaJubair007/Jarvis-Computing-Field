@@ -225,22 +225,27 @@ def test_zeroone_track_rejects_ambiguous_latest_builds():
 
 
 def test_source_deadline_is_finite_and_http_timeout_is_clamped():
-    with patch.object(fetch, "SOURCE_STALL_TIMEOUT_SECONDS", 20), \\
-         patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 40), \\
-         patch.object(fetch.time, "monotonic", return_value=10):
+    with (
+        patch.object(fetch, "SOURCE_STALL_TIMEOUT_SECONDS", 20),
+        patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 40),
+        patch.object(fetch.time, "monotonic", return_value=10),
+    ):
         assert fetch.source_http_timeout(240, "test download") == 20
-    with patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 12), \\
-         patch.object(fetch.time, "monotonic", return_value=10):
+    with (
+        patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 12),
+        patch.object(fetch.time, "monotonic", return_value=10),
+    ):
         assert fetch.source_http_timeout(240, "test download") == 2
-    with patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 9), \\
-         patch.object(fetch.time, "monotonic", return_value=10):
+    with (
+        patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 9),
+        patch.object(fetch.time, "monotonic", return_value=10),
+    ):
         try:
             fetch.source_deadline_remaining("archive extraction")
         except SystemExit:
             pass
         else:
             raise AssertionError("An expired source-intake deadline must stop the operation.")
-
 
 def test_no_progress_stall_is_reported_with_host_and_bytes():
     with patch.object(fetch, "SOURCE_STALL_TIMEOUT_SECONDS", 5):
@@ -255,9 +260,18 @@ def test_no_progress_stall_is_reported_with_host_and_bytes():
 def test_unknown_length_download_reports_progress_and_completion():
     payload = b"x" * (2 * 1024 * 1024 + 123)
     response = FakeResponse(payload, "https://downloads.example.invalid/source.zip")
+    class FakeClock:
+        def __init__(self):
+            self.value = 0
+
+        def __call__(self):
+            self.value += 6
+            return self.value
+
+    clock = FakeClock()
     with tempfile.TemporaryDirectory() as temp:
         target = Path(temp) / "source.zip"
-        with patch.object(fetch.time, "monotonic", side_effect=[0, 6, 12, 18, 18]):
+        with patch.object(fetch.time, "monotonic", side_effect=clock):
             from contextlib import redirect_stdout
             from io import StringIO
             output = StringIO()
