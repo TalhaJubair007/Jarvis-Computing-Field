@@ -877,6 +877,13 @@ print("This ran outside your phone or PC.")</textarea></div>
 </div><div class="notice">Local services cannot be reached by a cloud Worker through 127.0.0.1. Use the included <strong>local-bridge</strong> gateway and a secured HTTPS tunnel. Then add <code>https://YOUR-TUNNEL-HOST/ghidra/mcp</code> and <code>https://YOUR-TUNNEL-HOST/ida/mcp</code> below as remote MCP endpoints. Every tool stays disabled until you approve it.</div>
 </div>
 <div class="ext-split">
+<div class="panel"><h2>Connect your developer platforms</h2><p class="muted">Choose a verified hosted connector to prefill its endpoint. Jarvis will test the connection, encrypt the bearer token in D1, and leave every discovered tool disabled until you approve it.</p>
+<div class="preset-row" id="platformMcpPresets">
+<button class="secondary" type="button" data-mcp-preset="github" data-mcp-name="GitHub MCP" data-mcp-url="https://api.githubcopilot.com/mcp/">GitHub · repository & Actions</button>
+<button class="secondary" type="button" data-mcp-preset="cloudflare" data-mcp-name="Cloudflare API MCP" data-mcp-url="https://mcp.cloudflare.com/mcp">Cloudflare · Workers & account</button>
+<button class="secondary" type="button" data-mcp-preset="supabase" data-mcp-name="Supabase MCP · project read-only" data-mcp-url="https://mcp.supabase.com/mcp?project_ref=uvcficewzdwsukuwrlcx&amp;read_only=true&amp;features=docs%2Cdatabase%2Cdebugging%2Cfunctions">Supabase · project read-only first</button>
+</div>
+<div class="notice">One-time credentials are still required: a fine-grained GitHub PAT (or GitHub OAuth in a client that supports it), a Cloudflare API token with only the account permissions you intend to grant, or a Supabase PAT scoped to this project. Supabase starts read-only here. Create separate, narrowly scoped tokens; do not paste account passwords or Global API Keys. The existing GitHub workspace agent remains available without a second connector.</div>
 <div class="panel"><h2>Add a remote MCP server</h2><p class="muted">Use a public HTTPS Streamable HTTP MCP endpoint. Bearer tokens are encrypted before storage and never sent to the browser after saving.</p>
 <div class="field"><label>Extension name</label><input id="mcpName" maxlength="60" placeholder="e.g. GitHub tools, Browser automation"></div>
 <div class="field"><label>MCP endpoint URL (HTTPS)</label><input id="mcpUrl" type="url" placeholder="https://example.com/mcp"></div>
@@ -1343,6 +1350,12 @@ $('copyIdaCommand').onclick=async()=>{try{await navigator.clipboard.writeText($(
 async function loadDiscoveryDefaults(){if(discoveryLoaded)return;discoveryLoaded=true;await runCatalogSearch('AI agent automation tools')}
 
 $('refreshExtensions').onclick=()=>{loadExtensions();loadExtensionEvents()};
+$('platformMcpPresets')?.querySelectorAll('button[data-mcp-preset]').forEach(button=>button.addEventListener('click',()=>{
+  $('mcpName').value=button.dataset.mcpName||'';
+  $('mcpUrl').value=button.dataset.mcpUrl||'';
+  $('mcpToken').focus();
+  $('mcpStatus').textContent='Endpoint prefilled for '+button.dataset.mcpName+'. Add a narrowly scoped bearer token, then choose Test & add MCP. No token is prefilled or transmitted.';
+}));
 $('addMcp').onclick=async()=>{const name=$('mcpName').value.trim(),endpointUrl=$('mcpUrl').value.trim(),token=$('mcpToken').value; if(!name||!endpointUrl){$('mcpStatus').textContent='Enter a name and HTTPS MCP endpoint.';return} $('addMcp').disabled=true;$('mcpStatus').textContent='Connecting and discovering tools…';try{const d=await api('/api/extensions/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,endpointUrl,token})});$('mcpStatus').textContent='Installed '+d.name+'. '+d.toolCount+' tools discovered. All tools start disabled.';$('mcpName').value='';$('mcpUrl').value='';$('mcpToken').value='';await loadExtensions()}catch(e){$('mcpStatus').textContent=e.message}finally{$('addMcp').disabled=false}};
 $('addSkill').onclick=async()=>{const name=$('skillName').value.trim(),sourceUrl=$('skillUrl').value.trim();if(!sourceUrl){$('skillStatus').textContent='Enter a GitHub repository or raw SKILL.md URL.';return}$('addSkill').disabled=true;$('skillStatus').textContent='Fetching and validating SKILL.md…';try{const d=await api('/api/extensions/skill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,sourceUrl})});$('skillStatus').textContent='Imported '+d.skillName+'. It is disabled until you enable it.';$('skillName').value='';$('skillUrl').value='';await loadExtensions()}catch(e){$('skillStatus').textContent=e.message}finally{$('addSkill').disabled=false}};
 $('installReaSkill').onclick=async()=>{const sourceUrl='https://raw.githubusercontent.com/morluto/rea/main/.agents/skills/reverse-engineer-anything/SKILL.md';$('reaStatus').textContent='Fetching the official REA skill…';try{const d=await api('/api/extensions/skill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'REA · Reverse Engineer Anything',sourceUrl})});$('reaStatus').textContent='REA skill imported and disabled. Enable it in Installed extensions. Actual MCP tools still require a local bridge.';await loadExtensions()}catch(e){$('reaStatus').textContent=e.message}};
