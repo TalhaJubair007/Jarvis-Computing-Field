@@ -94,6 +94,13 @@ jobs:
           xz -t "$RUNNER_TEMP/jarvis-beta11-agent.patch.xz"
           xz -dc "$RUNNER_TEMP/jarvis-beta11-agent.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-agent.patch"
           patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-agent.patch"
+      - name: Fix Beta11 Android agent watcher speech reference
+        run: |
+          base64 --decode scripts/patches/beta11/13-fix-agent-watcher-speech-forward-reference.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta11-speech.patch.xz"
+          echo "5a9e0c29e0dfdd98be1514d89c6dfd5397cd22320fbfa2d6293d2cfa74d73e46  $RUNNER_TEMP/jarvis-beta11-speech.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta11-speech.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta11-speech.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-speech.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-speech.patch"
       - name: Verify Beta11 independent Android Agent and Work controls
         run: python3 scripts/verify_beta11.py "$RUNNER_TEMP/jarvis-source/android-assistant"
       - name: Export patched source for diagnosis
