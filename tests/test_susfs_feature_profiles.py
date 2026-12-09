@@ -98,5 +98,15 @@ class SusfsFeatureProfileTests(unittest.TestCase):
             self.assertTrue(feature.get("when"), feature["symbol"])
 
 
+    def test_all_profile_keeps_unknown_manager_symbols_disabled(self):
+        symbols = SYMBOLS + ["KSU_SUSFS_FORK_EXPERIMENTAL_UNKNOWN"]
+        plan = build_feature_plan(symbols, "all", "", "")
+        self.assertNotIn("KSU_SUSFS_FORK_EXPERIMENTAL_UNKNOWN", plan["selected_symbols"])
+        self.assertIn(
+            "KSU_SUSFS_FORK_EXPERIMENTAL_UNKNOWN",
+            {item["symbol"] for item in plan["skipped_or_blocked"]},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
