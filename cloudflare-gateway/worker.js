@@ -722,6 +722,27 @@ async function processUpdate(env, update) {
   }
 }
 
+async function reportClientAgentJob(env,job,status,result="",error="") {
+  if(!["web","android"].includes(String(job?.agentId||""))||!job?.id) return false;
+  if(!env.JARVIS_WORKER_URL||!env.JARVIS_TELEGRAM_SECRET) return false;
+  const base=String(env.JARVIS_WORKER_URL).replace(/\/$/,"");
+  const response=await fetch(base+"/api/bot/agent-job-status",{
+    method:"POST",
+    headers:{"content-type":"application/json",authorization:"Bearer "+env.JARVIS_TELEGRAM_SECRET},
+    body:JSON.stringify({
+      telegramUserId:String(job.ownerId||env.TELEGRAM_OWNER_ID||""),
+      agentId:String(job.agentId),
+      jobId:String(job.id),
+      status,
+      result:String(result||"").slice(0,24000),
+      error:String(error||"").slice(0,1200)
+    }),
+    signal:AbortSignal.timeout(12000)
+  });
+  if(!response.ok) throw new Error("Could not persist Jarvis agent job status (HTTP "+response.status+").");
+  return true;
+}
+
 export class JarvisAgentJobs {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -771,10 +792,12 @@ export class JarvisAgentJobs {
           return;
         }
       }
+      const interruption="Jarvis job "+active.id+" was interrupted before a verifiable result was saved. It was not repeated automatically because repository changes may already exist. Inspect the working branch before resuming.";
+      if(active.notify===false) await reportClientAgentJob(this.env,active,"failed","",interruption).catch(()=>{});
       await this.ctx.storage.put("active",{
         ...active,
         status:"result",
-        reply:"⚠️ Jarvis job "+active.id+" was interrupted before a verifiable result was saved. I did not repeat it automatically because it may already have made repository changes. Check the working branch before asking Jarvis to resume."
+        reply:"⚠️ "+interruption
       });
       await this.ctx.storage.setAlarm(Date.now()+250);
       return;
@@ -787,9 +810,12 @@ export class JarvisAgentJobs {
     let reply;
     try {
       const answer=await askJarvis(this.env,job.ownerId,job.prompt,job.task,job.research,255000,job.agentId,job.id,job.fileIds);
+      if(job.notify===false) await reportClientAgentJob(this.env,job,"completed",answer,"").catch(()=>{});
       reply="✅ Jarvis finished job "+job.id+".\n\n"+answer;
     } catch(error) {
-      reply="⚠️ Jarvis could not complete job "+job.id+".\n\n"+String(error?.message||error).slice(0,1800)+"\n\nNo successful result is being claimed. Any working-branch changes should be inspected before resuming.";
+      const detail=String(error?.message||error).slice(0,1800);
+      if(job.notify===false) await reportClientAgentJob(this.env,job,"failed","",detail).catch(()=>{});
+      reply="⚠️ Jarvis could not complete job "+job.id+".\n\n"+detail+"\n\nNo successful result is being claimed. Any working-branch changes should be inspected before resuming.";
     }
     await this.ctx.storage.put("active",{...job,status:"result",reply});
     await this.ctx.storage.setAlarm(Date.now()+250);
