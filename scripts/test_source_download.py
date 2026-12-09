@@ -284,6 +284,10 @@ def test_unknown_length_download_reports_progress_and_completion():
 
 
 if __name__ == "__main__":
+
+    test_archive_extraction_emits_progress_and_respects_safe_paths()
+    test_sourceforge_html_download_page_resolves_to_direct_mirror()
+    test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader()
     test_source_deadline_is_finite_and_http_timeout_is_clamped()
     test_no_progress_stall_is_reported_with_host_and_bytes()
     test_unknown_length_download_reports_progress_and_completion()
@@ -294,3 +298,67 @@ if __name__ == "__main__":
     test_zeroone_track_moves_to_new_build_within_same_rom_version()
     test_zeroone_track_rejects_ambiguous_latest_builds()
     print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
+
+
+def test_archive_extraction_emits_progress_and_respects_safe_paths():
+    import io
+    import zipfile
+    payload = b"jarvis-archive-fixture-" * 2048
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        archive = root / "safe.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("project/src/main.txt", payload)
+        dest = root / "out"
+        from contextlib import redirect_stdout
+        from io import StringIO
+        output = StringIO()
+        with redirect_stdout(output):
+            kind = fetch.safe_extract(archive, dest)
+        assert kind == "ZIP"
+        assert (dest / "project/src/main.txt").read_bytes() == payload
+        assert "SOURCE EXTRACTION:" in output.getvalue()
+        assert "SOURCE EXTRACTION COMPLETE:" in output.getvalue()
+
+        malicious = root / "unsafe.zip"
+        with zipfile.ZipFile(malicious, "w") as z:
+            z.writestr("../escape.txt", b"no")
+        try:
+            fetch.safe_extract(malicious, root / "bad-out")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("ZIP path traversal must be rejected.")
+
+
+def test_sourceforge_html_download_page_resolves_to_direct_mirror():
+    page = "https://sourceforge.net/projects/demo/files/kernel.zip/download"
+    mirror = "https://downloads.sourceforge.net/project/demo/kernel.zip"
+    html = (
+        '<html><body><a href="' + mirror + '">Download kernel source.zip</a></body></html>'
+    ).encode()
+    response = FakeResponse(
+        html, page, 200, {"Content-Type": "text/html", "Content-Length": str(len(html))}
+    )
+    with patch.object(fetch, "check_public_url", side_effect=lambda value: __import__("urllib.parse").parse.urlsplit(value)), \\
+         patch.object(fetch, "open_url", return_value=response):
+        resolved = fetch.resolve_public_download_page(page, "kernel")
+    assert resolved == mirror, resolved
+
+
+def test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader():
+    import urllib.parse
+    page = "https://sourceforge.net/projects/demo/files/"
+    payload = (
+        '<rss><channel><item><title>kernel-source.zip</title>'
+        '<link>https://sourceforge.net/projects/demo/files/kernel-source.zip/download</link>'
+        '</item></channel></rss>'
+    ).encode()
+    response = FakeResponse(
+        payload, page, 200, {"Content-Type": "application/rss+xml", "Content-Length": str(len(payload))}
+    )
+    with patch.object(fetch, "check_public_url", side_effect=urllib.parse.urlsplit), \\
+         patch.object(fetch, "open_url", return_value=response):
+        files, feed = fetch.sourceforge_rss_files(page)
+    assert files and files[0]["name"] == "kernel-source.zip", files
+    assert feed.startswith("https://sourceforge.net/projects/demo/rss"), feed
