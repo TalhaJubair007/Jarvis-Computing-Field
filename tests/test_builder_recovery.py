@@ -8,14 +8,14 @@ from builder_recovery import diagnose, retry_command
 
 class BuilderRecoveryTests(unittest.TestCase):
     def test_oom_is_the_only_safe_automatic_retry(self):
-        report = diagnose("clang: error: unable to execute command: Killed", 137)
+        report = diagnose("Killed signal terminated program cc1", 137)
         self.assertEqual(report["category"], "resource-exhaustion")
         self.assertEqual(report["safe_retry"], "make-j1")
-        self.assertIsNone(retry_command(["make", "-C", "kernel", "-j4", "Image"], report))
         self.assertEqual(
             retry_command(["make", "-C", "kernel", "-j4", "Image"], report),
             ["make", "-C", "kernel", "-j1", "Image"],
         )
+        self.assertIsNone(retry_command(["clang", "file.c"], report))
 
     def test_non_make_command_is_never_retried(self):
         report = diagnose("out of memory: Killed process", 137)
