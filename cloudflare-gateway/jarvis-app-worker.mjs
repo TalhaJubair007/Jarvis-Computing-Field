@@ -2145,7 +2145,7 @@ async function getDirectModelRoutes(env, openRouterModels) {
         maxCompletionTokens:row.maxOutput || reference?.maxCompletionTokens || knownLimits.maxCompletionTokens || null,
         // Direct adapters in this release are text-only; do not advertise image/audio/video input.
         modalities:["text"],
-        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && (/^gemini-3\\.8-flash$/i.test(row.id) || /^gemini-4-hydrogen$/i.test(row.id))),
+        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && (/^gemini-3\.8-flash$/i.test(row.id) || /^gemini-4-hydrogen$/i.test(row.id))),
         supportsReasoning:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="anthropic" && /claude[-_ ]?(opus|sonnet|haiku)[-_ ]?5[-_.]?5/i.test(row.id)) || (p.id==="google" && /gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(row.id)),
         free:explicitlyFree, directFreeVerified:explicitlyFree,
         promptPrice:explicitlyFree?0:undefined, completionPrice:explicitlyFree?0:undefined,
