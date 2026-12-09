@@ -2144,7 +2144,7 @@ async function getDirectModelRoutes(env, openRouterModels) {
         provider:p.label + " direct API", context:row.context || reference?.context || knownLimits.context || null,
         maxCompletionTokens:row.maxOutput || reference?.maxCompletionTokens || knownLimits.maxCompletionTokens || null,
         // Direct adapters in this release are text-only; do not advertise image/audio/video input.
-        modalities:["text"],
+        modalities:(p.id==="google" && /^gemini-4-hydrogen$/i.test(row.id))?["text","image","audio","video"]:["text"],
         supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && (/^gemini-3\.8-flash$/i.test(row.id) || /^gemini-4-hydrogen$/i.test(row.id))),
         supportsReasoning:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="anthropic" && /claude[-_ ]?(opus|sonnet|haiku)[-_ ]?5[-_.]?5/i.test(row.id)) || (p.id==="google" && /gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(row.id)),
         free:explicitlyFree, directFreeVerified:explicitlyFree,
@@ -3048,12 +3048,66 @@ function jarvisRemainingTimeout(deadline, requestedMs) {
   if(!Number.isFinite(remaining)||remaining<1000) throw new Error('Jarvis task deadline reached before another provider/tool round could start.');
   return Math.max(1000,Math.min(Number(requestedMs||38000),remaining));
 }
+async function geminiPartsFromContent(env, content) {
+  const source=Array.isArray(content)?content:[{type:"text",text:String(content??"")}];
+  const parts=[];
+  let downloadedBytes=0;
+  for(const part of source){
+    if(!part||typeof part!=="object") continue;
+    if(part.type==="text"){const text=String(part.text||"");if(text)parts.push({text});continue;}
+    if(part.type==="image_url"||part.type==="video_url"){
+      const media=part.type==="image_url"?part.image_url:part.video_url;
+      const uri=String(media?.url||"");
+      let parsed;try{parsed=new URL(uri)}catch{throw new Error("Gemini media attachment URL is invalid.");}
+      const expectedHost=new URL(supabaseConfig(env).base).host;
+      if(parsed.protocol!=="https:"||parsed.host!==expectedHost) throw new Error("Gemini media forwarding only accepts Jarvis-owned HTTPS storage URLs.");
+      const response=await fetch(uri,{redirect:"manual",signal:AbortSignal.timeout(20000)});
+      if(response.status>=300&&response.status<400) throw new Error("Jarvis media URL redirected; Gemini credentials were not forwarded.");
+      if(!response.ok) throw new Error("Could not retrieve the attached media for Gemini (HTTP "+response.status+").");
+      const mimeType=String(response.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+      const expected=part.type==="image_url"?"image/":"video/";
+      if(!mimeType.startsWith(expected)) throw new Error("The attached media returned an unexpected content type for Gemini.");
+      const bytes=await response.arrayBuffer();
+      downloadedBytes+=bytes.byteLength;
+      if(bytes.byteLength>20*1024*1024||downloadedBytes>30*1024*1024) throw new Error("Gemini inline image/video attachments are limited to 20 MB each and 30 MB combined per message.");
+      parts.push({inlineData:{mimeType,data:bytesToB64(bytes)}});
+      continue;
+    }
+    if(part.type==="input_audio"){
+      const audio=part.input_audio||{};
+      const format=String(audio.format||"wav").toLowerCase();
+      const mime=({wav:"audio/wav",mp3:"audio/mpeg",mpeg:"audio/mpeg",flac:"audio/flac",m4a:"audio/mp4",mp4:"audio/mp4",ogg:"audio/ogg",webm:"audio/webm",aac:"audio/aac"})[format];
+      if(!mime||!audio.data) throw new Error("Gemini audio attachment format is unsupported.");
+      parts.push({inlineData:{mimeType:mime,data:String(audio.data)}});
+      continue;
+    }
+    if(part.type==="file"){
+      const raw=String(part.file?.file_data||"");
+      const match=raw.match(/^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/i);
+      if(!match) throw new Error("Gemini PDF attachment encoding is invalid.");
+      parts.push({inlineData:{mimeType:"application/pdf",data:match[1]}});
+      continue;
+    }
+    throw new Error("Gemini does not support this attachment part type: "+String(part.type||"unknown"));
+  }
+  return parts;
+}
+async function geminiContentsFromMessages(env,messages) {
+  const contents=[];
+  for(const message of messages){
+    if(!["user","assistant"].includes(message.role)) continue;
+    const parts=await geminiPartsFromContent(env,message.content);
+    if(parts.length) contents.push({role:message.role==="assistant"?"model":"user",parts});
+  }
+  return contents;
+}
+
 async function geminiGenerateWithTools(env, messages, modelId, task, generationOptions = {}, extensionRegistry = { tools:[], map:{} }) {
   const requestDeadline=Date.now()+Number(generationOptions.totalTimeoutMs||generationOptions.requestTimeoutMs||45000);
   const provider=directProviderById("google");
   const flat=messages.map(m=>({role:m.role,content:flattenMessageContent(m.content)}));
   const system=flat.filter(m=>m.role==="system").map(m=>m.content).join("\n\n");
-  const contents=flat.filter(m=>m.role!=="system"&&["user","assistant"].includes(m.role)).map(m=>({role:m.role==="assistant"?"model":"user",parts:[{text:m.content}]}));
+  const contents=await geminiContentsFromMessages(env,messages);
   const definitions=toolsForTask(task,extensionRegistry).map(t=>({
     name:t.function?.name,description:t.function?.description||"",
     parameters:t.function?.parameters||{type:"object",properties:{}}
@@ -3113,7 +3167,7 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
   const googleFunctionCallingAvailable=provider.id==="google" && (/^gemini-3\.8-flash$/i.test(modelId) || /^gemini-4-hydrogen$/i.test(modelId));
   const enableTools=useTools || isToolTask(task) || task==="agent" || task==="codeagent";
   if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 3.8 Flash or Gemini 4 Hydrogen, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
-  if (messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("The direct provider adapter currently accepts text-only messages. Use a compatible multimodal OpenRouter route for image, audio, video or PDF attachments.");
+  if (provider.kind!=="google" && messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("This direct provider adapter currently accepts text-only messages. Use a compatible multimodal route for image, audio, video or PDF attachments.");
   const flat = messages.map(m => ({ role:m.role, content:flattenMessageContent(m.content) }));
   const maxOutput = Math.max(0, Number(generationOptions.maxOutputTokens || 0));
   let response, payload = {}, text = "", finishReason = "stop", usage = null;
@@ -3158,7 +3212,7 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
     text=result.text;finishReason=result.finishReason;usage=result.usage;result.model=directModelId(provider.id,modelId);
     return result;
   } else if (provider.kind === "google") {
-    const contents = flat.filter(m => m.role !== "system").map(m => ({ role:m.role === "assistant" ? "model" : "user", parts:[{text:m.content}] }));
+    const contents = await geminiContentsFromMessages(env,messages);
     const system = flat.filter(m => m.role === "system").map(m => m.content).join("\\n\\n");
     const modernGemini=/gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(modelId);
     const generationConfig={};
