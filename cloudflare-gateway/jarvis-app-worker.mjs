@@ -5056,6 +5056,26 @@ async function apiRoute(req, env, ctx) {
   // secret and the configured numeric Telegram owner ID, then forces Free-tier
   // model routing. It deliberately exposes chat/research only, never MCP tools,
   // arbitrary shell, flashing, or filesystem operations.
+  if (method === "POST" && path === "/api/bot/agent-job-status") {
+    if (!env.TELEGRAM_BOT_SECRET || !env.TELEGRAM_OWNER_ID) return json({ error: "Telegram bot integration is not configured." }, 503);
+    const authHeader=String(req.headers.get("authorization")||"");
+    const supplied=authHeader.startsWith("Bearer ")?authHeader.slice(7):"";
+    if(!constantTimeTextEqual(supplied,env.TELEGRAM_BOT_SECRET)) return json({error:"Bot authentication failed."},401);
+    const body=await readJson(req);
+    if(!equalish(String(body.telegramUserId||""),String(env.TELEGRAM_OWNER_ID))) return json({error:"This Jarvis bot is private to its owner."},403);
+    const agentId=String(body.agentId||"");
+    const jobId=String(body.jobId||"").slice(0,80);
+    const status=String(body.status||"");
+    if(!JARVIS_CLIENT_AGENTS.has(agentId)||!/^[0-9a-f-]{36}$/i.test(jobId)||!["running","completed","failed"].includes(status)) return json({error:"Invalid agent job status update."},400);
+    const current=await env.DB.prepare("SELECT id,status FROM agent_jobs WHERE id=?1 AND agent_id=?2").bind(jobId,agentId).first();
+    if(!current) return json({error:"Agent job was not found."},404);
+    const result=String(body.result||"").slice(0,24000);
+    const error=String(body.error||"").slice(0,1200);
+    await env.DB.prepare("UPDATE agent_jobs SET status=?1,result=?2,error=?3,updated_at=CURRENT_TIMESTAMP WHERE id=?4 AND agent_id=?5")
+      .bind(status,result,error,jobId,agentId).run();
+    await recordAgentActivity(env,agentId,jobId,status,status==="completed"?"Agent task completed":status==="failed"?"Agent task failed":"Agent is running",status==="failed"?error:result.slice(0,2200));
+    return json({updated:true,agentId,jobId,status});
+  }
   if (method === "POST" && path === "/api/bot/chat") {
     if (!env.TELEGRAM_BOT_SECRET || !env.TELEGRAM_OWNER_ID) return json({ error: "Telegram bot integration is not configured." }, 503);
     const authHeader = String(req.headers.get("authorization") || "");
