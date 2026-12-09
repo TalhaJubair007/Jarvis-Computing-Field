@@ -146,6 +146,12 @@ def normalize_manager(name: str) -> str:
     key=re.sub(r"[^a-z0-9]+","-",name.lower()).strip("-")
     return ALIASES.get(key,key)
 
+
+def validate_manager_susfs_compatibility(manager: str, susfs_requested: bool) -> None:
+    if manager == "kazesu" and susfs_requested:
+        die("KazeSU has its own manager-specific SUSFS ABI and mount engine. The classic KernelSU Next SUSFS patches/profiles are not interchangeable, and Jarvis has not verified a matching KazeSU kernel-side integration for this source. No source changes were made; build KazeSU without the classic SUSFS patch or select a verified compatible manager.")
+
+
 def repo_from_url(value: str) -> tuple[str,str]:
     u=urllib.parse.urlsplit(validate_public_url(value))
     host=(u.hostname or "").lower()
@@ -1397,8 +1403,7 @@ def main():
             selected=selected if selected not in {"auto","none"} else "custom"
 
     susfs_requested = a.susfs_enabled or bool(re.search(r"(?i)\bsus[\s_-]*fs\b|\bsusfs\b",a.brief))
-    if selected == "kazesu" and susfs_requested:
-        die("KazeSU has its own manager-specific SUSFS ABI and mount engine. The classic KernelSU Next SUSFS patches/profiles are not interchangeable, and Jarvis has not verified a matching KazeSU kernel-side integration for this source. No source changes were made; build KazeSU without the classic SUSFS patch or select a verified compatible manager.")
+    validate_manager_susfs_compatibility(selected, susfs_requested)
     if susfs_requested and selected != "kernelsu-next":
         # SUSFS is the primary requested feature, not an optional extra.
         # Use the maintained KernelSU-Next SUSFS source path even if the UI
