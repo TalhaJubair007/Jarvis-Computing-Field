@@ -5064,6 +5064,51 @@ async function recordAgentActivity(env,agentId,jobId,eventType,title,detail="") 
   await env.DB.prepare("INSERT INTO agent_activity(agent_id,job_id,event_type,title,detail) VALUES(?1,?2,?3,?4,?5)")
     .bind(jarvisClientAgentId(agentId),String(jobId||"").slice(0,80),String(eventType||"update").slice(0,40),String(title||"Jarvis activity").slice(0,180),String(detail||"").slice(0,2400)).run();
 }
+function agentGatewayFailureMessage(response,bodyText,gatewaySecret,targetUrl) {
+  let data={};
+  try { data=JSON.parse(String(bodyText||"{}")); } catch {}
+  let detail=String(data.error||data.message||data.detail||bodyText||"").trim();
+  if(gatewaySecret) detail=detail.split(gatewaySecret).join("[redacted]");
+  detail=detail
+    .replace(/Bearer\\s+[^\\s"']+/gi,"Bearer [redacted]")
+    .replace(/([?&](?:token|access_token|signature|sig|auth)=)[^&\\s]+/gi,"$1[redacted]")
+    .replace(/<script[\\s\\S]*?<\\/script>/gi," ")
+    .replace(/<[^>]*>/g," ")
+    .replace(/&nbsp;/gi," ")
+    .replace(/\\s+/g," ").trim().slice(0,240);
+  let host="unknown host";
+  try { host=new URL(targetUrl).host; } catch {}
+  const contentType=String(response.headers.get("content-type")||"unknown content type").split(";")[0].slice(0,80);
+  let hint="";
+  if(response.status===401) hint=" Check that Jarvis's TELEGRAM_BOT_SECRET/JARVIS_AGENT_GATEWAY_SECRET matches the gateway's JARVIS_TELEGRAM_SECRET.";
+  else if(response.status===403) hint=" Check that TELEGRAM_OWNER_ID matches on both Workers.";
+  else if(response.status===404) hint=" The gateway route was not found. Check JARVIS_AGENT_GATEWAY_URL and confirm the active Telegram Gateway Worker exposes /agent/enqueue.";
+  else if(response.status>=500) hint=" The gateway was reached but could not queue the job. Check the Telegram Gateway Durable Object binding and its logs.";
+  else if(response.status>=300) hint=" Authenticated gateway redirects are blocked. Set the final HTTPS Worker URL directly.";
+  return "Agent gateway HTTP "+response.status+" from "+host+" ("+contentType+")"+
+    (detail?": "+detail:"; response body was empty or non-JSON.")+"."+hint;
+}
+async function probeJarvisAgentGateway(env) {
+  const target=String(env.JARVIS_AGENT_GATEWAY_URL||"https://jarvis-telegram-gateway.biplopbeee.workers.dev").trim().replace(/\\/+$/,"");
+  const secret=String(env.JARVIS_AGENT_GATEWAY_SECRET||env.TELEGRAM_BOT_SECRET||"");
+  const ownerId=String(env.TELEGRAM_OWNER_ID||"");
+  if(!secret||!ownerId) return {configured:false,ok:false,error:"Gateway secret or Telegram owner ID is not configured."};
+  let parsed;
+  try { parsed=new URL(target); } catch { return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL is not a valid HTTPS URL."}; }
+  if(parsed.protocol!=="https:") return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL must use HTTPS."};
+  try {
+    const url=target+"/agent/health";
+    const response=await fetch(url,{method:"GET",headers:{"authorization":"Bearer "+secret,"x-jarvis-owner-id":ownerId},redirect:"manual",signal:AbortSignal.timeout(6000)});
+    const body=await response.text();
+    if(!response.ok) return {configured:true,ok:false,status:response.status,error:agentGatewayFailureMessage(response,body,secret,target)};
+    let data={};try{data=JSON.parse(body)}catch{}
+    if(data.ok!==true||data.service!=="jarvis-telegram-gateway") return {configured:true,ok:false,status:response.status,error:"Gateway health endpoint returned an unexpected response from "+parsed.host+"."};
+    return {configured:true,ok:true,status:response.status,service:data.service,queueAvailable:data.queueAvailable===true};
+  } catch(error) {
+    const message=String(error?.message||error).replace(secret,"[redacted]").slice(0,240);
+    return {configured:true,ok:false,error:"Could not reach "+parsed.host+": "+message};
+  }
+}
 async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[],research=false) {
   await ensureSchema(env);
   const client=jarvisClientAgentId(agentId),prompt=String(goal||"").trim().slice(0,5000);
@@ -5088,10 +5133,13 @@ async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[]
         prompt,task:String(task||"agent").slice(0,40),
         research:research===true,fileIds:Array.isArray(fileIds)?fileIds.map(String).slice(0,10):[]
       }),
+      redirect:"manual",
       signal:AbortSignal.timeout(15000)
     });
-    const data=await response.json().catch(()=>({}));
-    if(!response.ok) throw new Error(String(data.error||"The durable agent gateway rejected the task.").slice(0,500));
+    const responseText=await response.text();
+    let data={};try{data=JSON.parse(responseText)}catch{}
+    if(!response.ok) throw new Error(agentGatewayFailureMessage(response,responseText,gatewaySecret,base));
+    if(data.queued!==true) throw new Error("Agent gateway at "+new URL(base).host+" returned HTTP "+response.status+" without confirming that the task was queued.");
     return {queued:true,jobId,agentId:client,status:"queued",position:Number(data.position||1),task:String(task||"agent")};
   } catch(error) {
     const message=String(error?.message||error).slice(0,900);
@@ -5122,10 +5170,12 @@ async function apiRoute(req, env, ctx) {
     const supabase = !!(env.SUPABASE_URL && (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY));
     let supabaseBucket = supabase ? "configured; bucket check runs on first file operation" : "not configured";
     if (supabase) { try { const check = await supabaseBucketCheck(env); supabaseBucket = check.bucketExists ? "found" : (check.message || "not found"); } catch (e) { supabaseBucket = String(e.message || e).slice(0, 180); } }
+    const gatewayProbe=await probeJarvisAgentGateway(env);
     return json({
       worker: true,
       independentAgents: {
-        gatewayConfigured: !!((env.JARVIS_AGENT_GATEWAY_URL || "https://jarvis-telegram-gateway.biplopbeee.workers.dev") && (env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET)),
+        gatewayConfigured: gatewayProbe.configured,
+        gatewayProbe,
         separateQueues: !!(env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET),
         sharedMemory: !!env.DB
       },
@@ -5857,4 +5907,4 @@ export default {
 };
 
 // Named exports are intentionally small pure helpers used by the package's Node test suite.
-export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, eligibleFallbackModelIds, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild, isJarvisProjectWorkRequest, resolveJarvisExecutionTask };
+export const __test = { agentGatewayFailureMessage, probeJarvisAgentGateway, TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, eligibleFallbackModelIds, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild, isJarvisProjectWorkRequest, resolveJarvisExecutionTask };
