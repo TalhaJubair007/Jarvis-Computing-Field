@@ -340,8 +340,10 @@ def test_sourceforge_html_download_page_resolves_to_direct_mirror():
     response = FakeResponse(
         html, page, 200, {"Content-Type": "text/html", "Content-Length": str(len(html))}
     )
-    with patch.object(fetch, "check_public_url", side_effect=lambda value: __import__("urllib.parse").parse.urlsplit(value)), \\
-         patch.object(fetch, "open_url", return_value=response):
+    with (
+        patch.object(fetch, "check_public_url", side_effect=lambda value: __import__("urllib.parse").parse.urlsplit(value)),
+        patch.object(fetch, "open_url", return_value=response),
+    ):
         resolved = fetch.resolve_public_download_page(page, "kernel")
     assert resolved == mirror, resolved
 
