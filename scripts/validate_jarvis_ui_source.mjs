@@ -42,6 +42,7 @@ const requiredAgentWorkspaceFeatures = [
   "workspaceApplyUnifiedPatch",
   "toolsForTask(task,extensionRegistry)",
   "AUTONOMOUS SOFTWARE ENGINEERING MODE",
+  "indirectProjectIntent",
 ];
 for (const feature of requiredAgentWorkspaceFeatures) {
   assert.ok(worker.includes(feature), "The shared Jarvis Worker must include " + feature);
@@ -52,6 +53,8 @@ assert.ok(/isToolTask\(task\)\s*\?\s*12\s*:/.test(worker),
   "Agent tool-calling rounds must have a larger bounded budget than ordinary chat");
 assert.match(worker, /workspaceValidateBranch/,
   "Workspace writes must be scoped to isolated Jarvis agent branches");
+assert.match(worker, /buildSoftware\s*\|\|\s*softwareIntent\s*\|\|\s*indirectProjectIntent/,
+  "Indirect continuation requests for Jarvis projects must enter autonomous engineering mode");
 
 const requiredBrowserHelpers = [
   "inferCloudBuilderTask",
