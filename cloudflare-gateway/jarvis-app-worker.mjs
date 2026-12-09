@@ -4943,7 +4943,12 @@ async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[]
   await ensureSchema(env);
   const client=jarvisClientAgentId(agentId),prompt=String(goal||"").trim().slice(0,5000);
   if(!prompt) throw new Error("Describe the work Jarvis should complete.");
-  if(!env.JARVIS_AGENT_GATEWAY_URL||!env.JARVIS_AGENT_GATEWAY_SECRET) throw new Error("Jarvis's durable agent gateway is not configured. No task was started.");
+  // Prefer dedicated agent settings, but reuse the already-established private
+  // Jarvis Worker ↔ Telegram Gateway credential when those optional bindings
+  // have not been split out. The gateway URL fallback is this Jarvis deployment.
+  const gatewayUrl=String(env.JARVIS_AGENT_GATEWAY_URL||"https://jarvis-telegram-gateway.biplopbeee.workers.dev").trim();
+  const gatewaySecret=String(env.JARVIS_AGENT_GATEWAY_SECRET||env.TELEGRAM_BOT_SECRET||"");
+  if(!gatewayUrl||!gatewaySecret) throw new Error("Jarvis's private agent gateway authentication is not configured. No task was started.");
   const jobId=crypto.randomUUID();
   await env.DB.prepare("INSERT INTO agent_jobs(id,agent_id,goal,task,status) VALUES(?1,?2,?3,?4,'queued')")
     .bind(jobId,client,prompt,String(task||"agent").slice(0,40)).run();
@@ -4952,7 +4957,7 @@ async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[]
     const base=String(env.JARVIS_AGENT_GATEWAY_URL).replace(/\/+$/,"");
     const response=await fetch(base+"/agent/enqueue",{
       method:"POST",
-      headers:{"content-type":"application/json","authorization":"Bearer "+env.JARVIS_AGENT_GATEWAY_SECRET},
+      headers:{"content-type":"application/json","authorization":"Bearer "+gatewaySecret},
       body:JSON.stringify({
         jobId,ownerId:String(env.TELEGRAM_OWNER_ID||""),agentId:client,
         prompt,task:String(task||"agent").slice(0,40),
