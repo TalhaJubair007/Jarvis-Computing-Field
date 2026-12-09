@@ -224,7 +224,55 @@ def test_zeroone_track_rejects_ambiguous_latest_builds():
         raise AssertionError("Ambiguous latest ROMs must be rejected rather than guessed.")
 
 
+def test_source_deadline_is_finite_and_http_timeout_is_clamped():
+    with patch.object(fetch, "SOURCE_STALL_TIMEOUT_SECONDS", 20), \\
+         patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 40), \\
+         patch.object(fetch.time, "monotonic", return_value=10):
+        assert fetch.source_http_timeout(240, "test download") == 20
+    with patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 12), \\
+         patch.object(fetch.time, "monotonic", return_value=10):
+        assert fetch.source_http_timeout(240, "test download") == 2
+    with patch.object(fetch, "SOURCE_INTAKE_DEADLINE_AT", 9), \\
+         patch.object(fetch.time, "monotonic", return_value=10):
+        try:
+            fetch.source_deadline_remaining("archive extraction")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("An expired source-intake deadline must stop the operation.")
+
+
+def test_no_progress_stall_is_reported_with_host_and_bytes():
+    with patch.object(fetch, "SOURCE_STALL_TIMEOUT_SECONDS", 5):
+        try:
+            fetch.ensure_source_stall(10, "Archive download", "mirror.example", 12345, now=16)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("A transfer with no progress beyond the stall limit must stop.")
+
+
+def test_unknown_length_download_reports_progress_and_completion():
+    payload = b"x" * (2 * 1024 * 1024 + 123)
+    response = FakeResponse(payload, "https://downloads.example.invalid/source.zip")
+    with tempfile.TemporaryDirectory() as temp:
+        target = Path(temp) / "source.zip"
+        with patch.object(fetch.time, "monotonic", side_effect=[0, 6, 12, 18, 18]):
+            from contextlib import redirect_stdout
+            from io import StringIO
+            output = StringIO()
+            with redirect_stdout(output):
+                fetch.stream_to_file(response, target)
+        assert target.read_bytes() == payload
+        assert "SOURCE PROGRESS:" in output.getvalue(), output.getvalue()
+        assert "total size unknown" in output.getvalue(), output.getvalue()
+        assert "SOURCE COMPLETE:" in output.getvalue(), output.getvalue()
+
+
 if __name__ == "__main__":
+    test_source_deadline_is_finite_and_http_timeout_is_clamped()
+    test_no_progress_stall_is_reported_with_host_and_bytes()
+    test_unknown_length_download_reports_progress_and_completion()
     test_resume_after_read_timeout()
     test_server_ignoring_range_restarts_cleanly()
     test_redirect_resolution_precedes_single_asset_transfer()
