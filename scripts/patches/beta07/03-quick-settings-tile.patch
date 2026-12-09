@@ -1,0 +1,101 @@
+--- a/android-assistant/app/src/main/AndroidManifest.xml
++++ b/android-assistant/app/src/main/AndroidManifest.xml
+@@ -77,5 +77,16 @@
+             android:exported="true">
+             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+         </service>
++
++        <service
++            android:name=".voice.JarvisQuickSettingsTileService"
++            android:exported="true"
++            android:icon="@drawable/ic_qs_jarvis"
++            android:label="@string/quick_settings_tile_label"
++            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
++            <intent-filter>
++                <action android:name="android.service.quicksettings.action.QS_TILE" />
++            </intent-filter>
++        </service>
+     </application>
+ </manifest>
+--- /dev/null
++++ b/android-assistant/app/src/main/java/ai/jarvis/mobile/assistant/voice/JarvisQuickSettingsTileService.kt
+@@ -0,0 +1,57 @@
++package ai.jarvis.mobile.assistant.voice
++
++import android.app.PendingIntent
++import android.content.Intent
++import android.os.Build
++import android.service.quicksettings.Tile
++import android.service.quicksettings.TileService
++import ai.jarvis.mobile.assistant.MainActivity
++
++/** One-tap, user-invoked entry point into Jarvis voice mode from Android Quick Settings. */
++class JarvisQuickSettingsTileService : TileService() {
++    override fun onStartListening() {
++        super.onStartListening()
++        qsTile?.let { tile ->
++            tile.label = getString(ai.jarvis.mobile.assistant.R.string.quick_settings_tile_label)
++            tile.contentDescription = getString(ai.jarvis.mobile.assistant.R.string.quick_settings_tile_description)
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                tile.subtitle = getString(ai.jarvis.mobile.assistant.R.string.quick_settings_tile_subtitle)
++            }
++            tile.state = Tile.STATE_INACTIVE
++            tile.updateTile()
++        }
++    }
++
++    override fun onClick() {
++        super.onClick()
++        val openVoice = Runnable { launchVoiceActivity() }
++        if (isLocked) unlockAndRun(openVoice) else openVoice.run()
++    }
++
++    private fun launchVoiceActivity() {
++        val launchIntent = Intent(this, MainActivity::class.java).apply {
++            action = ACTION_OPEN_VOICE_FROM_TILE
++            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
++            putExtra(MainActivity.EXTRA_START_LISTENING, true)
++            putExtra(MainActivity.EXTRA_FROM_ASSISTANT, true)
++        }
++
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            val pendingIntent = PendingIntent.getActivity(
++                this,
++                REQUEST_OPEN_VOICE,
++                launchIntent,
++                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++            )
++            startActivityAndCollapse(pendingIntent)
++        } else {
++            @Suppress("DEPRECATION")
++            startActivityAndCollapse(launchIntent)
++        }
++    }
++
++    companion object {
++        private const val ACTION_OPEN_VOICE_FROM_TILE = "ai.jarvis.mobile.assistant.OPEN_VOICE_FROM_TILE"
++        private const val REQUEST_OPEN_VOICE = 7319
++    }
++}
+--- /dev/null
++++ b/android-assistant/app/src/main/res/drawable/ic_qs_jarvis.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF"
++        android:pathData="M12,2a10,10 0,1 0,0 20a10,10 0,1 0,0 -20" />
++    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.1" android:pathData="M4.6,12h14.8M12,4.6v14.8M6.8,6.8l10.4,10.4M17.2,6.8L6.8,17.2" />
++    <path android:fillColor="#FFFFFFFF" android:pathData="M12,9a3,3 0,1 0,0 6a3,3 0,1 0,0 -6" />
++</vector>
+--- a/android-assistant/app/src/main/res/values/strings.xml
++++ b/android-assistant/app/src/main/res/values/strings.xml
+@@ -2,4 +2,7 @@
+     <string name="app_name">Jarvis Assistant</string>
+     <string name="assistant_label">Jarvis</string>
+     <string name="assistant_description">Your personal AI assistant</string>
++    <string name="quick_settings_tile_label">Jarvis</string>
++    <string name="quick_settings_tile_subtitle">Tap to talk</string>
++    <string name="quick_settings_tile_description">Open Jarvis and start a voice conversation</string>
+ </resources>

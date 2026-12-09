@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import gateway, { parseArgs, validRepo, validBranch, configName, timingSafeEqual, handleText, handleCallbackQuery, JarvisAgentJobs } from './cloudflare-gateway/worker.js';
+import jarvisAppWorker, { __test as jarvisAppTest } from './cloudflare-gateway/jarvis-app-worker.mjs';
 
 test('argument parser preserves quoted workspace names', () => {
   assert.deepEqual(parseArgs('https://github.com/a/b.git main arch/arm64/configs/foo_defconfig "poco f7"'), [
@@ -15,6 +16,13 @@ test('validates repository URLs, branches and defconfigs', () => {
   assert.throws(() => validBranch('../main'));
   assert.equal(configName('vendor/device_defconfig'), 'vendor/device_defconfig');
   assert.throws(() => configName('../bad_defconfig'));
+});
+test('natural Jarvis project implementation requests route to the durable agent', () => {
+  assert.equal(jarvisAppTest.isJarvisProjectWorkRequest('Rebuild Jarvis Assistant'), true);
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'general', 'Rebuild Jarvis Assistant'), 'agent');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('coding', 'coding', 'Fix my Jarvis web app'), 'agent');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'appbuilder', 'Build an Android app'), 'appbuilder');
+  assert.equal(jarvisAppTest.resolveJarvisExecutionTask('general', 'general', 'Explain Java recursion with an example'), 'general');
 });
 test('timing-safe webhook secret equality', () => {
   assert.equal(timingSafeEqual('secret-token', 'secret-token'), true);
@@ -427,4 +435,95 @@ test('Telegram routes indirect Jarvis project continuation requests into the dur
   } finally {
     globalThis.fetch = original;
   }
+});
+
+
+test('Web and Android autonomous agents receive separate durable queues', async () => {
+  const calls=[];
+  const queueNames=[];
+  const namespace={
+    idFromName(name){queueNames.push(name);return {name}},
+    get(id){return {async fetch(url,options){
+      calls.push({url:String(url),body:JSON.parse(options.body),queue:id.name});
+      return Response.json({queued:true,position:1,jobId:JSON.parse(options.body).id});
+    }}}
+  };
+  const env={
+    TELEGRAM_OWNER_ID:'123',
+    JARVIS_TELEGRAM_SECRET:'gateway-secret',
+    JARVIS_AGENT_JOBS:namespace
+  };
+  for (const agentId of ['web','android']) {
+    const response=await gateway.fetch(new Request('https://gateway.example/agent/enqueue',{
+      method:'POST',
+      headers:{authorization:'Bearer gateway-secret','content-type':'application/json'},
+      body:JSON.stringify({
+        ownerId:'123',agentId,jobId:'11111111-2222-4333-8444-'+(agentId==='web'?'555555555555':'666666666666'),
+        prompt:'Inspect, edit, run the project tests and repair failures',
+        task:'agent',fileIds:['source-file-1']
+      })
+    }),env,{});
+    assert.equal(response.status,202);
+    const body=await response.json();
+    assert.equal(body.agentId,agentId);
+    assert.equal(body.queued,true);
+  }
+  assert.deepEqual(queueNames,['client-agent-web-123','client-agent-android-123']);
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].body.agentId,'web');
+  assert.equal(calls[1].body.agentId,'android');
+  assert.equal(calls[0].body.notify,false);
+  assert.equal(calls[1].body.notify,false);
+  assert.notEqual(calls[0].queue,calls[1].queue);
+});
+
+test('Android durable agent job runs in its own context, forwards attachments and does not send a Telegram reply', async () => {
+  const original=globalThis.fetch;
+  const store=new Map();
+  let alarmAt=null;
+  const storage={
+    async get(key){return store.get(key)},
+    async put(key,value){store.set(key,value)},
+    async delete(key){store.delete(key)},
+    async getAlarm(){return alarmAt},
+    async setAlarm(value){alarmAt=value}
+  };
+  const calls=[];
+  globalThis.fetch=async(url,options={})=>{
+    calls.push({url:String(url),options});
+    if(String(url).includes('/api/bot/chat')) return Response.json({answer:'Android agent build completed and tests passed.'});
+    return Response.json({ok:true});
+  };
+  try {
+    const jobs=new JarvisAgentJobs({storage},{
+      TELEGRAM_BOT_TOKEN:'123:abc',TELEGRAM_OWNER_ID:'123',
+      JARVIS_WORKER_URL:'https://jarvis.example',JARVIS_TELEGRAM_SECRET:'shared'
+    });
+    const accepted=await jobs.fetch(new Request('https://jobs.example/enqueue',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({
+        id:'22222222-2222-4333-8444-555555555555',ownerId:'123',chatId:'123',
+        prompt:'Build the Android app, run tests and fix any failures',task:'agent',
+        agentId:'android',notify:false,fileIds:['apk-source-1']
+      })
+    }));
+    assert.equal(accepted.status,200);
+    assert.equal((await accepted.json()).position,1);
+    await jobs.alarm();
+    const invocation=calls.find(x=>x.url.includes('/api/bot/chat'));
+    assert.ok(invocation);
+    const payload=JSON.parse(invocation.options.body);
+    assert.equal(payload.agentId,'android');
+    assert.equal(payload.jobId,'22222222-2222-4333-8444-555555555555');
+    assert.deepEqual(payload.fileIds,['apk-source-1']);
+    await jobs.alarm();
+    assert.equal(await storage.get('active'),undefined);
+    const statusCall=calls.find(x=>x.url.includes('/api/bot/agent-job-status'));
+    assert.ok(statusCall,'completed Android jobs must persist status in shared Jarvis records');
+    const statusPayload=JSON.parse(statusCall.options.body);
+    assert.equal(statusPayload.agentId,'android');
+    assert.equal(statusPayload.status,'completed');
+    assert.match(statusPayload.result,/tests passed/);
+    assert.equal(calls.some(x=>x.url.includes('/sendMessage')),false);
+  } finally {globalThis.fetch=original}
 });
