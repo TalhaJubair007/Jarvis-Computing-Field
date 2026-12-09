@@ -283,23 +283,6 @@ def test_unknown_length_download_reports_progress_and_completion():
         assert "SOURCE COMPLETE:" in output.getvalue(), output.getvalue()
 
 
-if __name__ == "__main__":
-
-    test_archive_extraction_emits_progress_and_respects_safe_paths()
-    test_sourceforge_html_download_page_resolves_to_direct_mirror()
-    test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader()
-    test_source_deadline_is_finite_and_http_timeout_is_clamped()
-    test_no_progress_stall_is_reported_with_host_and_bytes()
-    test_unknown_length_download_reports_progress_and_completion()
-    test_resume_after_read_timeout()
-    test_server_ignoring_range_restarts_cleanly()
-    test_redirect_resolution_precedes_single_asset_transfer()
-    test_zeroone_track_selects_newest_version_and_same_folder_images()
-    test_zeroone_track_moves_to_new_build_within_same_rom_version()
-    test_zeroone_track_rejects_ambiguous_latest_builds()
-    print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
-
-
 def test_archive_extraction_emits_progress_and_respects_safe_paths():
     import io
     import zipfile
@@ -366,3 +349,19 @@ def test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader():
         files, feed = fetch.sourceforge_rss_files(page)
     assert files and files[0]["name"] == "kernel-source.zip", files
     assert feed.startswith("https://sourceforge.net/projects/demo/rss"), feed
+
+if __name__ == "__main__":
+
+    test_archive_extraction_emits_progress_and_respects_safe_paths()
+    test_sourceforge_html_download_page_resolves_to_direct_mirror()
+    test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader()
+    test_source_deadline_is_finite_and_http_timeout_is_clamped()
+    test_no_progress_stall_is_reported_with_host_and_bytes()
+    test_unknown_length_download_reports_progress_and_completion()
+    test_resume_after_read_timeout()
+    test_server_ignoring_range_restarts_cleanly()
+    test_redirect_resolution_precedes_single_asset_transfer()
+    test_zeroone_track_selects_newest_version_and_same_folder_images()
+    test_zeroone_track_moves_to_new_build_within_same_rom_version()
+    test_zeroone_track_rejects_ambiguous_latest_builds()
+    print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
