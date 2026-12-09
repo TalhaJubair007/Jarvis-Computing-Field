@@ -1815,6 +1815,7 @@ const DIRECT_PROVIDER_CONFIG = [
   { id:"kilo", label:"Kilo AI Gateway · anonymous free lane", secret:"", requiresApiKey:false, base:"https://ai-gateway.kilo.ai/api/v1", kind:"openai-compatible", aliases:["kilo"] },
   { id:"modelscope", label:"ModelScope Inference", secret:"MODELSCOPE_API_KEY", base:"https://api-inference.modelscope.cn/v1", kind:"openai-compatible", aliases:["modelscope"] },
   { id:"opencode", label:"OpenCode Zen", secret:"OPENCODE_API_KEY", base:"https://opencode.ai/zen/v1", kind:"opencode", aliases:["opencode"] },
+  { id:"ollama", label:"Ollama Cloud", secret:"OLLAMA_API_KEY", base:"https://ollama.com/v1", kind:"openai-compatible", aliases:["ollama"] },
   { id:"custom", label:"Custom OpenAI-compatible endpoint", secret:"CUSTOM_COMPAT_API_KEY", base:"", kind:"custom-compatible", aliases:["custom"] }
 ];
 
@@ -1837,13 +1838,15 @@ const FREE_PROVIDER_CATALOG = [
   { id:"mistral", label:"Mistral La Plateforme", access:"consumer-free-api-not-included", filterClass:"limited", priceClass:"Free Vibe/consumer plan does not include API", priority:13, signupUrl:"https://console.mistral.ai/api-keys/", docsUrl:"https://docs.mistral.ai/", modelsUrl:"https://docs.mistral.ai/api/", summary:"Mistral offers a free consumer/Vibe experience, but this does not grant free developer API usage.", caution:"API keys and La Plateforme API usage require billing activation and are pay-as-you-go. Not included in automatic Free routing.", verifiedZeroPrice:false },
   { id:"sambanova", label:"SambaNova Cloud", access:"account-quota-unverified", filterClass:"limited", priceClass:"Verify current account quota", priority:14, signupUrl:"https://cloud.sambanova.ai/", docsUrl:"https://docs.sambanova.ai/", modelsUrl:"https://api.sambanova.ai/v1/models", summary:"Fast hosted open-model inference; check the current account offer and exact endpoint pricing.", caution:"Community directories are not enough to prove a continuing free API tier. No automatic Free allowlist.", verifiedZeroPrice:false },
   { id:"llm7", label:"LLM7.io (community endpoint)", access:"community-keyless", filterClass:"limited", priceClass:"Shared public endpoint · privacy unverified", priority:90, signupUrl:"https://llm7.io/", docsUrl:"https://llm7.io/", modelsUrl:"https://llm7.io/", summary:"Listed in community directories as a keyless OpenAI-compatible endpoint.", caution:"No verified SLA, quota durability or privacy guarantee. Browse-only; do not send secrets, private files or personal data.", verifiedZeroPrice:false, browseOnly:true },
-  { id:"opencode", label:"OpenCode Zen", access:"pay-as-you-go-api", filterClass:"limited", priceClass:"Pay-as-you-go · temporary free offers are model-specific", priority:25, signupUrl:"https://opencode.ai/zen", docsUrl:"https://opencode.ai/docs/zen", modelsUrl:"https://opencode.ai/zen/v1/models", summary:"OpenCode documents external API access with model-specific Responses, Anthropic Messages, Gemini and OpenAI-compatible endpoints.", caution:"This is not the separate OpenCode Console free-tier product. Zen usage is charged per request; temporary free offers do not make every model free. Jarvis keeps unknown prices out of Free unless the exact model is verified as $0.", verifiedZeroPrice:false }
+  { id:"opencode", label:"OpenCode Zen", access:"pay-as-you-go-api", filterClass:"limited", priceClass:"Pay-as-you-go · temporary free offers are model-specific", priority:25, signupUrl:"https://opencode.ai/zen", docsUrl:"https://opencode.ai/docs/zen", modelsUrl:"https://opencode.ai/zen/v1/models", summary:"OpenCode documents external API access with model-specific Responses, Anthropic Messages, Gemini and OpenAI-compatible endpoints.", caution:"This is not the separate OpenCode Console free-tier product. Zen usage is charged per request; temporary free offers do not make every model free. Jarvis keeps unknown prices out of Free unless the exact model is verified as $0.", verifiedZeroPrice:false },
+  { id:"ollama", label:"Ollama Cloud", access:"keyed-cloud-api", filterClass:"limited", priceClass:"Cloud API · pricing/credits are account-specific; not verified as a permanent $0 API", priority:26, signupUrl:"https://ollama.com/settings/keys", docsUrl:"https://docs.ollama.com/api/openai-compatibility", modelsUrl:"https://ollama.com/v1/models", summary:"Ollama Cloud provides an OpenAI-compatible hosted API and a live cloud model catalogue. Jarvis keeps it available for manual use but does not assume hosted inference is free.", caution:"Ollama's local API is free but runs on your own machine at localhost:11434, which a remote Cloudflare Worker cannot reach directly. A secure, authenticated tunnel or a local Jarvis bridge is required for remote use. Ollama Cloud requires an API key; unknown or account-funded cloud usage stays out of Free routing.", verifiedZeroPrice:false }
 ];
 // Only exact model IDs with a published $0 Standard API tier enter the direct-Google Free allowlist.
 const CURATED_DIRECT_FREE_MODELS = {
-  // These exact Google model IDs currently have a published Free API route.
-  // Hydrogen is free-tier eligible through Google's direct API, not through its paid OpenRouter route.
-  google:["gemini-4-hydrogen","gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
+  // Keep Hydrogen available through the model catalogue and manual tiers, but do not
+  // auto-route it as Free until the exact Google AI Studio API project has a verified
+  // $0 entitlement for this API model ID. Antigravity plan access is a separate product.
+  google:["gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
   zai:["glm-4.7-flash","glm-4.5-flash"]
 };
 const FREE_API_DISCOVERY_SOURCES = [
@@ -1886,6 +1889,7 @@ const PROVIDER_SETUP_LINKS = {
   kilo:{signupUrl:"https://app.kilo.ai/",docsUrl:"https://kilo.ai/docs/gateway"},
   modelscope:{signupUrl:"https://modelscope.cn/my/myaccesstoken",docsUrl:"https://www.modelscope.cn/docs"},
   opencode:{signupUrl:"https://opencode.ai/zen",docsUrl:"https://opencode.ai/docs/zen"},
+  ollama:{signupUrl:"https://ollama.com/settings/keys",docsUrl:"https://docs.ollama.com/api/openai-compatibility"},
   custom:{signupUrl:"",docsUrl:"https://platform.openai.com/docs/api-reference/chat"}
 };
 const providerModelCache = new Map();
