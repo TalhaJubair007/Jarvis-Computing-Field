@@ -1590,6 +1590,19 @@ function prepareTelegramHistory(rows, maxChars = 24000) {
 const BUILDER_BRAIN_TASKS = new Set(["kernelbuilder", "rombuilder", "appbuilder", "modulebuilder", "flashpreflight", "apkaudit", "securityagent", "softwareanalyst", "softwarepatcher", "driverengineer", "firmwareanalyst"]);
 function isBuilderBrainTask(task) { return BUILDER_BRAIN_TASKS.has(String(task || "").toLowerCase()); }
 function isToolTask(task) { return task === "agent" || isBuilderBrainTask(task); }
+function isJarvisProjectWorkRequest(message) {
+  const text=String(message||"").trim();
+  if(!text||text.length>5000) return false;
+  const action=/\\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update|rebuild|finish|complete|integrate|migrate|port)\\b/i;
+  const project=/\\b(app|application|website|web\\s?app|repository|repo|codebase|project|client|worker|workflow|software|api|feature|module|backend|frontend|android|telegram|jarvis)\\b/i;
+  return action.test(text)&&project.test(text);
+}
+function resolveJarvisExecutionTask(task,inferredIntent,message) {
+  if(task==="manual") return inferredIntent;
+  if((task==="general"||task==="coding")&&isToolTask(inferredIntent)) return inferredIntent;
+  if((task==="general"||task==="coding"||task==="codeagent")&&isJarvisProjectWorkRequest(message)) return "agent";
+  return task;
+}
 function jarvisWantsConnectedTools(message) {
   const text=String(message||'').trim();
   if(!text || text.length>1200) return false;
@@ -5550,7 +5563,7 @@ async function apiRoute(req, env, ctx) {
     if (totalFileBytes > 80 * 1024 * 1024) return json({ error: "Combined attachments exceed the 80 MB per-message limit. Split them across messages." }, 413);
     const task = detectTask(b.task, files, message);
     const inferredIntent = detectTask("auto", files, message);
-    const effectiveTask = task === "manual" || ((task === "general" || task === "coding") && isToolTask(inferredIntent)) ? inferredIntent : task;
+    const effectiveTask = resolveJarvisExecutionTask(task,inferredIntent,message);
     const explicitConnectedToolRequest = jarvisWantsConnectedTools(message);
     const connectedToolsRequested = isToolTask(effectiveTask) || explicitConnectedToolRequest;
     const clientAgentId = jarvisClientAgentId(b.agentId || b.client || "web");
@@ -5735,4 +5748,4 @@ export default {
 };
 
 // Named exports are intentionally small pure helpers used by the package's Node test suite.
-export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild };
+export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild, isJarvisProjectWorkRequest, resolveJarvisExecutionTask };
