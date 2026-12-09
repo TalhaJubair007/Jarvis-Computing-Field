@@ -954,7 +954,9 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
     max_member=MAX_BYTES
     max_total=MAX_BYTES
     selected=[]
+    source_deadline_remaining("ROM archive inventory")
     for item in entries:
+        source_deadline_remaining("ROM archive inventory")
         name=str(item.get("name",""))
         kind=_rom_member_kind(name)
         if not kind or item.get("type") not in {"file"}:
@@ -970,6 +972,14 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         selected.append((safe_name,kind,size))
         total+=size
     total=0
+    extraction_started=time.monotonic()
+    last_extraction_report=extraction_started
+    selected_count=len(selected)
+    print(
+        f"SOURCE EXTRACTION: ROM reference inspection selected {selected_count:,} files "
+        f"({sum(item[2] for item in selected):,} bytes) from {len(entries):,} archive entries.",
+        flush=True,
+    )
 
     cache_archive = ".jarvis-rom-cache.json" in set(profile.get("rom_markers", []))
     def write_member(name: str, kind: str, expected_size: int, reader):
@@ -994,7 +1004,9 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         written=0
         with target.open("wb") as output:
             while True:
+                source_deadline_remaining("ROM reference extraction")
                 chunk=reader.read(1024*1024)
+                source_deadline_remaining("ROM reference extraction")
                 if not chunk: break
                 written+=len(chunk)
                 if written>expected_size or written>max_member:
@@ -1004,13 +1016,20 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
             target.unlink(missing_ok=True)
             raise ValueError("Archive member size mismatch: "+name)
         total+=written
+        source_deadline_remaining("ROM reference hashing")
         extracted.append({"name":name,"kind":kind,"bytes":written,
                           "path":str(target.relative_to(dest)),"sha256":sha256_file(target)})
+        nonlocal last_extraction_report
+        last_extraction_report=report_extraction_progress(
+            "ROM reference",len(extracted),max(1,selected_count),total,
+            sum(item[2] for item in selected),last_extraction_report
+        )
 
     if container=="zip":
         with zipfile.ZipFile(archive) as z:
             by_name={i.filename:i for i in z.infolist()}
             for name,kind,size in selected:
+                source_deadline_remaining("ROM ZIP reference extraction")
                 info=by_name.get(name)
                 if not info: continue
                 mode=(info.external_attr>>16)&0o170000
@@ -1022,6 +1041,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         with tarfile.open(archive,"r:*") as tf:
             by_name={m.name:m for m in tf.getmembers()}
             for name,kind,size in selected:
+                source_deadline_remaining("ROM TAR reference extraction")
                 member=by_name.get(name)
                 if not member or not member.isfile():
                     skipped.append({"name":name,"reason":"non-regular-tar-entry"})
@@ -1035,6 +1055,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
             skipped.append({"reason":"7z-tool-unavailable"})
         else:
             for name,kind,size in selected:
+                source_deadline_remaining("ROM 7-Zip reference extraction")
                 target=reference/("payload.bin" if kind=="payload" else ("partitions" if kind=="partition" else "metadata"))/PurePosixPath(name)
                 target.parent.mkdir(parents=True,exist_ok=True)
                 process=subprocess.Popen([tool,"x","-so",str(archive),name],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
@@ -1042,7 +1063,9 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
                 try:
                     with target.open("wb") as output:
                         while True:
+                            source_deadline_remaining("ROM 7-Zip reference extraction")
                             chunk=process.stdout.read(1024*1024)
+                            source_deadline_remaining("ROM 7-Zip reference extraction")
                             if not chunk: break
                             written+=len(chunk)
                             if written>size or written>max_member:
@@ -1050,7 +1073,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
                                 raise ValueError("7z member expanded beyond its declared size: "+name)
                             output.write(chunk)
                     stderr=process.stderr.read().decode("utf-8","replace") if process.stderr else ""
-                    code=process.wait(timeout=300)
+                    code=process.wait(timeout=source_subprocess_timeout(300,"ROM 7-Zip member extraction"))
                     if code!=0 or written!=size:
                         target.unlink(missing_ok=True)
                         skipped.append({"name":name,"reason":"7z-extract-failed","detail":stderr[-500:]})
@@ -1063,6 +1086,12 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
     else:
         skipped.append({"reason":"unsupported-container","container":container})
 
+    source_deadline_remaining("ROM reference manifest")
+    print(
+        f"SOURCE EXTRACTION COMPLETE: ROM reference · {len(extracted):,} files · "
+        f"{total:,} bytes in {max(0.0,time.monotonic()-extraction_started):.1f}s.",
+        flush=True,
+    )
     result={
         "profile":"android-rom-package","container":container,"entries":profile.get("entries",0),
         "rom_markers":profile.get("rom_markers",[]),
@@ -1136,9 +1165,8 @@ def safe_extract(archive: Path, dest: Path) -> str:
                             die(f"The {kind} entry expanded beyond its declared size: {str(item['name'])[:160]}")
                         output.write(chunk)
                         now = time.monotonic()
-                        if now - last_report >= 3:
-                            projected = bytes_done + written
-                            last_report = report_extraction_progress(kind, entries_done, len(entries), projected, planned_total, last_report - 4)
+                        projected = bytes_done + written
+                        last_report = report_extraction_progress(kind, entries_done, len(entries), projected, planned_total, last_report)
                 if written != expected:
                     target.unlink(missing_ok=True)
                     die(f"The {kind} entry size did not match its archive metadata: {str(item['name'])[:160]}")
@@ -1160,8 +1188,8 @@ def safe_extract(archive: Path, dest: Path) -> str:
             for info in infos:
                 source_deadline_remaining("ZIP archive inspection")
                 mode = (info.external_attr >> 16) & 0o170000
-                if mode == 0o120000:
-                    die("The ZIP contains a symbolic link and was not extracted.")
+                if mode not in {0, 0o040000, 0o100000}:
+                    die("The ZIP contains a link, device or unsupported special entry and was not extracted.")
                 if info.is_dir():
                     entries.append({"name": info.filename, "size": 0, "type": "dir", "info": info})
                 else:
