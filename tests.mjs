@@ -558,9 +558,8 @@ test('Free everyday chat selects the strongest eligible all-round model, not a l
     modalities:['text','image','video'], context:1000000
   };
   const hydrogen = {
-    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen',
-    routeType:'direct', directProvider:'google', directFreeVerified:false,
-    free:false, manualOnly:true, promptPrice:1.5, completionPrice:7.5,
+    id:'google/gemini-4-hydrogen', name:'Gemini 4 Hydrogen · paid OpenRouter route',
+    routeType:'openrouter', free:false, manualOnly:true, promptPrice:1.5, completionPrice:7.5,
     intelligenceRank:19, rank:19, supportsTools:true, supportsReasoning:true,
     modalities:['text','image','audio','video'], context:1048576
   };
