@@ -246,6 +246,12 @@ def build_feature_plan(
     skipped_dependencies = []
     for symbol in sorted(requested):
         key = _feature_key(symbol)
+        if key not in INFO and profile != "custom":
+            skipped_dependencies.append({
+                "symbol": symbol,
+                "reason": "This manager/fork-specific option has no verified feature description. Unknown options remain disabled even in All; use exact Custom selection only after checking the selected manager's source documentation.",
+            })
+            continue
         if key in CAPABILITY_SYMBOLS:
             skipped_dependencies.append({
                 "symbol": symbol,
