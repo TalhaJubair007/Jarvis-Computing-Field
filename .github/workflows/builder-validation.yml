@@ -7,6 +7,13 @@ on:
       - ".github/workflows/*.yml"
       - "cloudflare-gateway/worker.js"
       - "tests.mjs"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/*.py"
+      - ".github/workflows/*.yml"
+      - "cloudflare-gateway/worker.js"
+      - "tests.mjs"
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +27,10 @@ jobs:
           python-version: "3.12"
       - name: Compile Python helper scripts
         run: python -m py_compile scripts/*.py
+      - name: Validate SUSFS feature profiles and guarded build recovery
+        run: |
+          python -m unittest discover -s tests -p 'test_susfs_feature_profiles.py'
+          python -m unittest discover -s tests -p 'test_builder_recovery.py'
       - name: Validate single-pass and resumable source downloads
         run: python scripts/test_source_download.py
       - name: Validate KernelSU-Next SUSFS compatibility commit handoff and patch application
