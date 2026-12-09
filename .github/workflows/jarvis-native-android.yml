@@ -3,12 +3,19 @@ on:
   push:
     branches: ["main", "jarvis/**"]
     paths:
-      - "releases/source/BUILD_TRIGGER.txt"
       - ".github/workflows/jarvis-native-android.yml"
-      - "scripts/patches/beta04/**"
-      - "scripts/patches/beta05/**"
-      - "scripts/fix_native_beta02_compile.py"
-      - "scripts/fix_native_beta04_tests.py"
+      - "releases/source-v1.19.0-beta07/**"
+      - "scripts/patches/beta07/**"
+      - "scripts/patches/beta08/**"
+      - "scripts/verify_beta07.py"
+      - "scripts/verify_beta08.py"
+      - "scripts/patches/beta09/**"
+      - "scripts/verify_beta09.py"
+      - "scripts/patches/beta10/**"
+      - "scripts/verify_beta10.py"
+      - "scripts/patches/wake-hotfix/**"
+      - "scripts/patches/beta11/**"
+      - "scripts/verify_beta11.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,51 +35,89 @@ jobs:
       - uses: android-actions/setup-android@v4
       - name: Install Android SDK 36
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Restore Android project source
+      - name: Restore verified Beta07 source snapshot
         run: |
           mkdir -p "$RUNNER_TEMP/jarvis-source"
-          cat releases/source/chunks/*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-android-assistant.tar.gz"
-          echo "28839a026354aa815cbb5ab66fd036ec0ba51045a4beb245ecc1b692f43c7e72  $RUNNER_TEMP/jarvis-android-assistant.tar.gz" | sha256sum -c -
+          cat releases/source-v1.19.0-beta07/chunks/*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-android-assistant.tar.gz"
+          echo "8d5260b829e75c5cbdfa9e309ba7313cf1d8b0bccbc4c46ede9897474a9e3321  $RUNNER_TEMP/jarvis-android-assistant.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/jarvis-android-assistant.tar.gz" -C "$RUNNER_TEMP/jarvis-source"
           test -f "$RUNNER_TEMP/jarvis-source/android-assistant/settings.gradle.kts"
           echo "ANDROID_PROJECT=$RUNNER_TEMP/jarvis-source/android-assistant" >> "$GITHUB_ENV"
-      - name: Apply verified Kotlin/API compatibility fixes
-        run: python3 scripts/fix_native_beta02_compile.py "$RUNNER_TEMP/jarvis-source/android-assistant"
-      - name: Apply native Beta04 wake-phrase implementation
+      - name: Apply Beta07 baseline and Beta08 quiet, voice and wake fixes
         run: |
-          cat scripts/patches/beta04/00.b64 scripts/patches/beta04/01.b64 scripts/patches/beta04/02.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta04.patch.xz"
-          echo "15cea77ab7143d705f4143aeaf146e16f70df1cf2748a5556d0874e011486894  $RUNNER_TEMP/jarvis-beta04.patch.xz" | sha256sum -c -
-          xz -dc "$RUNNER_TEMP/jarvis-beta04.patch.xz" > "$RUNNER_TEMP/jarvis-beta04.patch"
-          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta04.patch"
-      - name: Apply native Beta05 wake, voice and assistant interaction fixes
+          base64 --decode scripts/patches/beta07/00.b64 > "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz"
+          echo "1d9c8db44169824a97389f34129eef2e249afbf4fcd9ac867580cbbd05cfa527  $RUNNER_TEMP/jarvis-beta07-ui.patch.xz" | sha256sum -c -
+          xz -dc "$RUNNER_TEMP/jarvis-beta07-ui.patch.xz" > "$RUNNER_TEMP/jarvis-beta07-ui.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta07-ui.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/01-fix-maps-route-test.patch
+          base64 --decode scripts/patches/beta07/02-android-appearance.patch.xz.b64 > "$RUNNER_TEMP/jarvis-android-appearance.patch.xz"
+          xz -t "$RUNNER_TEMP/jarvis-android-appearance.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-android-appearance.patch.xz" > "$RUNNER_TEMP/jarvis-android-appearance.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-android-appearance.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta07/03-quick-settings-tile.patch
+          cat scripts/patches/beta08/04-android-quiet-voice-wake-*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
+          echo "9d1fc802f0df9448e7ffbede4b8f9437d110f95cc541a60ccba5214cd7e22630  $RUNNER_TEMP/jarvis-beta08-android.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta08-android.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta08-android.patch.xz" > "$RUNNER_TEMP/jarvis-beta08-android.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta08-android.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta08/05-fix-tts-settings-action.patch
+          cat scripts/patches/beta09/fix-06-part-*.b64 | base64 --decode > "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz"
+          echo "4ebcffe7b24b887a8b21daa171cedb24ea781c54276655d87acae98e2fe72dd1  $RUNNER_TEMP/jarvis-beta09-contextual.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta09-contextual.patch.xz" > "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta09-contextual.patch"
+      - name: Verify Beta08 permissions, quiet mode, voices, direct actions and wake diagnostics
+        run: python3 scripts/verify_beta09.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Apply Beta10 response and voice improvements
+        run: patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < scripts/patches/beta10/10-performance-voice.patch
+      - name: Verify Beta10 adaptive response and voice studio
+        run: python3 scripts/verify_beta10.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Unpack Hey Jarvis offline-model hotfix tools
         run: |
-          base64 --decode scripts/patches/beta05/android-assistant.patch.xz.b64 | xz -dc > "$RUNNER_TEMP/jarvis-beta05.patch"
-          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source" < "$RUNNER_TEMP/jarvis-beta05.patch"
-      - name: Normalize Beta04 native unit-test expectations
-        run: python3 scripts/fix_native_beta04_tests.py "$RUNNER_TEMP/jarvis-source/android-assistant/app/src/test/java/ai/jarvis/mobile/assistant/core/LocalCommandParserTest.kt" "$RUNNER_TEMP/jarvis-source/android-assistant"
+          base64 --decode scripts/patches/wake-hotfix/wake-hotfix-tools.zip.b64 > "$RUNNER_TEMP/wake-hotfix-tools.zip"
+          unzip -q "$RUNNER_TEMP/wake-hotfix-tools.zip" -d "$RUNNER_TEMP/wake-hotfix-tools"
+      - name: Apply Hey Jarvis offline-model hotfix and Jarvis product label
+        run: python3 "$RUNNER_TEMP/wake-hotfix-tools/apply_wake_hotfix.py" "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Verify Hey Jarvis lifecycle and stable product version
+        run: python3 "$RUNNER_TEMP/wake-hotfix-tools/verify_wake_hotfix.py" "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Apply Beta11 Android Work screen and Stop All Actions
+        run: |
+          base64 --decode scripts/patches/beta11/11-beta11-work-screen.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta11-work.patch.xz"
+          echo "c4a09c170f94b1dbc7deeb32a20cd0348ce4fed8a18d00cc90d5e458ab963536  $RUNNER_TEMP/jarvis-beta11-work.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta11-work.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta11-work.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-work.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-work.patch"
+      - name: Apply independent Android Agent job tracking and polling
+        run: |
+          base64 --decode scripts/patches/beta11/12-agent-job-polling.patch.xz.b64 > "$RUNNER_TEMP/jarvis-beta11-agent.patch.xz"
+          echo "f0902cb3c26749172711a9bc302de4c6f0905662715b98ee2a1134cb451aac9e  $RUNNER_TEMP/jarvis-beta11-agent.patch.xz" | sha256sum -c -
+          xz -t "$RUNNER_TEMP/jarvis-beta11-agent.patch.xz"
+          xz -dc "$RUNNER_TEMP/jarvis-beta11-agent.patch.xz" > "$RUNNER_TEMP/jarvis-beta11-agent.patch"
+          patch --batch -p1 -d "$RUNNER_TEMP/jarvis-source/android-assistant" < "$RUNNER_TEMP/jarvis-beta11-agent.patch"
+      - name: Verify Beta11 independent Android Agent and Work controls
+        run: python3 scripts/verify_beta11.py "$RUNNER_TEMP/jarvis-source/android-assistant"
+      - name: Export patched source for diagnosis
+        if: always()
+        run: |
+          tar -czf "$RUNNER_TEMP/jarvis-android-source-diagnostic.tar.gz" -C "$RUNNER_TEMP/jarvis-source" android-assistant
+          sha256sum "$RUNNER_TEMP/jarvis-android-source-diagnostic.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-source-diagnostic-wake-hotfix-${{ github.run_number }}
+          path: ${{ runner.temp }}/jarvis-android-source-diagnostic.tar.gz
+          if-no-files-found: error
+          retention-days: 3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
       - name: Unit tests
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
-      - name: Assemble APK
+      - name: Assemble Jarvis debug APK (existing product version)
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Archive restored Android source for wake and voice review
-        run: |
-          SOURCE="$RUNNER_TEMP/jarvis-source/android-assistant"
-          test -d "$SOURCE/app/src/main/java"
-          test -f "$SOURCE/app/src/main/AndroidManifest.xml"
-          tar -czf "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz" -C "$RUNNER_TEMP/jarvis-source" android-assistant
-          test -s "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz"
-          mkdir -p "$RUNNER_TEMP/source-export"
-          cp "$RUNNER_TEMP/jarvis-android-assistant-source.tar.gz" "$RUNNER_TEMP/source-export/"
-          cd "$RUNNER_TEMP/source-export"
-          zip -q jarvis-android-assistant-source.zip jarvis-android-assistant-source.tar.gz
-          cp jarvis-android-assistant-source.zip "$GITHUB_WORKSPACE/jarvis-android-assistant-source.zip"
-          unzip -l jarvis-android-assistant-source.zip
-      - name: Verify APK
+      - name: Verify APK package, product label, version and signature
         working-directory: ${{ env.ANDROID_PROJECT }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -80,13 +125,14 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -q "ai.jarvis.mobile.assistant.debug" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "application-label:'Jarvis'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "1.23.0-beta11-debug" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarvis-android-assistant-debug
+          name: jarvis-android-assistant-beta11-debug-${{ github.run_number }}
           path: |
             ${{ env.ANDROID_PROJECT }}/app/build/outputs/apk/debug/app-debug.apk
             ${{ env.ANDROID_PROJECT }}/app/build/reports/tests/testDebugUnitTest/**
             ${{ env.ANDROID_PROJECT }}/app/build/test-results/testDebugUnitTest/**
-            jarvis-android-assistant-source.zip
           if-no-files-found: error
           retention-days: 30
