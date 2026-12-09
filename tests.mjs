@@ -379,3 +379,52 @@ test('Jarvis durable agent queue persists a job, runs it and delivers its actual
   } finally { globalThis.fetch = original; }
 });
 
+
+
+test('Telegram routes indirect Jarvis project continuation requests into the durable agent queue', async () => {
+  const original = globalThis.fetch;
+  const prompts = [
+    'do the same for my AI Jarvis web app',
+    'work on my Android application and make the same changes',
+    'take care of the Telegram client the same way'
+  ];
+  try {
+    for (const prompt of prompts) {
+      const calls = [];
+      let enqueued = null;
+      const namespace = {
+        idFromName(name) { return { name }; },
+        get(id) {
+          assert.equal(id.name, 'telegram-owner-123');
+          return {
+            async fetch(url, options) {
+              enqueued = { url:String(url), body:JSON.parse(options.body) };
+              return Response.json({ queued:true, position:1, jobId:enqueued.body.id });
+            }
+          };
+        }
+      };
+      globalThis.fetch = async (url, options = {}) => {
+        calls.push({ url:String(url), options });
+        return Response.json({ ok:true, result:{} });
+      };
+      await handleText({
+        TELEGRAM_BOT_TOKEN:'123:abc',
+        TELEGRAM_OWNER_ID:'123',
+        JARVIS_AGENT_JOBS:namespace
+      }, {
+        from:{id:123},
+        chat:{id:123,type:'private'},
+        text:prompt
+      });
+      assert.ok(enqueued, 'Expected durable agent queue for: ' + prompt);
+      assert.equal(enqueued.body.task, 'agent');
+      assert.equal(enqueued.body.prompt, prompt);
+      assert.ok(calls.some(x=>x.url.includes('/sendMessage')));
+      assert.equal(calls.some(x=>x.url.includes('/api/bot/chat')), false,
+        'Indirect project work must be queued instead of answered as generic chat');
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
