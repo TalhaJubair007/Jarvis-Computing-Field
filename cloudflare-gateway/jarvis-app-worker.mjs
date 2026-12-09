@@ -2480,7 +2480,9 @@ function detectTask(task, files, text) {
   const explicitCode = /\b(code|coding|debug|python|javascript|typescript|java|golang|rust|kotlin|swift|sql|function|refactor|bug|stack trace|compile|repository|unit test|codebase|source file|snippet)\b/i.test(prompt);
   const buildSoftware = /\b(please\s+)?(write|generate|create|build|make|implement|develop|fix|debug|refactor|review|test|inspect|update)\b[\s\S]{0,120}\b(app|application|website|webapp|web site|script|program|software|component|module|api|backend|frontend|bot|automation|algorithm|feature|interface|tool|repository|repo|codebase|project|workflow|client|worker)\b/i.test(prompt);
   const softwareIntent = /\b(please\s+)?(write|generate|create|build|make|implement|develop)\s+(me\s+)?(a|an|the)?\s*(react|next\.js|node|python|java|android|ios|flutter|django|fastapi|spring|html|css|javascript|typescript)?\s*(app|application|website|webapp|script|program|api|bot|component|tool)\b/i.test(prompt);
-  if (buildSoftware || softwareIntent) return "agent";
+  const indirectProjectIntent = /\b(?:do the same|same (?:thing|workflow|behavior|approach)|work on|take care of|handle|finish|complete|pick up|resume)\b/i.test(prompt)
+    && /\b(?:jarvis|web\s?app|website|android(?:\s+app(?:lication)?)?|application|telegram(?:\s+(?:client|bot))?|client|project|codebase|repository|repo|worker|bot)\b/i.test(prompt);
+  if (buildSoftware || softwareIntent || indirectProjectIntent) return "agent";
   if (explicitCode) return "coding";
   if (/\b(translate|translation|localize|localise)\b/i.test(prompt)) return "translation";
   if (/\b(health|medical|symptom|nutrition|fitness|medicine|clinical)\b/i.test(prompt) && !/\b(assignment|class test|exam|quiz|homework|coursework)\b/i.test(prompt)) return "health";
