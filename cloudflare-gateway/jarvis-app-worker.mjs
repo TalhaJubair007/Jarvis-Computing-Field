@@ -5013,8 +5013,8 @@ async function apiRoute(req, env, ctx) {
     return json({
       worker: true,
       independentAgents: {
-        gatewayConfigured: !!(env.JARVIS_AGENT_GATEWAY_URL && env.JARVIS_AGENT_GATEWAY_SECRET),
-        separateQueues: !!env.JARVIS_AGENT_GATEWAY_SECRET,
+        gatewayConfigured: !!((env.JARVIS_AGENT_GATEWAY_URL || "https://jarvis-telegram-gateway.biplopbeee.workers.dev") && (env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET)),
+        separateQueues: !!(env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET),
         sharedMemory: !!env.DB
       },
       d1Binding: !!env.DB,
