@@ -253,7 +253,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
 
             if status == 206:
                 content_range = active.headers.get("Content-Range", "")
-                match = re.fullmatch(r"bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", content_range.strip(), re.I)
+                match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range.strip(), re.I)
                 if not match or int(match.group(1)) != offset or int(match.group(2)) < offset:
                     active.close()
                     active = None
@@ -371,7 +371,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 pass
             range_total = None
             content_range = exc.headers.get("Content-Range", "") if exc.headers else ""
-            match = re.fullmatch(r"bytes\\s+\\*/(\\d+)", content_range.strip(), re.I)
+            match = re.fullmatch(r"bytes\s+\*/(\d+)", content_range.strip(), re.I)
             if match:
                 range_total = int(match.group(1))
             if exc.code == 416 and offset >= 100 and (
