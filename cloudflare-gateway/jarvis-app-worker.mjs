@@ -1593,8 +1593,8 @@ function isToolTask(task) { return task === "agent" || isBuilderBrainTask(task);
 function isJarvisProjectWorkRequest(message) {
   const text=String(message||"").trim();
   if(!text||text.length>5000) return false;
-  const action=/\\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update|rebuild|finish|complete|integrate|migrate|port)\\b/i;
-  const project=/\\b(app|application|website|web\\s?app|repository|repo|codebase|project|client|worker|workflow|software|api|feature|module|backend|frontend|android|telegram|jarvis)\\b/i;
+  const action=/\b(create|build|implement|develop|fix|debug|refactor|upgrade|modify|repair|test|inspect|update|rebuild|finish|complete|integrate|migrate|port)\b/i;
+  const project=/\b(app|application|website|web\s?app|repository|repo|codebase|project|client|worker|workflow|software|api|feature|module|backend|frontend|android|telegram|jarvis)\b/i;
   return action.test(text)&&project.test(text);
 }
 function resolveJarvisExecutionTask(task,inferredIntent,message) {
