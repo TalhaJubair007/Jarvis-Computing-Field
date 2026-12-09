@@ -592,6 +592,16 @@ test('Free everyday chat chooses the strongest confirmed $0 all-round model and 
     await jarvisAppTest.resolveModel({},'general',undefined,catalog,[],'free','hi Jarvis'),
     geminiFlash.id
   );
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'math',undefined,catalog,[],'free','What is 2 + 2?'),
+    geminiFlash.id,
+    'short math questions must not be demoted to Flash-Lite'
+  );
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'writing',undefined,catalog,[],'free','Rewrite this sentence naturally'),
+    geminiFlash.id,
+    'short writing requests must use the strongest compatible Free model'
+  );
   await assert.rejects(
     jarvisAppTest.resolveModel({},'general',hydrogenDirect.id,catalog,[],'free','hello'),
     /outside the selected free tier/i
