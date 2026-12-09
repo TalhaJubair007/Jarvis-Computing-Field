@@ -253,6 +253,7 @@ jobs:
           "$HOME/.cargo/bin/lpdump" --help >/dev/null
 
       - name: Fetch an existing source or create a clean starter
+        timeout-minutes: 100
         env:
           SOURCE_MODE: ${{ inputs.source_mode }}
           TASK: ${{ inputs.task }}
