@@ -3327,6 +3327,10 @@ const SCHEMA_STATEMENTS = [
   "INSERT OR IGNORE INTO profile(id,assistant_name,persona,avatar_data_url,app_icon_data_url,model_tier,max_response_tokens,request_budget_usd) VALUES(1,'Jarvis','','','','free',0,0)",
   "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL DEFAULT 'main', role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
   "CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)",
+  "CREATE TABLE IF NOT EXISTS agent_jobs (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL CHECK(agent_id IN ('web','android')), goal TEXT NOT NULL, task TEXT NOT NULL DEFAULT 'agent', status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','running','completed','failed')), result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE INDEX IF NOT EXISTS idx_agent_jobs_agent_created ON agent_jobs(agent_id,created_at)",
+  "CREATE TABLE IF NOT EXISTS agent_activity (id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL CHECK(agent_id IN ('web','android')), job_id TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE INDEX IF NOT EXISTS idx_agent_activity_created ON agent_activity(created_at)",
   "CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
   "CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)",
   "CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, object_key TEXT NOT NULL, filename TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
@@ -4880,6 +4884,59 @@ function jarvisTotalTimeoutMs(message, task) {
   if (isCodingTask(task) || isCybersecurityTask(task)) return 180000;
   return 120000;
 }
+
+const JARVIS_CLIENT_AGENTS = new Set(["web", "android"]);
+function jarvisClientAgentId(raw) {
+  const value=String(raw||"web").toLowerCase();
+  if(!JARVIS_CLIENT_AGENTS.has(value)) throw new Error("Agent ID must be web or android.");
+  return value;
+}
+async function recordAgentActivity(env,agentId,jobId,eventType,title,detail="") {
+  await env.DB.prepare("INSERT INTO agent_activity(agent_id,job_id,event_type,title,detail) VALUES(?1,?2,?3,?4,?5)")
+    .bind(jarvisClientAgentId(agentId),String(jobId||"").slice(0,80),String(eventType||"update").slice(0,40),String(title||"Jarvis activity").slice(0,180),String(detail||"").slice(0,2400)).run();
+}
+async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[],research=false) {
+  await ensureSchema(env);
+  const client=jarvisClientAgentId(agentId),prompt=String(goal||"").trim().slice(0,5000);
+  if(!prompt) throw new Error("Describe the work Jarvis should complete.");
+  if(!env.JARVIS_AGENT_GATEWAY_URL||!env.JARVIS_AGENT_GATEWAY_SECRET) throw new Error("Jarvis's durable agent gateway is not configured. No task was started.");
+  const jobId=crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO agent_jobs(id,agent_id,goal,task,status) VALUES(?1,?2,?3,?4,'queued')")
+    .bind(jobId,client,prompt,String(task||"agent").slice(0,40)).run();
+  await recordAgentActivity(env,client,jobId,"queued","Task accepted",prompt);
+  try {
+    const base=String(env.JARVIS_AGENT_GATEWAY_URL).replace(/\/+$/,"");
+    const response=await fetch(base+"/agent/enqueue",{
+      method:"POST",
+      headers:{"content-type":"application/json","authorization":"Bearer "+env.JARVIS_AGENT_GATEWAY_SECRET},
+      body:JSON.stringify({
+        jobId,ownerId:String(env.TELEGRAM_OWNER_ID||""),agentId:client,
+        prompt,task:String(task||"agent").slice(0,40),
+        research:research===true,fileIds:Array.isArray(fileIds)?fileIds.map(String).slice(0,10):[]
+      }),
+      signal:AbortSignal.timeout(15000)
+    });
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(String(data.error||"The durable agent gateway rejected the task.").slice(0,500));
+    return {queued:true,jobId,agentId:client,status:"queued",position:Number(data.position||1),task:String(task||"agent")};
+  } catch(error) {
+    const message=String(error?.message||error).slice(0,900);
+    await env.DB.prepare("UPDATE agent_jobs SET status='failed',error=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2").bind(message,jobId).run();
+    await recordAgentActivity(env,client,jobId,"failed","Could not enqueue task",message);
+    throw error;
+  }
+}
+async function getPeerAgentContext(env,agentId) {
+  const peer=jarvisClientAgentId(agentId)==="web"?"android":"web";
+  const [messages,activity]=await Promise.all([
+    env.DB.prepare("SELECT role,content,task,created_at FROM messages WHERE session_id=?1 ORDER BY id DESC LIMIT 8").bind("agent-"+peer).all(),
+    env.DB.prepare("SELECT agent_id,event_type,title,detail,created_at FROM agent_activity ORDER BY id DESC LIMIT 12").all()
+  ]);
+  const recentMessages=(messages.results||[]).reverse().map(row=>peer.toUpperCase()+" "+String(row.role||"").toUpperCase()+" ("+String(row.task||"chat")+"): "+String(row.content||"").slice(0,900)).join("\n");
+  const recentActivity=(activity.results||[]).map(row=>String(row.agent_id||"").toUpperCase()+" "+String(row.event_type||"")+": "+String(row.title||"")+" - "+String(row.detail||"").slice(0,360)).join("\n");
+  return [recentMessages,recentActivity].filter(Boolean).join("\n").slice(-7000);
+}
+
 async function apiRoute(req, env, ctx) {
   const url = new URL(req.url), path = url.pathname, method = req.method;
   if (method === "GET" && path === "/api/setup-status") {
@@ -5291,8 +5348,34 @@ async function apiRoute(req, env, ctx) {
     await env.DB.prepare("DELETE FROM extensions WHERE id=?1").bind(id).run();
     return json({ deleted: true });
   }
+  if (method === "POST" && path === "/api/agent/jobs") {
+    const b=await readJson(req);
+    try {
+      const agentId=jarvisClientAgentId(b.agentId);
+      const task=String(b.task||"agent").slice(0,40);
+      if(!isToolTask(task)) return json({error:"The durable agent queue accepts agent and specialist builder tasks only."},400);
+      const result=await enqueueJarvisClientAgent(env,agentId,String(b.goal||b.message||""),task,Array.isArray(b.fileIds)?b.fileIds:[],b.webSearch===true);
+      return json(result,202);
+    } catch(error) { return json({error:String(error?.message||error).slice(0,900)},503); }
+  }
+  if (method === "GET" && path === "/api/agent/jobs") {
+    const agentId=jarvisClientAgentId(url.searchParams.get("agentId")||"web");
+    const jobId=String(url.searchParams.get("jobId")||"").slice(0,80);
+    const result=jobId
+      ? await env.DB.prepare("SELECT id,agent_id,goal,task,status,result,error,created_at,updated_at FROM agent_jobs WHERE agent_id=?1 AND id=?2").bind(agentId,jobId).all()
+      : await env.DB.prepare("SELECT id,agent_id,goal,task,status,result,error,created_at,updated_at FROM agent_jobs WHERE agent_id=?1 ORDER BY created_at DESC LIMIT 30").bind(agentId).all();
+    return json({agentId,jobs:result.results||[]});
+  }
+  if (method === "GET" && path === "/api/agent/activity") {
+    const result=await env.DB.prepare("SELECT id,agent_id,job_id,event_type,title,detail,created_at FROM agent_activity ORDER BY id DESC LIMIT 60").all();
+    return json({activity:result.results||[]});
+  }
   if (method === "GET" && path === "/api/messages") {
-    const r = await env.DB.prepare("SELECT role,content,model,task,created_at FROM messages ORDER BY id DESC LIMIT 80").all(); return json({ messages: (r.results || []).reverse() });
+    const agentId=jarvisClientAgentId(url.searchParams.get("agentId")||"web");
+    const sessionId="agent-"+agentId;
+    const r=await env.DB.prepare("SELECT role,content,model,task,created_at FROM messages WHERE session_id IN (?1,?2) ORDER BY id DESC LIMIT 80")
+      .bind(sessionId,agentId==="web"?"main":sessionId).all();
+    return json({agentId,messages:(r.results||[]).reverse()});
   }
   if (method === "DELETE" && path === "/api/messages") { await env.DB.prepare("DELETE FROM messages").run(); return json({ cleared: true }); }
   if (method === "POST" && path === "/api/kernel-source-upload/session") { try{return json(await createKernelSourceUploadSession(env,await readJson(req)))}catch(error){return json({error:String(error.message||error).slice(0,500)},400)} }
@@ -5358,6 +5441,15 @@ async function apiRoute(req, env, ctx) {
     const effectiveTask = task === "manual" || ((task === "general" || task === "coding") && isToolTask(inferredIntent)) ? inferredIntent : task;
     const explicitConnectedToolRequest = jarvisWantsConnectedTools(message);
     const connectedToolsRequested = isToolTask(effectiveTask) || explicitConnectedToolRequest;
+    const clientAgentId = jarvisClientAgentId(b.agentId || "web");
+    if(isToolTask(effectiveTask) && b.runSynchronously!==true) {
+      try {
+        const job=await enqueueJarvisClientAgent(env,clientAgentId,message,effectiveTask,ids,b.webSearch===true);
+        return json({...job,modelTier:"free",paidFallback:false});
+      } catch(error) {
+        return json({error:String(error?.message||error).slice(0,900),agentId:clientAgentId},503);
+      }
+    }
     let extensionRegistry = { tools: [], map: {} };
     if (connectedToolsRequested) {
       try { extensionRegistry = await getActiveMcpTools(env); }
@@ -5370,7 +5462,9 @@ async function apiRoute(req, env, ctx) {
       try { freeSearch = await tavilyFreeSearch(env, message); }
       catch (e) { return json({ error: e.message, webSearch: false, paidFallback: false }, 424); }
     }
-    const prior = await env.DB.prepare("SELECT role,content FROM messages WHERE session_id='main' ORDER BY id DESC LIMIT 48").all();
+    const sessionId="agent-"+clientAgentId;
+    const prior = await env.DB.prepare("SELECT role,content FROM messages WHERE session_id IN (?1,?2) ORDER BY id DESC LIMIT 48")
+      .bind(sessionId,clientAgentId==="web"?"main":sessionId).all();
     const priorMessages = (prior.results || []).reverse();
     const recentUserContext = priorMessages.filter(x => x.role === "user").slice(-12).map(x => x.content).join("\n");
     const codeMode = isCodingTask(task) || ((task === "manual" || task === "security") && isCodingTask(inferredIntent));
@@ -5411,8 +5505,8 @@ async function apiRoute(req, env, ctx) {
       generationOptions.connectedToolsRequested=connectedToolsRequested;
       const result = await openRouterChat(env, msgs, model, connectedToolsRequested, files.length === 0, files.some(f => f.mime_type === "application/pdf"), extensionRegistry, responseMode,generationOptions);
       const answer = result.text + (freeSearch?.results?.length ? "\n\nSources (Tavily Free)\n" + freeSearch.results.map((r,i)=>`[S${i+1}] ${r.title} — ${r.url}`).join("\n") : "");
-      await env.DB.prepare("INSERT INTO messages(session_id,role,content,model,task) VALUES('main','user',?1,?2,?3)").bind(message || "[Media attachment]", model, task).run();
-      await env.DB.prepare("INSERT INTO messages(session_id,role,content,model,task) VALUES('main','assistant',?1,?2,?3)").bind(answer, result.model, task).run();
+      await env.DB.prepare("INSERT INTO messages(session_id,role,content,model,task) VALUES(?1,'user',?2,?3,?4)").bind(sessionId,message || "[Media attachment]",model,task).run();
+      await env.DB.prepare("INSERT INTO messages(session_id,role,content,model,task) VALUES(?1,'assistant',?2,?3,?4)").bind(sessionId,answer,result.model,task).run();
       // Retain the conversation archive; each model request is independently fitted to its actual context window.
       return json({ answer, model: result.model, fallback: result.fallback, attemptedModels: result.attemptedModels || [result.model], latencyMs: Date.now()-chatStartedAt, truncated: !!result.truncated, finishReason: result.finishReason||'stop', usage:result.usage||null, task, detectedTask:effectiveTask, codingMode: codeMode, cybersecurityMode, webSearch: webSearchEnabled, searchProvider: freeSearch?.provider || null, searchCreditsUsed: freeSearch?.quota?.creditsUsed || 0, paidSearchFallback: false, modelTier:tier, reasoningEffort:generationOptions.reasoningEffort, maxOutputTokens:generationOptions.maxOutputTokens, estimatedCostUsd:generationOptions.estimatedCostUsd??null });
     } catch (e) { return json({ error: e.message }, 502); }
