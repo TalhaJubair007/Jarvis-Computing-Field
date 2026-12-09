@@ -4994,6 +4994,11 @@ async function apiRoute(req, env, ctx) {
     if (supabase) { try { const check = await supabaseBucketCheck(env); supabaseBucket = check.bucketExists ? "found" : (check.message || "not found"); } catch (e) { supabaseBucket = String(e.message || e).slice(0, 180); } }
     return json({
       worker: true,
+      independentAgents: {
+        gatewayConfigured: !!(env.JARVIS_AGENT_GATEWAY_URL && env.JARVIS_AGENT_GATEWAY_SECRET),
+        separateQueues: !!env.JARVIS_AGENT_GATEWAY_SECRET,
+        sharedMemory: !!env.DB
+      },
       d1Binding: !!env.DB,
       d1Schema: schema,
       d1SchemaError: schemaError,
@@ -5677,7 +5682,7 @@ export default {
         }
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "strict-origin-when-cross-origin", "x-content-type-options": "nosniff", "x-frame-options": "DENY" } });
       }
-      if (request.method === "GET" && url.pathname === "/healthz") return json({ ok: true, app: "Jarvis Cloud Workspace", version: "1.17.1-first-party-voice-and-polish", timestamp: new Date().toISOString() });
+      if (request.method === "GET" && url.pathname === "/healthz") return json({ ok: true, app: "Jarvis Cloud Workspace", version: "1.18.0-independent-client-agents", timestamp: new Date().toISOString() });
       if (request.method === "GET" && url.pathname === "/manifest.webmanifest") {
         let profile = { assistant_name: "Jarvis", app_icon_data_url: "", brand_updated_at: "molecular-default" };
         if (env?.DB) { try { await ensureSchema(env); profile = await getProfile(env); } catch {} }
