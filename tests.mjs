@@ -29,6 +29,36 @@ test('timing-safe webhook secret equality', () => {
   assert.equal(timingSafeEqual('secret-token', 'secret-wrong'), false);
   assert.equal(timingSafeEqual('', ''), false);
 });
+test('agent gateway health verifies shared bearer secret and owner without enqueueing work', async () => {
+  const request=(secret,owner)=>gateway.fetch(new Request('https://gateway.example/agent/health',{
+    method:'GET',
+    headers:{...(secret?{authorization:'Bearer '+secret}:{}),...(owner?{'x-jarvis-owner-id':owner}:{})}
+  }),{
+    JARVIS_TELEGRAM_SECRET:'shared-secret',
+    TELEGRAM_OWNER_ID:'123',
+    JARVIS_AGENT_JOBS:{}
+  });
+  assert.equal((await request('wrong','123')).status,401);
+  assert.equal((await request('shared-secret','999')).status,403);
+  const response=await request('shared-secret','123');
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{ok:true,service:'jarvis-telegram-gateway',queueAvailable:true});
+});
+test('agent gateway HTTP diagnostics explain non-JSON failures and redact bearer secrets', () => {
+  const response=new Response('<html><body>Not Found</body></html>',{
+    status:404,headers:{'content-type':'text/html; charset=utf-8'}
+  });
+  const message=jarvisAppTest.agentGatewayFailureMessage(
+    response,
+    '<html><body>Not Found</body></html> Bearer shared-secret',
+    'shared-secret',
+    'https://jarvis-telegram-gateway.biplopbeee.workers.dev'
+  );
+  assert.match(message,/HTTP 404/);
+  assert.match(message,/jarvis-telegram-gateway\.biplopbeee\.workers\.dev/);
+  assert.match(message,/route was not found/i);
+  assert.doesNotMatch(message,/shared-secret/);
+});
 test('owner-only guard ignores other Telegram users', async () => {
   const original = globalThis.fetch;
   const calls = [];
