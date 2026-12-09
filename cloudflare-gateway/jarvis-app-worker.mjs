@@ -1363,7 +1363,7 @@ $('openReaDocs').onclick=()=>window.open('https://rea.tools/','_blank','noopener
 $('copyReaSetup').onclick=async()=>{const cmd='npx rea-agents@latest setup';try{await navigator.clipboard.writeText(cmd);$('reaStatus').textContent='Copied: '+cmd+' · Run in Windows PowerShell after installing Node.js 22.19+.'}catch(e){$('reaStatus').textContent='Command: '+cmd+' · Run in Windows PowerShell after installing Node.js 22.19+.'}};
 async function bootstrap(){try{const me=await api('/api/me');setName(me.assistantName);applyBranding(me);$('persona').value=me.persona||'';modelTier=me.modelTier||'free';const tierInput=document.querySelector('input[name=modelTier][value="'+modelTier+'"]');if(tierInput)tierInput.checked=true;$('maxResponseTokens').value=String(me.maxResponseTokens||0);$('requestBudgetUsd').value=String(me.requestBudgetUsd??0);$('reasoningEffort').value=me.reasoningEffort||'high';$('allowCrossProviderFallback').checked=!!me.allowCrossProviderFallback;$('apiStatus').textContent='Cloud connected';$('apiStatus').classList.add('good');$('orState').textContent=me.openrouter?'Connected':'Not configured';$('aiState').textContent=me.workersAI?'Workers Free confirmed · enabled':(me.workersAIBound?'Disabled · Free account confirmation required':'Not configured');$('storageState').textContent=me.storage?'Configured':'Not configured';showApp();await loadHistory();await loadModels();await loadProviders();await loadMemories();if(location.hash==="#models")tab("models");}catch(e){showLogin()}}
 $('loginBtn').onclick=async()=>{try{await api('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:$('loginPassword').value})});$('loginError').textContent='';await bootstrap()}catch(e){$('loginError').textContent=e.message}};
-$('diagnoseBtn').onclick=async()=>{const box=$('diagnostic');box.style.display='block';box.textContent='Checking Worker bindings…';try{const d=await api('/api/setup-status');const lines=['Worker: '+(d.worker?'reachable':'not reachable'),'D1 binding DB: '+(d.d1Binding?'present':'MISSING'),'D1 schema: '+d.d1Schema, ...(d.d1SchemaError?['D1 note: '+d.d1SchemaError]:[]),'APP_PASSWORD: '+(d.appPassword?'configured':'MISSING'),'AUTH_SECRET: '+(d.authSecret?'configured':'MISSING'),'Provider API-key vault: '+(d.providerCredentialVault?.ready?('READY via '+d.providerCredentialVault.source):'LOCKED'),'Vault note: '+(d.providerCredentialVault?.message||'not reported'),'Supabase: '+(d.supabaseConfigured?'configured':'not configured'),'Supabase bucket: '+(d.supabaseBucket||'not checked'),'OpenRouter: '+(d.openrouterConfigured?'configured':'not configured'),'Workers AI connection: '+(d.workersAIConfigured?'configured':'not configured')+' (binding '+(d.workersAIBinding?'present':'absent')+', REST '+(d.workersAIRestConfigured?'ready':'absent')+')','Workers AI execution: '+(d.workersAIEnabled?'explicitly enabled':'disabled by free-first policy'),'Free web search: '+(d.freeWebSearchConfigured?'configured (Tavily Free)':'not configured')];if(d.nextSteps?.length)lines.push('\nNEXT STEPS:',...d.nextSteps.map((x,i)=>(i+1)+'. '+x));box.textContent=lines.join('\n')}catch(e){box.textContent='Diagnostic failed: '+e.message+'\nCheck that this is the deployed Worker URL.'}};
+$('diagnoseBtn').onclick=async()=>{const box=$('diagnostic');box.style.display='block';box.textContent='Checking Worker bindings…';try{const d=await api('/api/setup-status');const lines=['Worker: '+(d.worker?'reachable':'not reachable'),'D1 binding DB: '+(d.d1Binding?'present':'MISSING'),'D1 schema: '+d.d1Schema, ...(d.d1SchemaError?['D1 note: '+d.d1SchemaError]:[]),'APP_PASSWORD: '+(d.appPassword?'configured':'MISSING'),'AUTH_SECRET: '+(d.authSecret?'configured':'MISSING'),'Provider API-key vault: '+(d.providerCredentialVault?.ready?('READY via '+d.providerCredentialVault.source):'LOCKED'),'Vault note: '+(d.providerCredentialVault?.message||'not reported'),'Supabase: '+(d.supabaseConfigured?'configured':'not configured'),'Supabase bucket: '+(d.supabaseBucket||'not checked'),'OpenRouter: '+(d.openrouterConfigured?'configured':'not configured'),'Workers AI connection: '+(d.workersAIConfigured?'configured':'not configured')+' (binding '+(d.workersAIBinding?'present':'absent')+', REST '+(d.workersAIRestConfigured?'ready':'absent')+')','Workers AI execution: '+(d.workersAIEnabled?'explicitly enabled':'disabled by free-first policy'),'Web / Android agent gateway: '+(d.independentAgents?.gatewayProbe?.ok?'authenticated · queue ready':(d.independentAgents?.gatewayProbe?.error||'not verified')),'Free web search: '+(d.freeWebSearchConfigured?'configured (Tavily Free)':'not configured')];if(d.nextSteps?.length)lines.push('\nNEXT STEPS:',...d.nextSteps.map((x,i)=>(i+1)+'. '+x));box.textContent=lines.join('\n')}catch(e){box.textContent='Diagnostic failed: '+e.message+'\nCheck that this is the deployed Worker URL.'}};
 $('loginPassword').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('logout').onclick=async()=>{await api('/api/logout',{method:'POST'});showLogin()};
 
@@ -5070,12 +5070,12 @@ function agentGatewayFailureMessage(response,bodyText,gatewaySecret,targetUrl) {
   let detail=String(data.error||data.message||data.detail||bodyText||"").trim();
   if(gatewaySecret) detail=detail.split(gatewaySecret).join("[redacted]");
   detail=detail
-    .replace(/Bearer\\s+[^\\s"']+/gi,"Bearer [redacted]")
-    .replace(/([?&](?:token|access_token|signature|sig|auth)=)[^&\\s]+/gi,"$1[redacted]")
-    .replace(/<script[\\s\\S]*?<\\/script>/gi," ")
+    .replace(/Bearer\s+[^\\s"']+/gi,"Bearer [redacted]")
+    .replace(/([?&](?:token|access_token|signature|sig|auth)=)[^&\s]+/gi,"$1[redacted]")
+    .replace(/<script[\s\S]*?<\/script>/gi," ")
     .replace(/<[^>]*>/g," ")
     .replace(/&nbsp;/gi," ")
-    .replace(/\\s+/g," ").trim().slice(0,240);
+    .replace(/\s+/g," ").trim().slice(0,240);
   let host="unknown host";
   try { host=new URL(targetUrl).host; } catch {}
   const contentType=String(response.headers.get("content-type")||"unknown content type").split(";")[0].slice(0,80);
@@ -5089,7 +5089,7 @@ function agentGatewayFailureMessage(response,bodyText,gatewaySecret,targetUrl) {
     (detail?": "+detail:"; response body was empty or non-JSON.")+"."+hint;
 }
 async function probeJarvisAgentGateway(env) {
-  const target=String(env.JARVIS_AGENT_GATEWAY_URL||"https://jarvis-telegram-gateway.biplopbeee.workers.dev").trim().replace(/\\/+$/,"");
+  const target=String(env.JARVIS_AGENT_GATEWAY_URL||"https://jarvis-telegram-gateway.biplopbeee.workers.dev").trim().replace(/\/+$/,"");
   const secret=String(env.JARVIS_AGENT_GATEWAY_SECRET||env.TELEGRAM_BOT_SECRET||"");
   const ownerId=String(env.TELEGRAM_OWNER_ID||"");
   if(!secret||!ownerId) return {configured:false,ok:false,error:"Gateway secret or Telegram owner ID is not configured."};
@@ -5097,13 +5097,12 @@ async function probeJarvisAgentGateway(env) {
   try { parsed=new URL(target); } catch { return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL is not a valid HTTPS URL."}; }
   if(parsed.protocol!=="https:") return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL must use HTTPS."};
   try {
-    const url=target+"/agent/health";
-    const response=await fetch(url,{method:"GET",headers:{"authorization":"Bearer "+secret,"x-jarvis-owner-id":ownerId},redirect:"manual",signal:AbortSignal.timeout(6000)});
+    const response=await fetch(target+"/agent/health",{method:"GET",headers:{"authorization":"Bearer "+secret,"x-jarvis-owner-id":ownerId},redirect:"manual",signal:AbortSignal.timeout(6000)});
     const body=await response.text();
     if(!response.ok) return {configured:true,ok:false,status:response.status,error:agentGatewayFailureMessage(response,body,secret,target)};
     let data={};try{data=JSON.parse(body)}catch{}
-    if(data.ok!==true||data.service!=="jarvis-telegram-gateway") return {configured:true,ok:false,status:response.status,error:"Gateway health endpoint returned an unexpected response from "+parsed.host+"."};
-    return {configured:true,ok:true,status:response.status,service:data.service,queueAvailable:data.queueAvailable===true};
+    if(data.ok!==true||data.service!=="jarvis-telegram-gateway"||data.queueAvailable!==true) return {configured:true,ok:false,status:response.status,error:data.queueAvailable===false?"Gateway authenticated, but its JARVIS_AGENT_JOBS Durable Object binding is missing.":"Gateway health endpoint returned an unexpected response from "+parsed.host+"."};
+    return {configured:true,ok:true,status:response.status,service:data.service,queueAvailable:true};
   } catch(error) {
     const message=String(error?.message||error).replace(secret,"[redacted]").slice(0,240);
     return {configured:true,ok:false,error:"Could not reach "+parsed.host+": "+message};
