@@ -4,18 +4,90 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
 from pathlib import Path
 
+try:
+    from .builder_recovery import diagnose, retry_command
+    from .susfs_feature_profiles import build_feature_plan, write_feature_plan
+except ImportError:
+    from builder_recovery import diagnose, retry_command
+    from susfs_feature_profiles import build_feature_plan, write_feature_plan
+
+RUN_EVENTS = []
+BUILD_CONTEXT = {}
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
+def persist_run_events(log=None):
+    if not log:
+        return
+    target = Path(log).parent / "build-progress.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"events": RUN_EVENTS[-250:]}, indent=2), encoding="utf-8")
+
+
 def run(cmd, cwd=None, env=None, log=None, check=True):
-    print("+", " ".join(map(str, cmd)), flush=True)
-    p = subprocess.run(list(map(str, cmd)), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if log:
-        Path(log).parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("$ " + " ".join(map(str, cmd)) + "\n" + (p.stdout or "") + "\n")
-    print(p.stdout or "", end="", flush=True)
-    if check and p.returncode:
-        raise RuntimeError("Command failed with exit code " + str(p.returncode) + ": " + " ".join(map(str, cmd)))
-    return p
+    command = list(map(str, cmd))
+    attempt = 0
+    while True:
+        attempt += 1
+        print("+", " ".join(command), flush=True)
+        p = subprocess.run(command, cwd=cwd, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = p.stdout or ""
+        diagnosis = diagnose(output, p.returncode) if p.returncode else None
+        RUN_EVENTS.append({
+            "command": command, "attempt": attempt, "returncode": p.returncode,
+            "status": "passed" if p.returncode == 0 else "failed", "diagnosis": diagnosis,
+        })
+        if log:
+            Path(log).parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8", errors="replace") as handle:
+                handle.write("$ " + " ".join(command) + "\n" + output + "\n")
+                if diagnosis:
+                    handle.write("[Jarvis recovery diagnosis] " + json.dumps(diagnosis, ensure_ascii=False) + "\n")
+        persist_run_events(log)
+        print(output, end="", flush=True)
+        if p.returncode and check:
+            retry = retry_command(command, diagnosis or {})
+            if retry and attempt == 1:
+                note = "Resource exhaustion detected. Retrying the same make command once with -j1; provider source and configuration remain unchanged."
+                print("[Jarvis recovery] " + note, flush=True)
+                if log:
+                    with open(log, "a", encoding="utf-8", errors="replace") as handle:
+                        handle.write("[Jarvis recovery] " + note + "\n")
+                command = retry
+                continue
+            category = (diagnosis or {}).get("category", "unknown")
+            advice = (diagnosis or {}).get("recommended_action", "Retain the full build log and exact source revision.")
+            raise RuntimeError(
+                "Command failed with exit code " + str(p.returncode) + " [" + category + "]: "
+                + " ".join(command) + ". Recovery guidance: " + advice
+                + (". See build.log and build-progress.json." if log else "")
+            )
+        return p
+
+
+def emit_failure_report(exc):
+    output = BUILD_CONTEXT.get("output")
+    if not output:
+        return
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    log_path = out / "build.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    diagnosis = diagnose(str(exc) + "\n" + log_text[-50000:])
+    report = {
+        "build_state": "failed", "error": str(exc)[:3000], "diagnosis": diagnosis,
+        "progress_events": RUN_EVENTS[-250:], "source_mutated_by_recovery": False,
+        "safe_recovery_policy": "Only resource-exhaustion failures receive one automatic single-job retry. Source/compiler errors are diagnosed and preserved, not patched speculatively.",
+    }
+    (out / "build-recovery.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (out / "RECOVERY-NOTES.md").write_text(
+        "# Build recovery report\n\n**State:** failed. No successful artifact is claimed.\n\n## Diagnosis\n\n"
+        + str(diagnosis.get("category")) + "\n\n" + str(diagnosis.get("recommended_action"))
+        + "\n\n## First actionable diagnostics\n\n"
+        + "\n".join("- " + line for line in diagnosis.get("diagnostic_lines", []))
+        + "\n\nThe full output is in build.log; completed commands are indexed in build-progress.json. "
+        "Recovery did not clean, reset or replace the provider source tree.\n",
+        encoding="utf-8",
+    )
 
 def files_under(root: Path, names=None, max_depth=7):
     found=[]
@@ -380,32 +452,15 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             for item in changes
         )
         susfs_options = adaptation.get("susfs_configuration", {})
-        selected_features = susfs_options.get("selected_features") or ["SUS_PATH", "SUS_MOUNT", "SUS_KSTAT", "HIDE_KSU_SUSFS_SYMBOLS", "SUS_MAP"]
-        feature_map = {
-            "SUS_PATH": "KSU_SUSFS_SUS_PATH",
-            "SUS_MOUNT": "KSU_SUSFS_SUS_MOUNT",
-            "SUS_KSTAT": "KSU_SUSFS_SUS_KSTAT",
-            "SPOOF_UNAME": "KSU_SUSFS_SPOOF_UNAME",
-            "ENABLE_LOG": "KSU_SUSFS_ENABLE_LOG",
-            "HIDE_KSU_SUSFS_SYMBOLS": "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
-            "SPOOF_CMDLINE_OR_BOOTCONFIG": "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
-            "SUS_MAP": "KSU_SUSFS_SUS_MAP",
-            "OPEN_REDIRECT": "KSU_SUSFS_OPEN_REDIRECT",
-        }
-        warnings = []
-        unknown = sorted(set(selected_features) - set(feature_map))
-        if unknown:
-            warnings.append("Unknown requested SUSFS feature keys were skipped: " + ", ".join(unknown))
-            selected_features = [name for name in selected_features if name in feature_map]
+        profile = str(getattr(args, "susfs_profile", "") or susfs_options.get("profile") or "recommended").strip().lower()
+        custom_features = str(getattr(args, "susfs_features", "") or susfs_options.get("features") or "")
+        if profile == "custom" and not custom_features and susfs_options.get("selected_features"):
+            custom_features = ",".join(str(item) for item in susfs_options.get("selected_features", []))
         if not integrated:
             raise RuntimeError(
                 "SUSFS was requested, but the source adaptation did not verify a SUSFS-capable "
                 "KernelSU Next integration. The kernel build is blocked before compilation."
             )
-        # Kconfig discovery reports bare symbol names (KSU_SUSFS_*), while
-        # the final .config uses CONFIG_ prefixed names. Normalize both
-        # representations once so the post-olddefconfig check actually tests
-        # the symbols that the preflight check already verified.
         symbols = {
             str(symbol).removeprefix("CONFIG_")
             for symbol in ksu_report.get("config_symbols", [])
@@ -415,29 +470,48 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 str(symbol).removeprefix("CONFIG_")
                 for symbol in change.get("config_symbols", [])
             )
-        missing = sorted(feature_map[name] for name in selected_features if feature_map[name] not in symbols)
+        config_text = config_file.read_text(encoding="utf-8", errors="ignore")
+        try:
+            feature_plan = build_feature_plan(sorted(symbols), profile, custom_features, config_text)
+        except ValueError as exc:
+            raise RuntimeError("SUSFS feature selection failed: " + str(exc)) from exc
+        selected_symbols = feature_plan["selected_symbols"]
+        disabled_symbols = feature_plan["disabled_symbols"]
+        if profile in {"core", "recommended"} and feature_plan["missing_core_features"]:
+            raise RuntimeError(
+                "The selected manager does not expose all required Core SUSFS symbols: "
+                + ", ".join(feature_plan["missing_core_features"]) + ". Compilation is blocked."
+            )
+        if not selected_symbols:
+            raise RuntimeError("SUSFS was requested but no source-detected features were selected. The kernel build is blocked.")
+        missing = sorted(symbol for symbol in selected_symbols + disabled_symbols if symbol not in symbols)
         if missing:
             raise RuntimeError(
-                "SUSFS integration is incomplete. Required Kconfig symbols are missing: "
-                + ", ".join(missing) + ". The kernel build is blocked before compilation."
+                "SUSFS profile referenced symbols not present in the selected manager source: "
+                + ", ".join(missing) + ". Compilation is blocked."
             )
-        if not selected_features:
-            raise RuntimeError("SUSFS was requested but no kernel features were selected. The kernel build is blocked.")
+        write_feature_plan(out / "susfs-feature-selection.json", sorted(symbols), profile, custom_features, config_text)
         command = [str(config_script), "--file", str(config_file), "--enable", "KSU", "--enable", "KSU_SUSFS"]
-        for feature, symbol in feature_map.items():
-            if symbol not in symbols:
-                continue
-            command += ["--enable" if feature in selected_features else "--disable", symbol]
+        for symbol in selected_symbols:
+            command += ["--enable", symbol.removeprefix("CONFIG_")]
+        for symbol in disabled_symbols:
+            command += ["--disable", symbol.removeprefix("CONFIG_")]
         configured = run(command, env=build_env, log=log, check=False)
         if configured.returncode:
             raise RuntimeError(
                 "SUSFS Kconfig setup failed. No plain-kernel fallback is permitted: "
                 + (configured.stdout or "")[-1200:]
             )
+        feature_keys = [symbol.removeprefix("KSU_SUSFS_") for symbol in selected_symbols]
         susfs_validation.update({
             "status": "configured-pending-olddefconfig",
-            "profile": susfs_options.get("profile", "recommended"),
-            "features": selected_features,
+            "profile": profile,
+            "features": feature_keys,
+            "selected_symbols": selected_symbols,
+            "disabled_symbols": disabled_symbols,
+            "missing_core_features": feature_plan["missing_core_features"],
+            "skipped_or_blocked": feature_plan["skipped_or_blocked"],
+            "feature_explanations": feature_plan["features"],
             "missing_features": [],
             "warnings": [],
         })
@@ -461,35 +535,29 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "KernelSU / SUSFS core configuration did not survive olddefconfig. "
                 "Compilation is blocked rather than producing a kernel without SUSFS."
             )
-        feature_map = {
-            "SUS_PATH": "CONFIG_KSU_SUSFS_SUS_PATH",
-            "SUS_MOUNT": "CONFIG_KSU_SUSFS_SUS_MOUNT",
-            "SUS_KSTAT": "CONFIG_KSU_SUSFS_SUS_KSTAT",
-            "SPOOF_UNAME": "CONFIG_KSU_SUSFS_SPOOF_UNAME",
-            "ENABLE_LOG": "CONFIG_KSU_SUSFS_ENABLE_LOG",
-            "HIDE_KSU_SUSFS_SYMBOLS": "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
-            "SPOOF_CMDLINE_OR_BOOTCONFIG": "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
-            "SUS_MAP": "CONFIG_KSU_SUSFS_SUS_MAP",
-            "OPEN_REDIRECT": "CONFIG_KSU_SUSFS_OPEN_REDIRECT",
-        }
-        selected_features = susfs_validation.get("features", [])
+        selected_symbols = susfs_validation.get("selected_symbols", [])
+        disabled_symbols = susfs_validation.get("disabled_symbols", [])
         states = {}
-        for feature, symbol in feature_map.items():
-            if symbol.removeprefix("CONFIG_") not in symbols:
-                continue
-            enabled = bool(re.search(r"(?m)^" + re.escape(symbol) + r"=y$", final_config))
-            states[feature] = "enabled" if enabled else "disabled"
-        enabled_selected = [feature for feature in selected_features if states.get(feature) == "enabled"]
-        disabled_selected = [feature for feature in selected_features if states.get(feature) != "enabled"]
+        for symbol in selected_symbols + disabled_symbols:
+            config_symbol = "CONFIG_" + symbol.removeprefix("CONFIG_")
+            enabled = bool(re.search(r"(?m)^" + re.escape(config_symbol) + r"=y$", final_config))
+            states[symbol.removeprefix("KSU_SUSFS_")] = "enabled" if enabled else "disabled"
+        enabled_selected = [symbol.removeprefix("KSU_SUSFS_") for symbol in selected_symbols
+                            if states.get(symbol.removeprefix("KSU_SUSFS_")) == "enabled"]
+        disabled_selected = [symbol.removeprefix("KSU_SUSFS_") for symbol in selected_symbols
+                             if states.get(symbol.removeprefix("KSU_SUSFS_")) != "enabled"]
+        unselected_enabled = [symbol.removeprefix("KSU_SUSFS_") for symbol in disabled_symbols
+                              if states.get(symbol.removeprefix("KSU_SUSFS_")) == "enabled"]
         susfs_validation.update({
-            "status": "applied" if core_ok and not disabled_selected else "partially-applied" if core_ok and enabled_selected else "not-applied",
-            "applied": core_ok and bool(enabled_selected),
+            "status": "applied" if core_ok and not disabled_selected and not unselected_enabled else "partially-applied" if core_ok and enabled_selected else "not-applied",
+            "applied": core_ok and bool(enabled_selected) and not disabled_selected and not unselected_enabled,
             "core_symbols_enabled": core_ok,
             "feature_states": states,
             "enabled_features": enabled_selected,
             "skipped_features": disabled_selected,
-            "all_requested_features_enabled": core_ok and not disabled_selected and bool(selected_features),
-            "unselected_supported_features_disabled": all(state == "disabled" for feature, state in states.items() if feature not in selected_features),
+            "unexpected_enabled_features": unselected_enabled,
+            "all_requested_features_enabled": core_ok and not disabled_selected and bool(selected_symbols),
+            "unselected_supported_features_disabled": not unselected_enabled,
             "kernel_susfs_version": next((item.get("feature_version", "") for item in changes if item.get("feature_version")), ""),
             "kernel_susfs_commit": next((item.get("gitlab_source_commit", "") for item in changes if item.get("gitlab_source_commit")), ""),
         })
@@ -503,6 +571,12 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
             raise RuntimeError("An unselected SUSFS feature remained enabled. Compilation is blocked.")
         (out / "susfs-config-validation.json").write_text(json.dumps(susfs_validation, indent=2), encoding="utf-8")
+        (out / "susfs-feature-selection.json").write_text(json.dumps({
+            "profile": susfs_validation.get("profile"),
+            "selected_symbols": selected_symbols,
+            "disabled_symbols": disabled_symbols,
+            "feature_states": states,
+        }, indent=2), encoding="utf-8")
     elif susfs_requested:
         raise RuntimeError(
             "SUSFS was requested but no verified integration reached the configuration stage. "
@@ -920,12 +994,17 @@ def main():
     ap.add_argument("--brief",default="")
     ap.add_argument("--adaptation-report",default="")
     ap.add_argument("--source-metadata",default="")
+    ap.add_argument("--susfs-profile",default="recommended",choices=["core","recommended","all","custom"])
+    ap.add_argument("--susfs-features",default="",help="Comma-separated exact feature keys from the detected manager Kconfig")
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
     if not src.is_dir(): raise SystemExit("Source directory does not exist.")
     if args.jobs not in {"1","2","3","4"}: raise SystemExit("Build jobs must be between 1 and 4.")
     out.mkdir(parents=True,exist_ok=True)
+    BUILD_CONTEXT["output"] = str(out)
+    BUILD_CONTEXT["source"] = str(src)
+    RUN_EVENTS.clear()
     (out/"build.log").write_text("",encoding="utf-8")
     source_meta={}
     if args.source_metadata and Path(args.source_metadata).is_file():
@@ -993,5 +1072,9 @@ def main():
 if __name__=="__main__":
     try: main()
     except Exception as exc:
+        try:
+            emit_failure_report(exc)
+        except Exception as report_error:
+            print("Recovery report could not be written: " + str(report_error), file=sys.stderr)
         print("BUILD FAILED:",str(exc),file=sys.stderr)
         raise SystemExit(1)
