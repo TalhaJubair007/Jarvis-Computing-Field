@@ -559,11 +559,11 @@ test('Android durable agent job runs in its own context, forwards attachments an
 });
 
 
-test('Free everyday chat chooses the strongest confirmed $0 all-round model and excludes unverified Hydrogen', async () => {
+test('Free everyday chat prioritizes direct Google Gemini 4 Hydrogen and keeps paid aggregator routes separate', async () => {
   const hydrogenDirect = {
-    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google API',
-    routeType:'direct', directProvider:'google', directFreeVerified:false,
-    free:false, manualOnly:true, pricingUnknown:true,
+    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google Free API',
+    routeType:'direct', directProvider:'google', directFreeVerified:true,
+    free:true, manualOnly:false, pricingUnknown:false, promptPrice:0, completionPrice:0,
     intelligenceRank:19, rank:19, supportsTools:true, supportsReasoning:true,
     modalities:['text','image','audio','video'], context:1048576
   };
@@ -590,25 +590,27 @@ test('Free everyday chat chooses the strongest confirmed $0 all-round model and 
   const catalog = [flashLite,nemotronSuper,hydrogenDirect,geminiFlash];
   assert.equal(
     await jarvisAppTest.resolveModel({},'general',undefined,catalog,[],'free','hi Jarvis'),
-    geminiFlash.id
+    hydrogenDirect.id,
+    'Gemini 4 Hydrogen is the highest-ranked verified direct Google Free all-round route'
   );
   assert.equal(
     await jarvisAppTest.resolveModel({},'math',undefined,catalog,[],'free','What is 2 + 2?'),
-    geminiFlash.id,
-    'short math questions must not be demoted to Flash-Lite'
+    hydrogenDirect.id,
+    'short math requests retain the strongest compatible Free model'
   );
   assert.equal(
     await jarvisAppTest.resolveModel({},'writing',undefined,catalog,[],'free','Rewrite this sentence naturally'),
-    geminiFlash.id,
-    'short writing requests must use the strongest compatible Free model'
+    hydrogenDirect.id,
+    'short writing requests use the strongest compatible Free model'
   );
-  await assert.rejects(
-    jarvisAppTest.resolveModel({},'general',hydrogenDirect.id,catalog,[],'free','hello'),
-    /outside the selected free tier/i
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'general',hydrogenDirect.id,catalog,[],'free','hello'),
+    hydrogenDirect.id,
+    'the exact directly offered Free model can be pinned in Free mode'
   );
 });
 
-test('Free automatic failover stays inside verified $0 routes and excludes unverified Hydrogen, Kimi and Qwen', () => {
+test('Free automatic failover includes verified direct Hydrogen but excludes paid aggregator Hydrogen, Kimi and Qwen', () => {
   const primary = {
     id:'direct::google::gemini-3.8-flash', routeType:'direct', directProvider:'google',
     directFreeVerified:true, free:true, promptPrice:0, completionPrice:0,
@@ -626,8 +628,8 @@ test('Free automatic failover stays inside verified $0 routes and excludes unver
   };
   const hydrogenDirect = {
     id:'direct::google::gemini-4-hydrogen', routeType:'direct', directProvider:'google',
-    directFreeVerified:false, free:false, manualOnly:true, pricingUnknown:true,
-    intelligenceRank:19, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+    directFreeVerified:true, free:true, manualOnly:false, pricingUnknown:false,
+    promptPrice:0, completionPrice:0, intelligenceRank:19, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
   };
   const hydrogenAggregator = {
     id:'google/gemini-4-hydrogen', routeType:'openrouter', free:false,
@@ -648,7 +650,7 @@ test('Free automatic failover stays inside verified $0 routes and excludes unver
   const fallbacks = jarvisAppTest.eligibleFallbackModelIds(catalog,primary.id,'general',[],false,'free',false);
   assert.ok(fallbacks.includes(nemotron.id),'free OpenRouter :free models must be eligible fallbacks');
   assert.ok(fallbacks.includes(flashLite.id),'other verified direct-free models must remain eligible');
-  assert.ok(!fallbacks.includes(hydrogenDirect.id),'unknown-price direct Hydrogen must not enter Free failover');
+  assert.ok(fallbacks.includes(hydrogenDirect.id),'verified direct Google Free Hydrogen is a valid zero-cost fallback');
   assert.ok(!fallbacks.includes(hydrogenAggregator.id),'paid OpenRouter Hydrogen must not enter Free failover');
   assert.ok(!fallbacks.includes(kimiPaid.id),'paid Kimi must not enter Free failover');
   assert.ok(!fallbacks.includes(qwenPaid.id),'paid Qwen must not enter Free failover');
