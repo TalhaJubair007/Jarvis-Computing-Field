@@ -559,6 +559,19 @@ test('Android durable agent job runs in its own context, forwards attachments an
 });
 
 
+test('Gemini 4 Hydrogen stays available but is not falsely labelled as a verified Free Developer API model', () => {
+  assert.equal(
+    jarvisAppTest.CURATED_DIRECT_FREE_MODELS.google.includes('gemini-4-hydrogen'),
+    false,
+    'Hydrogen must not inherit a zero-price entitlement from the Google provider as a whole'
+  );
+  const googleProvider = jarvisAppTest.FREE_PROVIDER_CATALOG.find(item => item.id === 'google');
+  assert.ok(googleProvider);
+  assert.match(googleProvider.summary, /Gemini 4 Hydrogen remains discoverable and manually selectable/i);
+  assert.match(googleProvider.summary, /excluded from automatic Free routing/i);
+  assert.match(googleProvider.caution, /pricing.*do not publish a Free-tier price for Gemini 4 Hydrogen/i);
+});
+
 test('Free everyday chat prioritizes direct Google Gemini 4 Hydrogen and keeps paid aggregator routes separate', async () => {
   const hydrogenDirect = {
     id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google Free API',
