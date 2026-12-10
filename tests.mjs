@@ -622,6 +622,75 @@ test('Free everyday chat prioritizes direct Google Gemini 4 Hydrogen and keeps p
     'the exact directly offered Free model can be pinned in Free mode'
   );
 });
+ 
+test('Free failover excludes paid Hydrogen aggregators and paid Kimi routes', () => {
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen',
+    routeType:'direct',
+    directProvider:'google',
+    directFreeVerified:true,
+    free:true,
+    manualOnly:false,
+    pricingUnknown:false,
+    promptPrice:0,
+    completionPrice:0,
+    supportsTools:true,
+    supportsReasoning:true,
+    modalities:['text','image','audio','video'],
+    intelligenceRank:19,
+    rank:19
+  };
+  const paidHydrogenAggregator = {
+    id:'google/gemini-4-hydrogen',
+    routeType:'openrouter',
+    free:false,
+    pricingUnknown:false,
+    promptPrice:1.5,
+    completionPrice:7.5,
+    modalities:['text','image'],
+    supportsTools:true,
+    intelligenceRank:19,
+    rank:19
+  };
+  const paidKimi = {
+    id:'moonshot/kimi-pro',
+    routeType:'direct',
+    directProvider:'moonshot',
+    directFreeVerified:false,
+    free:false,
+    manualOnly:true,
+    pricingUnknown:true,
+    modalities:['text'],
+    supportsTools:true,
+    intelligenceRank:12,
+    rank:12
+  };
+  const fallbackFree = {
+    id:'qwen/qwen3-coder:free',
+    routeType:'openrouter',
+    free:true,
+    pricingUnknown:false,
+    promptPrice:0,
+    completionPrice:0,
+    modalities:['text'],
+    supportsTools:true,
+    intelligenceRank:60,
+    rank:60
+  };
+  assert.equal(jarvisAppTest.isFreeModel(hydrogenDirect), true);
+  assert.equal(jarvisAppTest.isFreeModel(paidHydrogenAggregator), false);
+  assert.equal(jarvisAppTest.isFreeModel(paidKimi), false);
+  const candidates = jarvisAppTest.eligibleFallbackModelIds(
+    [hydrogenDirect, paidHydrogenAggregator, paidKimi, fallbackFree],
+    hydrogenDirect.id,
+    'general',
+    [],
+    false,
+    'free'
+  );
+  assert.deepEqual(candidates, [fallbackFree.id]);
+});
+
 
 test('Free automatic failover includes verified direct Hydrogen but excludes paid aggregator Hydrogen, Kimi and Qwen', () => {
   const primary = {
