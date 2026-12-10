@@ -825,6 +825,14 @@ export class JarvisAgentJobs {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/agent/health") {
+      const supplied=String(request.headers.get("authorization")||"");
+      const token=supplied.startsWith("Bearer ")?supplied.slice(7):"";
+      const gatewaySecret=String(env.JARVIS_AGENT_GATEWAY_SECRET||env.JARVIS_TELEGRAM_SECRET||"");
+      if(!gatewaySecret||!timingSafeEqual(token,gatewaySecret)) return json({error:"Unauthorized agent gateway request."},401);
+      if(String(request.headers.get("x-jarvis-owner-id")||"")!==String(env.TELEGRAM_OWNER_ID||"")) return json({error:"Owner identity mismatch."},403);
+      return json({ok:true,service:"jarvis-telegram-gateway",queueAvailable:!!env.JARVIS_AGENT_JOBS});
+    }
     if (request.method === "POST" && url.pathname === "/agent/enqueue") {
       const supplied=String(request.headers.get("authorization")||"");
       const token=supplied.startsWith("Bearer ")?supplied.slice(7):"";

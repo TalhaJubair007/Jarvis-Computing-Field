@@ -852,13 +852,13 @@ print("This ran outside your phone or PC.")</textarea></div>
 </div>
 </section>
 <section id="tab-models" class="view"><div class="page-heading"><div class="page-eyebrow">INTELLIGENCE, ON YOUR TERMS</div><h1>Model lab</h1><p>Compare live model availability, choose your spending tier, and let Jarvis route each task to a suitable model.</p></div>
-<div class="panel model-controls"><div class="headrow"><div><h2>Model access & budget</h2><div class="muted">Free is the default. OpenRouter and direct provider routes are pooled; Frontier requires explicit account billing opt-in.</div></div><span id="modelTierStatus" class="status">Free tier</span></div>
+<div class="panel model-controls"><div class="headrow"><div><h2>Model access & budget</h2><div class="muted">Free is first and default: Jarvis ranks only verified $0 APIs for everyday use and automatically tries the next eligible Free model after quota, rate-limit or outage failures. Paid models stay available for manual use in higher tiers.</div></div><span id="modelTierStatus" class="status">Free tier</span></div>
 <div class="grid model-tier-grid"><label class="tier-card"><input type="radio" name="modelTier" value="free" checked><span class="tier-title">Free</span><span class="tier-copy">Zero-cost endpoints only. Best for everyday use within availability and free-provider quotas.</span></label><label class="tier-card"><input type="radio" name="modelTier" value="balanced"><span class="tier-title">Balanced</span><span class="tier-copy">Higher-quality models with capped list prices for writing, research, code and study.</span></label><label class="tier-card"><input type="radio" name="modelTier" value="frontier"><span class="tier-title">Frontier</span><span class="tier-copy">Automatic task-best routing across connected top models, including direct providers with unindexed pricing. Paid provider billing may apply.</span></label></div>
-<div class="grid model-budget-grid"><div class="field"><label for="maxResponseTokens">Requested output tokens (0 = provider maximum)</label><input id="maxResponseTokens" type="number" min="0" step="1024" value="0">0 = no Jarvis-imposed output-token cap. Use the selected model's published maximum where discoverable; otherwise let the provider apply its default/maximum. Jarvis does not remove provider safety policies, account quotas, context limits or rate limits.</div></div><div class="field"><label for="requestBudgetUsd">Jarvis per-request spend guard (USD)</label><select id="requestBudgetUsd"><option value="0" selected>No Jarvis cap · provider billing applies</option><option value="0.10">$0.10</option><option value="0.50">$0.50</option><option value="1.00">$1.00</option><option value="5.00">$5.00</option><option value="10.00">$10.00</option><option value="25.00">$25.00</option><option value="100.00">$100.00</option></select><div class="muted">Free is the default tier. No Jarvis cap does not mean free service or unlimited provider usage.</div></div><div class="grid model-budget-grid"><div class="field"><label for="reasoningEffort">Reasoning effort</label><select id="reasoningEffort"><option value="auto">Provider default / automatic</option><option value="high" selected>High · quality first</option><option value="xhigh">Extra high · deepest supported</option><option value="max">Maximum · when supported</option></select><div class="muted">Applied only where the selected model/provider documents the requested effort.</div></div><div class="field"><label><input id="allowCrossProviderFallback" type="checkbox" style="width:auto;margin-right:6px">Allow cross-provider failover</label>When Balanced or Frontier is selected and enabled, transient outages or 429 responses can retry a model inside the same tier. Frontier auto-routing can include direct provider APIs with unindexed prices; the Model card marks those routes for verification. Paid cross-provider fallback is enabled when you save this option. Safety refusals are never routed around. Cross-provider fallbacks can incur separate provider charges.</div></div><div class="row"><button id="saveModelSettings">Save model settings</button><span id="modelSettingsMsg" class="muted">Free is default. Paid routes require selecting Balanced/Frontier; cross-provider paid failover additionally requires the checkbox.</span></div>
+<div class="grid model-budget-grid"><div class="field"><label for="maxResponseTokens">Requested output tokens (0 = provider maximum)</label><input id="maxResponseTokens" type="number" min="0" step="1024" value="0">0 = no Jarvis-imposed output-token cap. Use the selected model's published maximum where discoverable; otherwise let the provider apply its default/maximum. Jarvis does not remove provider safety policies, account quotas, context limits or rate limits.</div></div><div class="field"><label for="requestBudgetUsd">Jarvis per-request spend guard (USD)</label><select id="requestBudgetUsd"><option value="0" selected>No Jarvis cap · provider billing applies</option><option value="0.10">$0.10</option><option value="0.50">$0.50</option><option value="1.00">$1.00</option><option value="5.00">$5.00</option><option value="10.00">$10.00</option><option value="25.00">$25.00</option><option value="100.00">$100.00</option></select><div class="muted">Free is the default tier. No Jarvis cap does not mean free service or unlimited provider usage.</div></div><div class="grid model-budget-grid"><div class="field"><label for="reasoningEffort">Reasoning effort</label><select id="reasoningEffort"><option value="auto">Provider default / automatic</option><option value="high" selected>High · quality first</option><option value="xhigh">Extra high · deepest supported</option><option value="max">Maximum · when supported</option></select><div class="muted">Applied only where the selected model/provider documents the requested effort.</div></div><div class="field"><label><input id="allowCrossProviderFallback" type="checkbox" style="width:auto;margin-right:6px">Allow cross-provider failover</label>Free failover is always on and stays strictly inside verified $0 routes. This switch only enables cross-provider retries in Balanced/Frontier; those requests may be billed by the provider. Safety refusals are never routed around.</div></div><div class="row"><button id="saveModelSettings">Save model settings</button><span id="modelSettingsMsg" class="muted">Free is default. Paid routes require selecting Balanced/Frontier; cross-provider paid failover additionally requires the checkbox.</span></div>
 <div class="notice"><strong>Token reality:</strong> output length is adjustable up to the selected model's actual maximum. Context windows, provider limits, rate limits and account quotas still apply. No model or API plan provides literally unlimited output. The spend cap is an estimate guard, not a guarantee of the final invoice.</div></div>
 <div class="panel"><div class="headrow"><div><h2>Free API discovery & connections</h2><div class="muted">Discover providers, open official signup pages, save your own API keys encrypted in D1, test connectivity, and distinguish true $0 model routes from daily quotas, evaluations and temporary credits.</div></div><button class="secondary" id="refreshProviders">Refresh connections</button></div><div class="notice"><strong>Private credential vault:</strong> API keys are encrypted in your existing D1 database using AUTH_SECRET-derived AES-GCM encryption. They are never returned to the browser and are never stored in localStorage. Keep AUTH_SECRET unchanged or re-enter keys after changing it. A backup contains encrypted credentials, so keep it private.</div><div class="provider-filter-row"><input id="providerSearch" placeholder="Search providers, e.g. Groq, Gemini, Kilo, ModelScope…"><select id="providerFilter"><option value="all">All discoveries</option><option value="free">Free / $0 access</option><option value="limited">Limited / trial / credits</option><option value="connected">Connected only</option></select></div><div id="providerConnections" class="provider-directory-grid" style="margin-top:12px"></div><details class="provider-more"><summary>Other direct API adapters · 20+ additional providers</summary><p class="muted">These are supported connectors, not claims that each has a free tier. Check the provider's current pricing before connecting. Exact zero-price models can be owner-allowlisted after verification.</p><div id="otherProviderConnections" class="provider-directory-grid"></div></details><div class="notice"><strong>Free-first rule:</strong> Free mode uses live $0 pricing, specifically verified free model IDs, or exact IDs you explicitly confirm as $0 in your provider account. Trial credits, promotional access, unknown prices and consumer-app subscriptions are never treated as a permanent free API.</div></div>
 <div class="panel"><div class="headrow"><div><h2>Task-fit recommendations</h2><div class="muted">Live candidates based on the current model catalogue, benchmark order, task metadata, modality and price tier. A recommendation is a starting point, not a universal winner.</div></div><span class="status">Auto-route candidates</span></div><div id="modelRecommendations" class="model-rec-grid"></div></div>
-<div class="panel"><div class="headrow"><div><h2>Benchmark watch</h2><div class="muted">Compare independent rankings rather than trusting one universal score.</div></div></div><div class="notice"><strong>Latest checked snapshot · November 3, 2026:</strong> Artificial Analysis v5 currently lists Gemini 4 Carbon (High) at 59, Claude Opus 5.5 (Max) at 58 and GPT-6 Astra (Max) at 57; GPT-6.1 Sol (Max) scores 55. The task leaders differ: Carbon leads the broad intelligence index, while Opus is strongest on the coding-agent index; Astra has leading results on some hard reasoning/science tasks. These are measured benchmark snapshots, not guarantees or one universal winner. Jarvis combines these dated task priors with each connected model's live availability, modality, tool support, context and current price metadata.</div><div class="row"><a href="https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5" target="_blank" rel="noopener noreferrer">Artificial Analysis methodology ↗</a><a href="https://arena.ai/leaderboard?mode=direct" target="_blank" rel="noopener noreferrer">Arena leaderboards ↗</a><a href="https://openrouter.ai/docs/api/api-reference/models/get-models" target="_blank" rel="noopener noreferrer">OpenRouter live model catalogue ↗</a></div><div class="muted">Refresh below to re-pull available models and prices. Auto-routing then scores the eligible catalogue for the detected task.</div></div>
+<div class="panel"><div class="headrow"><div><h2>Benchmark watch</h2><div class="muted">Compare independent rankings rather than trusting one universal score.</div></div></div><div class="notice"><strong>Free-only default comparison:</strong> Each refresh compares the connected model catalogues, zero-cost pricing, context, reasoning, tool calling, modalities and available benchmark ranks. Everyday chat selects the strongest eligible all-round model from the Free pool. Specialist tasks can select a better-fitting Free model. Paid, trial-credit and unknown-price routes stay visible but are never silently added to Free selection or Free failover. Rankings are refreshed evidence, not a permanent claim that one model wins every task.</div><div class="row"><a href="https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5" target="_blank" rel="noopener noreferrer">Artificial Analysis methodology ↗</a><a href="https://arena.ai/leaderboard?mode=direct" target="_blank" rel="noopener noreferrer">Arena leaderboards ↗</a><a href="https://openrouter.ai/docs/api/api-reference/models/get-models" target="_blank" rel="noopener noreferrer">OpenRouter live model catalogue ↗</a></div><div class="muted">Refresh below to re-pull available models and prices. Auto-routing then scores the eligible catalogue for the detected task.</div></div>
 <div class="panel"><div class="headrow"><div><h2>Live model catalogue</h2><div class="muted" id="modelCatalogCaption">Refreshed from OpenRouter's current model catalogue; models and prices change.</div></div><button class="secondary" id="refreshModels">Refresh</button></div><div id="modelCards" class="grid" style="margin-top:9px"></div><div id="modelError" class="muted"></div><div class="notice">Model order is based on live provider catalog ordering and task fit, not a permanent universal ranking. Use the manual selector in Chat to pin a specific model.</div></div></section>
 <section id="tab-extensions" class="view">
 <div class="page-heading"><div class="page-eyebrow">YOUR TOOLBOX, WITHOUT THE HUNT</div><h1>Extensions hub</h1><p>Discover MCP servers, agent skills, IDE extensions, browser add-ons and useful tools across the wider ecosystem.</p></div>
@@ -877,7 +877,14 @@ print("This ran outside your phone or PC.")</textarea></div>
 </div><div class="notice">Local services cannot be reached by a cloud Worker through 127.0.0.1. Use the included <strong>local-bridge</strong> gateway and a secured HTTPS tunnel. Then add <code>https://YOUR-TUNNEL-HOST/ghidra/mcp</code> and <code>https://YOUR-TUNNEL-HOST/ida/mcp</code> below as remote MCP endpoints. Every tool stays disabled until you approve it.</div>
 </div>
 <div class="ext-split">
-<div class="panel"><h2>Add a remote MCP server</h2><p class="muted">Use a public HTTPS Streamable HTTP MCP endpoint. Bearer tokens are encrypted before storage and never sent to the browser after saving.</p>
+<div class="panel"><h2>Connect your developer platforms</h2><p class="muted">Choose a verified hosted connector to prefill its endpoint. Jarvis will test the connection, encrypt the bearer token in D1, and leave every discovered tool disabled until you approve it.</p>
+<div class="preset-row" id="platformMcpPresets">
+<button class="secondary" type="button" data-mcp-preset="github" data-mcp-name="GitHub MCP" data-mcp-url="https://api.githubcopilot.com/mcp/">GitHub · repository & Actions</button>
+<button class="secondary" type="button" data-mcp-preset="cloudflare" data-mcp-name="Cloudflare API MCP" data-mcp-url="https://mcp.cloudflare.com/mcp">Cloudflare · Workers & account</button>
+<button class="secondary" type="button" data-mcp-preset="supabase" data-mcp-name="Supabase MCP · project read-only" data-mcp-url="https://mcp.supabase.com/mcp?project_ref=uvcficewzdwsukuwrlcx&amp;read_only=true&amp;features=docs%2Cdatabase%2Cdebugging%2Cfunctions">Supabase · project read-only first</button>
+</div>
+<div class="notice">One-time credentials are still required: a fine-grained GitHub PAT (or GitHub OAuth in a client that supports it), a Cloudflare API token with only the account permissions you intend to grant, or a Supabase PAT scoped to this project. Supabase starts read-only here. Create separate, narrowly scoped tokens; do not paste account passwords or Global API Keys. The existing GitHub workspace agent remains available without a second connector.</div>
+<h2>Add a remote MCP server</h2><p class="muted">Use a public HTTPS Streamable HTTP MCP endpoint. Bearer tokens are encrypted before storage and never sent to the browser after saving.</p>
 <div class="field"><label>Extension name</label><input id="mcpName" maxlength="60" placeholder="e.g. GitHub tools, Browser automation"></div>
 <div class="field"><label>MCP endpoint URL (HTTPS)</label><input id="mcpUrl" type="url" placeholder="https://example.com/mcp"></div>
 <div class="field"><label>Optional bearer token</label><input id="mcpToken" type="password" autocomplete="off" placeholder="Leave blank if public"></div>
@@ -1343,6 +1350,12 @@ $('copyIdaCommand').onclick=async()=>{try{await navigator.clipboard.writeText($(
 async function loadDiscoveryDefaults(){if(discoveryLoaded)return;discoveryLoaded=true;await runCatalogSearch('AI agent automation tools')}
 
 $('refreshExtensions').onclick=()=>{loadExtensions();loadExtensionEvents()};
+$('platformMcpPresets')?.querySelectorAll('button[data-mcp-preset]').forEach(button=>button.addEventListener('click',()=>{
+  $('mcpName').value=button.dataset.mcpName||'';
+  $('mcpUrl').value=button.dataset.mcpUrl||'';
+  $('mcpToken').focus();
+  $('mcpStatus').textContent='Endpoint prefilled for '+button.dataset.mcpName+'. Add a narrowly scoped bearer token, then choose Test & add MCP. No token is prefilled or transmitted.';
+}));
 $('addMcp').onclick=async()=>{const name=$('mcpName').value.trim(),endpointUrl=$('mcpUrl').value.trim(),token=$('mcpToken').value; if(!name||!endpointUrl){$('mcpStatus').textContent='Enter a name and HTTPS MCP endpoint.';return} $('addMcp').disabled=true;$('mcpStatus').textContent='Connecting and discovering tools…';try{const d=await api('/api/extensions/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,endpointUrl,token})});$('mcpStatus').textContent='Installed '+d.name+'. '+d.toolCount+' tools discovered. All tools start disabled.';$('mcpName').value='';$('mcpUrl').value='';$('mcpToken').value='';await loadExtensions()}catch(e){$('mcpStatus').textContent=e.message}finally{$('addMcp').disabled=false}};
 $('addSkill').onclick=async()=>{const name=$('skillName').value.trim(),sourceUrl=$('skillUrl').value.trim();if(!sourceUrl){$('skillStatus').textContent='Enter a GitHub repository or raw SKILL.md URL.';return}$('addSkill').disabled=true;$('skillStatus').textContent='Fetching and validating SKILL.md…';try{const d=await api('/api/extensions/skill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,sourceUrl})});$('skillStatus').textContent='Imported '+d.skillName+'. It is disabled until you enable it.';$('skillName').value='';$('skillUrl').value='';await loadExtensions()}catch(e){$('skillStatus').textContent=e.message}finally{$('addSkill').disabled=false}};
 $('installReaSkill').onclick=async()=>{const sourceUrl='https://raw.githubusercontent.com/morluto/rea/main/.agents/skills/reverse-engineer-anything/SKILL.md';$('reaStatus').textContent='Fetching the official REA skill…';try{const d=await api('/api/extensions/skill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'REA · Reverse Engineer Anything',sourceUrl})});$('reaStatus').textContent='REA skill imported and disabled. Enable it in Installed extensions. Actual MCP tools still require a local bridge.';await loadExtensions()}catch(e){$('reaStatus').textContent=e.message}};
@@ -1350,7 +1363,7 @@ $('openReaDocs').onclick=()=>window.open('https://rea.tools/','_blank','noopener
 $('copyReaSetup').onclick=async()=>{const cmd='npx rea-agents@latest setup';try{await navigator.clipboard.writeText(cmd);$('reaStatus').textContent='Copied: '+cmd+' · Run in Windows PowerShell after installing Node.js 22.19+.'}catch(e){$('reaStatus').textContent='Command: '+cmd+' · Run in Windows PowerShell after installing Node.js 22.19+.'}};
 async function bootstrap(){try{const me=await api('/api/me');setName(me.assistantName);applyBranding(me);$('persona').value=me.persona||'';modelTier=me.modelTier||'free';const tierInput=document.querySelector('input[name=modelTier][value="'+modelTier+'"]');if(tierInput)tierInput.checked=true;$('maxResponseTokens').value=String(me.maxResponseTokens||0);$('requestBudgetUsd').value=String(me.requestBudgetUsd??0);$('reasoningEffort').value=me.reasoningEffort||'high';$('allowCrossProviderFallback').checked=!!me.allowCrossProviderFallback;$('apiStatus').textContent='Cloud connected';$('apiStatus').classList.add('good');$('orState').textContent=me.openrouter?'Connected':'Not configured';$('aiState').textContent=me.workersAI?'Workers Free confirmed · enabled':(me.workersAIBound?'Disabled · Free account confirmation required':'Not configured');$('storageState').textContent=me.storage?'Configured':'Not configured';showApp();await loadHistory();await loadModels();await loadProviders();await loadMemories();if(location.hash==="#models")tab("models");}catch(e){showLogin()}}
 $('loginBtn').onclick=async()=>{try{await api('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:$('loginPassword').value})});$('loginError').textContent='';await bootstrap()}catch(e){$('loginError').textContent=e.message}};
-$('diagnoseBtn').onclick=async()=>{const box=$('diagnostic');box.style.display='block';box.textContent='Checking Worker bindings…';try{const d=await api('/api/setup-status');const lines=['Worker: '+(d.worker?'reachable':'not reachable'),'D1 binding DB: '+(d.d1Binding?'present':'MISSING'),'D1 schema: '+d.d1Schema, ...(d.d1SchemaError?['D1 note: '+d.d1SchemaError]:[]),'APP_PASSWORD: '+(d.appPassword?'configured':'MISSING'),'AUTH_SECRET: '+(d.authSecret?'configured':'MISSING'),'Provider API-key vault: '+(d.providerCredentialVault?.ready?('READY via '+d.providerCredentialVault.source):'LOCKED'),'Vault note: '+(d.providerCredentialVault?.message||'not reported'),'Supabase: '+(d.supabaseConfigured?'configured':'not configured'),'Supabase bucket: '+(d.supabaseBucket||'not checked'),'OpenRouter: '+(d.openrouterConfigured?'configured':'not configured'),'Workers AI connection: '+(d.workersAIConfigured?'configured':'not configured')+' (binding '+(d.workersAIBinding?'present':'absent')+', REST '+(d.workersAIRestConfigured?'ready':'absent')+')','Workers AI execution: '+(d.workersAIEnabled?'explicitly enabled':'disabled by free-first policy'),'Free web search: '+(d.freeWebSearchConfigured?'configured (Tavily Free)':'not configured')];if(d.nextSteps?.length)lines.push('\nNEXT STEPS:',...d.nextSteps.map((x,i)=>(i+1)+'. '+x));box.textContent=lines.join('\n')}catch(e){box.textContent='Diagnostic failed: '+e.message+'\nCheck that this is the deployed Worker URL.'}};
+$('diagnoseBtn').onclick=async()=>{const box=$('diagnostic');box.style.display='block';box.textContent='Checking Worker bindings…';try{const d=await api('/api/setup-status');const lines=['Worker: '+(d.worker?'reachable':'not reachable'),'D1 binding DB: '+(d.d1Binding?'present':'MISSING'),'D1 schema: '+d.d1Schema, ...(d.d1SchemaError?['D1 note: '+d.d1SchemaError]:[]),'APP_PASSWORD: '+(d.appPassword?'configured':'MISSING'),'AUTH_SECRET: '+(d.authSecret?'configured':'MISSING'),'Provider API-key vault: '+(d.providerCredentialVault?.ready?('READY via '+d.providerCredentialVault.source):'LOCKED'),'Vault note: '+(d.providerCredentialVault?.message||'not reported'),'Supabase: '+(d.supabaseConfigured?'configured':'not configured'),'Supabase bucket: '+(d.supabaseBucket||'not checked'),'OpenRouter: '+(d.openrouterConfigured?'configured':'not configured'),'Workers AI connection: '+(d.workersAIConfigured?'configured':'not configured')+' (binding '+(d.workersAIBinding?'present':'absent')+', REST '+(d.workersAIRestConfigured?'ready':'absent')+')','Workers AI execution: '+(d.workersAIEnabled?'explicitly enabled':'disabled by free-first policy'),'Web / Android agent gateway: '+(d.independentAgents?.gatewayProbe?.ok?'authenticated · queue ready':(d.independentAgents?.gatewayProbe?.error||'not verified')),'Free web search: '+(d.freeWebSearchConfigured?'configured (Tavily Free)':'not configured')];if(d.nextSteps?.length)lines.push('\nNEXT STEPS:',...d.nextSteps.map((x,i)=>(i+1)+'. '+x));box.textContent=lines.join('\n')}catch(e){box.textContent='Diagnostic failed: '+e.message+'\nCheck that this is the deployed Worker URL.'}};
 $('loginPassword').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('logout').onclick=async()=>{await api('/api/logout',{method:'POST'});showLogin()};
 
@@ -1815,6 +1828,7 @@ const DIRECT_PROVIDER_CONFIG = [
   { id:"kilo", label:"Kilo AI Gateway · anonymous free lane", secret:"", requiresApiKey:false, base:"https://ai-gateway.kilo.ai/api/v1", kind:"openai-compatible", aliases:["kilo"] },
   { id:"modelscope", label:"ModelScope Inference", secret:"MODELSCOPE_API_KEY", base:"https://api-inference.modelscope.cn/v1", kind:"openai-compatible", aliases:["modelscope"] },
   { id:"opencode", label:"OpenCode Zen", secret:"OPENCODE_API_KEY", base:"https://opencode.ai/zen/v1", kind:"opencode", aliases:["opencode"] },
+  { id:"ollama", label:"Ollama Cloud", secret:"OLLAMA_API_KEY", base:"https://ollama.com/v1", kind:"openai-compatible", aliases:["ollama"] },
   { id:"custom", label:"Custom OpenAI-compatible endpoint", secret:"CUSTOM_COMPAT_API_KEY", base:"", kind:"custom-compatible", aliases:["custom"] }
 ];
 
@@ -1822,7 +1836,7 @@ const DIRECT_PROVIDER_CONFIG = [
 // discovery lead, not proof that every model or account is permanently free. Only entries
 // marked verifiedZeroPrice may seed an automatic zero-cost route, and all quotas/terms apply.
 const FREE_PROVIDER_CATALOG = [
-  { id:"google", label:"Google Gemini API", access:"verified-free-models", filterClass:"free", priceClass:"Selected models $0", priority:1, signupUrl:"https://aistudio.google.com/app/apikey", docsUrl:"https://ai.google.dev/gemini-api/docs/pricing", modelsUrl:"https://ai.google.dev/gemini-api/docs/models", summary:"Best starting point for general reasoning, coding, long-context and multimodal work. Gemini 3.8 Flash and Gemini 3.5 Flash-Lite currently publish $0 input/output on the Free tier.", caution:"Free-tier content may be used to improve Google products. Check model/region quota and keep private or sensitive data out of the Free tier.", verifiedZeroPrice:true },
+  { id:"google", label:"Google Gemini API", access:"verified-free-models", filterClass:"free", priceClass:"Selected models $0", priority:1, signupUrl:"https://aistudio.google.com/app/apikey", docsUrl:"https://ai.google.dev/gemini-api/docs/pricing", modelsUrl:"https://ai.google.dev/gemini-api/docs/models", summary:"Connect a Google AI Studio API key for direct Gemini access. Gemini 4 Hydrogen is discoverable and remains manually selectable; it becomes the preferred all-round Free default only if its exact Gemini Developer API route has a verified $0 price. Until then, automatic Free routing uses only other exact verified zero-price models. Third-party aggregator routes are evaluated separately and never inherit Google Free-tier status.", caution:"Do not confuse Antigravity managed-agent availability with Gemini Developer API pricing. Google's current Gemini Developer API pricing does not publish a Free-tier price for Gemini 4 Hydrogen, so Jarvis must not automatically route Hydrogen as Free unless the live model record or an explicit owner-verified model allowlist confirms both input and output prices are $0. A Free-tier project can still have quotas and data-use terms; if billing is enabled or a paid tier is selected, Google may bill usage. Avoid sending confidential source, credentials or personal data to providers whose Free-tier terms may use prompts and outputs to improve products.", verifiedZeroPrice:true },
   { id:"openrouter", label:"OpenRouter Free", access:"verified-free-model-pool", filterClass:"free", priceClass:"20 RPM / 50 RPD for :free", priority:2, signupUrl:"https://openrouter.ai/settings/keys", docsUrl:"https://openrouter.ai/collections/free-models", modelsUrl:"https://openrouter.ai/api/v1/models", summary:"One key gives access to live $0 models. Use the documented openrouter/free alias or exact model IDs ending in :free.", caution:"The no-credit :free variants are capped at 20 requests/minute and 50/day. Other $0 catalogue rows may require a funded account and are excluded from Jarvis Free.", verifiedZeroPrice:true },
   { id:"kilo", label:"Kilo AI Gateway · anonymous Free", access:"keyless-free-model-pool", filterClass:"free", priceClass:"No key · 200 requests/hour/IP", priority:3, signupUrl:"https://app.kilo.ai/", docsUrl:"https://kilo.ai/docs/gateway/models-and-providers", modelsUrl:"https://ai-gateway.kilo.ai/api/v1/models", summary:"Kilo documents anonymous access to free models. The live /models endpoint publishes model IDs, pricing, context and capabilities; only exact zero-price models qualify.", caution:"Requires KILO_FREE_DATA_USE_ACCEPTED=true before Jarvis will route any prompts. Kilo Auto Free may send prompts/outputs to upstream providers including NVIDIA, which logs them for service improvement. Never send private, personal or confidential data. 200 requests/hour/IP.", verifiedZeroPrice:true, anonymous:true, dataUseOptIn:"KILO_FREE_DATA_USE_ACCEPTED" },
   { id:"zai", label:"Z.ai / GLM", access:"verified-free-models", filterClass:"free", priceClass:"GLM-4.7-Flash and GLM-4.5-Flash $0", priority:4, signupUrl:"https://open.bigmodel.cn/usercenter/apikeys", docsUrl:"https://docs.z.ai/guides/overview/pricing", modelsUrl:"https://open.bigmodel.cn/dev/api", summary:"Official pricing currently lists GLM-4.7-Flash and GLM-4.5-Flash as completely free. Jarvis supports the text OpenAI-compatible route for these models.", caution:"Exact model IDs are allowlisted; image/video models are not implied by the text-only direct adapter. Confirm region and rate limits.", verifiedZeroPrice:true },
@@ -1837,10 +1851,16 @@ const FREE_PROVIDER_CATALOG = [
   { id:"mistral", label:"Mistral La Plateforme", access:"consumer-free-api-not-included", filterClass:"limited", priceClass:"Free Vibe/consumer plan does not include API", priority:13, signupUrl:"https://console.mistral.ai/api-keys/", docsUrl:"https://docs.mistral.ai/", modelsUrl:"https://docs.mistral.ai/api/", summary:"Mistral offers a free consumer/Vibe experience, but this does not grant free developer API usage.", caution:"API keys and La Plateforme API usage require billing activation and are pay-as-you-go. Not included in automatic Free routing.", verifiedZeroPrice:false },
   { id:"sambanova", label:"SambaNova Cloud", access:"account-quota-unverified", filterClass:"limited", priceClass:"Verify current account quota", priority:14, signupUrl:"https://cloud.sambanova.ai/", docsUrl:"https://docs.sambanova.ai/", modelsUrl:"https://api.sambanova.ai/v1/models", summary:"Fast hosted open-model inference; check the current account offer and exact endpoint pricing.", caution:"Community directories are not enough to prove a continuing free API tier. No automatic Free allowlist.", verifiedZeroPrice:false },
   { id:"llm7", label:"LLM7.io (community endpoint)", access:"community-keyless", filterClass:"limited", priceClass:"Shared public endpoint · privacy unverified", priority:90, signupUrl:"https://llm7.io/", docsUrl:"https://llm7.io/", modelsUrl:"https://llm7.io/", summary:"Listed in community directories as a keyless OpenAI-compatible endpoint.", caution:"No verified SLA, quota durability or privacy guarantee. Browse-only; do not send secrets, private files or personal data.", verifiedZeroPrice:false, browseOnly:true },
-  { id:"opencode", label:"OpenCode Zen", access:"pay-as-you-go-api", filterClass:"limited", priceClass:"Pay-as-you-go · temporary free offers are model-specific", priority:25, signupUrl:"https://opencode.ai/zen", docsUrl:"https://opencode.ai/docs/zen", modelsUrl:"https://opencode.ai/zen/v1/models", summary:"OpenCode documents external API access with model-specific Responses, Anthropic Messages, Gemini and OpenAI-compatible endpoints.", caution:"This is not the separate OpenCode Console free-tier product. Zen usage is charged per request; temporary free offers do not make every model free. Jarvis keeps unknown prices out of Free unless the exact model is verified as $0.", verifiedZeroPrice:false }
+  { id:"opencode", label:"OpenCode Zen", access:"pay-as-you-go-api", filterClass:"limited", priceClass:"Pay-as-you-go · temporary free offers are model-specific", priority:25, signupUrl:"https://opencode.ai/zen", docsUrl:"https://opencode.ai/docs/zen", modelsUrl:"https://opencode.ai/zen/v1/models", summary:"OpenCode documents external API access with model-specific Responses, Anthropic Messages, Gemini and OpenAI-compatible endpoints.", caution:"This is not the separate OpenCode Console free-tier product. Zen usage is charged per request; temporary free offers do not make every model free. Jarvis keeps unknown prices out of Free unless the exact model is verified as $0.", verifiedZeroPrice:false },
+  { id:"ollama", label:"Ollama Cloud", access:"keyed-cloud-api", filterClass:"limited", priceClass:"Cloud API · pricing/credits are account-specific; not verified as a permanent $0 API", priority:26, signupUrl:"https://ollama.com/settings/keys", docsUrl:"https://docs.ollama.com/api/openai-compatibility", modelsUrl:"https://ollama.com/v1/models", summary:"Ollama Cloud provides an OpenAI-compatible hosted API and a live cloud model catalogue. Jarvis keeps it available for manual use but does not assume hosted inference is free.", caution:"Ollama's local API is free but runs on your own machine at localhost:11434, which a remote Cloudflare Worker cannot reach directly. A secure, authenticated tunnel or a local Jarvis bridge is required for remote use. Ollama Cloud requires an API key; unknown or account-funded cloud usage stays out of Free routing.", verifiedZeroPrice:false }
 ];
+// Exact Google AI Studio model IDs that are explicitly eligible for automatic
+// Gemini Developer API Free routing. This list applies only to direct Google calls;
+// an aggregator route for the same model must independently prove its own $0 price.
+// Gemini 4 Hydrogen remains discoverable and tool-capable, but is deliberately absent
+// until Google's Developer API pricing or the connected account confirms $0 explicitly.
 const CURATED_DIRECT_FREE_MODELS = {
-  google:["gemini-3.8-flash","gemini-3.5-flash-lite"],
+  google:["gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
   zai:["glm-4.7-flash","glm-4.5-flash"]
 };
 const FREE_API_DISCOVERY_SOURCES = [
@@ -1883,6 +1903,7 @@ const PROVIDER_SETUP_LINKS = {
   kilo:{signupUrl:"https://app.kilo.ai/",docsUrl:"https://kilo.ai/docs/gateway"},
   modelscope:{signupUrl:"https://modelscope.cn/my/myaccesstoken",docsUrl:"https://www.modelscope.cn/docs"},
   opencode:{signupUrl:"https://opencode.ai/zen",docsUrl:"https://opencode.ai/docs/zen"},
+  ollama:{signupUrl:"https://ollama.com/settings/keys",docsUrl:"https://docs.ollama.com/api/openai-compatibility"},
   custom:{signupUrl:"",docsUrl:"https://platform.openai.com/docs/api-reference/chat"}
 };
 const providerModelCache = new Map();
@@ -2105,9 +2126,9 @@ async function fetchDirectProviderModelIds(env, provider, options = {}) {
     if (!id || id.length > 220 || /[^A-Za-z0-9_.:/-]/.test(id)) return null;
     const promptPrice = x.pricing?.prompt ?? x.pricing?.input ?? x.input_price ?? x.prompt_price;
     const completionPrice = x.pricing?.completion ?? x.pricing?.output ?? x.output_price ?? x.completion_price;
-    return { id, name:String(x.display_name || x.name || x.id || id).replace(/^models\//, "").slice(0,160),
-      context:Number(x.context_length || x.input_token_limit || x.context_window || 0) || null,
-      maxOutput:Number(x.max_completion_tokens || x.max_output_tokens || x.output_token_limit || 0) || null,
+    return { id, name:String(x.display_name || x.displayName || x.name || x.id || id).replace(/^models\//, "").slice(0,160),
+      context:Number(x.context_length || x.input_token_limit || x.inputTokenLimit || x.context_window || 0) || null,
+      maxOutput:Number(x.max_completion_tokens || x.max_output_tokens || x.output_token_limit || x.outputTokenLimit || 0) || null,
       promptPrice:promptPrice===undefined?null:Number(promptPrice), completionPrice:completionPrice===undefined?null:Number(completionPrice),
       methods:Array.isArray(x.supportedGenerationMethods)?x.supportedGenerationMethods:[] };
   }).filter(Boolean);
@@ -2143,9 +2164,9 @@ async function getDirectModelRoutes(env, openRouterModels) {
         name:(reference?.name || row.name) + " · direct " + p.label,
         provider:p.label + " direct API", context:row.context || reference?.context || knownLimits.context || null,
         maxCompletionTokens:row.maxOutput || reference?.maxCompletionTokens || knownLimits.maxCompletionTokens || null,
-        // Direct adapters in this release are text-only; do not advertise image/audio/video input.
-        modalities:["text"],
-        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && /^gemini-3\.8-flash$/i.test(row.id)),
+        // Google Gemini Flash routes support multimodal input; only tool-capable variants are advertised to agent tasks.
+        modalities:p.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash|3\.5-flash-lite|3\.1-flash-lite)$/i.test(row.id) ? ["text","image","audio","video"] : ["text"],
+        supportsTools:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash)$/i.test(row.id)),
         supportsReasoning:(p.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(row.id)) || (p.id==="anthropic" && /claude[-_ ]?(opus|sonnet|haiku)[-_ ]?5[-_.]?5/i.test(row.id)) || (p.id==="google" && /gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(row.id)),
         free:explicitlyFree, directFreeVerified:explicitlyFree,
         promptPrice:explicitlyFree?0:undefined, completionPrice:explicitlyFree?0:undefined,
@@ -2270,6 +2291,10 @@ function curatedModelRankSignal(model, task="general") {
   // Dated task-specific benchmark priors. These are deliberately kept separate
   // from the live catalogue rank; one aggregate score must not decide every job.
   // Snapshot: Artificial Analysis v5, last checked 2026-11-03.
+  if (matches(/gemini\s*4\s*hydrogen|gemini4hydrogen/)) {
+    if (["general","research","vision","summarization","data","coding","codeagent","agent","kernelbuilder","rombuilder","appbuilder","modulebuilder","flashpreflight","apkaudit","softwareanalyst","softwarepatcher","driverengineer","firmwareanalyst","securityagent","math","reasoning","study","security","securityCoding"].includes(task)) return 13200;
+    return 12400;
+  }
   if (matches(/gemini\s*3[._ -]?8\s*flash|gemini38flash/)) {
     if (["general","research","vision","summarization","data","coding","codeagent","agent","kernelbuilder","rombuilder","appbuilder","modulebuilder","flashpreflight","apkaudit","softwareanalyst","softwarepatcher","driverengineer","firmwareanalyst","securityagent","math","reasoning","study","security","securityCoding"].includes(task)) return 11000;
     return 10800;
@@ -2335,6 +2360,15 @@ function modelTaskScore(model, task, tier) {
   if ((task === "vision" || task === "securityVision") && (model.modalities || []).includes("image")) score += 1000;
   if ((task === "security" || task === "securityVision" || task === "securityCoding") && /security|cyber|infosec|vulnerability|threat|reverse.engineer/.test(text)) score += 1200;
   if (isToolTask(task) && model.supportsTools === true) score += 1200;
+  // The everyday default is an all-rounder, not merely the fastest small model.
+  // Reward verified reasoning/tool ability and broader inputs without outranking
+  // a materially stronger general-intelligence result on capabilities alone.
+  if (task === "general") {
+    if (model.supportsReasoning === true) score += 350;
+    if (model.supportsTools === true) score += 350;
+    const modalities = new Set((model.modalities || []).map(x => String(x).toLowerCase()));
+    for (const modality of ["image","audio","video","file"]) if (modalities.has(modality)) score += 90;
+  }
   if (tier === "balanced" && !model.free) score -= (model.inputUsdPerMillion*12 + model.outputUsdPerMillion*2);
   return score;
 }
@@ -2448,6 +2482,31 @@ function codingModelScore(model) {
   return score;
 }
 
+function eligibleFallbackModelIds(catalog, primaryId, task, files = [], requireTools = false, tier = "free", allowManualOnly = false) {
+  const modalities = requiredModalities(files);
+  const primary = catalog.find(model => model.id === primaryId);
+  const routeKey = model => model?.routeType === "direct"
+    ? "direct:" + String(model.directProvider || "")
+    : String(model?.routeType || "openrouter");
+  const primaryRoute = routeKey(primary);
+  return catalog
+    .filter(model => model.id !== primaryId
+      && modelAllowedByTier(model, tier)
+      && (!model.manualOnly || allowManualOnly)
+      && modelSupports(model, modalities)
+      && (!requireTools || model.supportsTools === true))
+    .map(model => {
+      let score = modelTaskScore(model, task, tier);
+      // Prefer a different provider route when quality is comparable, so a
+      // provider outage/quota event does not send the same request straight back.
+      if (primary && routeKey(model) !== primaryRoute) score += 350;
+      return { model, score };
+    })
+    .sort((a,b) => b.score - a.score || Number(a.model.intelligenceRank || a.model.rank || 999) - Number(b.model.intelligenceRank || b.model.rank || 999))
+    .slice(0, 15)
+    .map(item => item.model.id);
+}
+
 async function resolveModel(env, task, requested, catalog, files = [], tier = "free", message = "") {
   const modalities = requiredModalities(files);
   const allowed = catalog.filter(m => modelAllowedByTier(m, tier));
@@ -2466,22 +2525,9 @@ async function resolveModel(env, task, requested, catalog, files = [], tier = "f
   }
   if (tier === "free") {
     if (!allowed.length && !env.OPENROUTER_API_KEY && catalog.some(m=>m.routeType==="direct")) throw new Error("No verified zero-priced model route is connected. Your direct API keys may be billable. Select Frontier, review the provider's pricing, and choose a model manually.");
-    // Simple turns get a latency-first route instead of always choosing the highest intelligence-ranked model.
-    // Prefer small/Flash-Lite models, then Flash/Mini models; hard tasks keep the full specialist ranking below.
-    if (jarvisIsQuickTurn(message, task)) {
-      const quickRanked = allowed.filter(m => modelSupports(m, modalities))
-        .map(m => {
-          const label = (String(m.id || "") + " " + String(m.name || "") + " " + String(m.description || "")).toLowerCase();
-          let score = modelTaskScore(m, task, "free") * 0.15;
-          if (/\b(flash[- ]?lite|nano|mini|haiku|instant|swift|small)\b/.test(label)) score += 6000;
-          else if (/\bflash\b/.test(label)) score += 3000;
-          if (/\b(pro|max|opus|reasoner|thinking|super)\b/.test(label)) score -= 2000;
-          if (m.routeType === "direct") score += 250;
-          return { model: m, score };
-        })
-        .sort((a, b) => b.score - a.score || Number(a.model.rank || 999) - Number(b.model.rank || 999));
-      if (quickRanked.length && quickRanked[0].score > 0) return quickRanked[0].model.id;
-    }
+    // Keep the strongest compatible Free model for short and long everyday turns alike.
+    // Latency is managed through request deadlines and bounded fallback, not by
+    // silently demoting ordinary questions to a lower-capability Lite model.
     // Rank the entire live catalogue first. Curated IDs are fallbacks only, so stale model picks never outrank a newer specialist automatically.
     if (isCodingTask(task)) {
       const rankedCodeModels = allowed.map(m => ({model:m,score:Number(m.codingRank)>0?Math.max(0,10000-Number(m.codingRank)*20):codingModelScore(m)*180})).filter(x=>x.score>0&&modelSupports(x.model,modalities)&&(!isToolTask(task)||x.model.supportsTools===true)).sort((a,b)=>b.score-a.score || Number(a.model.intelligenceRank||a.model.rank||999)-Number(b.model.intelligenceRank||b.model.rank||999));
@@ -3048,12 +3094,66 @@ function jarvisRemainingTimeout(deadline, requestedMs) {
   if(!Number.isFinite(remaining)||remaining<1000) throw new Error('Jarvis task deadline reached before another provider/tool round could start.');
   return Math.max(1000,Math.min(Number(requestedMs||38000),remaining));
 }
+async function geminiPartsFromContent(env, content) {
+  const source=Array.isArray(content)?content:[{type:"text",text:String(content??"")}];
+  const parts=[];
+  let downloadedBytes=0;
+  for(const part of source){
+    if(!part||typeof part!=="object") continue;
+    if(part.type==="text"){const text=String(part.text||"");if(text)parts.push({text});continue;}
+    if(part.type==="image_url"||part.type==="video_url"){
+      const media=part.type==="image_url"?part.image_url:part.video_url;
+      const uri=String(media?.url||"");
+      let parsed;try{parsed=new URL(uri)}catch{throw new Error("Gemini media attachment URL is invalid.");}
+      const expectedHost=new URL(supabaseConfig(env).base).host;
+      if(parsed.protocol!=="https:"||parsed.host!==expectedHost) throw new Error("Gemini media forwarding only accepts Jarvis-owned HTTPS storage URLs.");
+      const response=await fetch(uri,{redirect:"manual",signal:AbortSignal.timeout(20000)});
+      if(response.status>=300&&response.status<400) throw new Error("Jarvis media URL redirected; Gemini credentials were not forwarded.");
+      if(!response.ok) throw new Error("Could not retrieve the attached media for Gemini (HTTP "+response.status+").");
+      const mimeType=String(response.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+      const expected=part.type==="image_url"?"image/":"video/";
+      if(!mimeType.startsWith(expected)) throw new Error("The attached media returned an unexpected content type for Gemini.");
+      const bytes=await response.arrayBuffer();
+      downloadedBytes+=bytes.byteLength;
+      if(bytes.byteLength>20*1024*1024||downloadedBytes>30*1024*1024) throw new Error("Gemini inline image/video attachments are limited to 20 MB each and 30 MB combined per message.");
+      parts.push({inlineData:{mimeType,data:bytesToB64(bytes)}});
+      continue;
+    }
+    if(part.type==="input_audio"){
+      const audio=part.input_audio||{};
+      const format=String(audio.format||"wav").toLowerCase();
+      const mime=({wav:"audio/wav",mp3:"audio/mpeg",mpeg:"audio/mpeg",flac:"audio/flac",m4a:"audio/mp4",mp4:"audio/mp4",ogg:"audio/ogg",webm:"audio/webm",aac:"audio/aac"})[format];
+      if(!mime||!audio.data) throw new Error("Gemini audio attachment format is unsupported.");
+      parts.push({inlineData:{mimeType:mime,data:String(audio.data)}});
+      continue;
+    }
+    if(part.type==="file"){
+      const raw=String(part.file?.file_data||"");
+      const match=raw.match(/^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/i);
+      if(!match) throw new Error("Gemini PDF attachment encoding is invalid.");
+      parts.push({inlineData:{mimeType:"application/pdf",data:match[1]}});
+      continue;
+    }
+    throw new Error("Gemini does not support this attachment part type: "+String(part.type||"unknown"));
+  }
+  return parts;
+}
+async function geminiContentsFromMessages(env,messages) {
+  const contents=[];
+  for(const message of messages){
+    if(!["user","assistant"].includes(message.role)) continue;
+    const parts=await geminiPartsFromContent(env,message.content);
+    if(parts.length) contents.push({role:message.role==="assistant"?"model":"user",parts});
+  }
+  return contents;
+}
+
 async function geminiGenerateWithTools(env, messages, modelId, task, generationOptions = {}, extensionRegistry = { tools:[], map:{} }) {
   const requestDeadline=Date.now()+Number(generationOptions.totalTimeoutMs||generationOptions.requestTimeoutMs||45000);
   const provider=directProviderById("google");
   const flat=messages.map(m=>({role:m.role,content:flattenMessageContent(m.content)}));
   const system=flat.filter(m=>m.role==="system").map(m=>m.content).join("\n\n");
-  const contents=flat.filter(m=>m.role!=="system"&&["user","assistant"].includes(m.role)).map(m=>({role:m.role==="assistant"?"model":"user",parts:[{text:m.content}]}));
+  const contents=await geminiContentsFromMessages(env,messages);
   const definitions=toolsForTask(task,extensionRegistry).map(t=>({
     name:t.function?.name,description:t.function?.description||"",
     parameters:t.function?.parameters||{type:"object",properties:{}}
@@ -3065,7 +3165,7 @@ async function geminiGenerateWithTools(env, messages, modelId, task, generationO
   if(!modernGemini) generationConfig.temperature=isCodingTask(task)?0.35:0.65;
   if(maxOutput>0) generationConfig.maxOutputTokens=maxOutput;
   const effort=String(generationOptions.reasoningEffort||"auto");
-  if(modernGemini&&generationOptions.modelInfo?.supportsReasoning&&["low","medium","high","xhigh","max"].includes(effort)) generationConfig.thinkingConfig={thinkingLevel:(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
+  if(modernGemini&&generationOptions.modelInfo?.supportsReasoning&&["low","medium","high","xhigh","max"].includes(effort)) generationConfig.thinkingConfig={thinkingLevel:(/^gemini-4-hydrogen$/i.test(modelId)&&(effort==="xhigh"||effort==="max"))?"XHIGH":(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
   let text="",finishReason="STOP",promptTokens=0,completionTokens=0,totalTokens=0,reported=false,executed=0;
   const maxToolRounds=isToolTask(task)?12:5;
   for(let round=0;round<maxToolRounds;round++){
@@ -3110,10 +3210,10 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
   if (!provider || (provider.requiresApiKey !== false && !env[provider.secret])) throw new Error("Direct provider " + route.provider + " is not configured. Add " + (provider?.secret || "its API key") + " as a Worker secret.");
   if (provider.id==="kilo" && String(env.KILO_FREE_DATA_USE_ACCEPTED||"").toLowerCase()!=="true") throw new Error("Kilo Free is disabled until you explicitly set KILO_FREE_DATA_USE_ACCEPTED=true after reviewing its upstream prompt-logging/data-use warning.");
   const openAiResponsesAvailable=provider.id==="openai" && /^gpt-6(?:[.-]|$)/i.test(modelId);
-  const googleFunctionCallingAvailable=provider.id==="google" && /^gemini-3\.8-flash$/i.test(modelId);
+  const googleFunctionCallingAvailable=provider.id==="google" && /^gemini-(?:4-hydrogen|3\.8-flash|3\.6-flash|3\.5-flash)$/i.test(modelId);
   const enableTools=useTools || isToolTask(task) || task==="agent" || task==="codeagent";
-  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 3.8 Flash, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
-  if (messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("The direct provider adapter currently accepts text-only messages. Use a compatible multimodal OpenRouter route for image, audio, video or PDF attachments.");
+  if (enableTools && !openAiResponsesAvailable && !googleFunctionCallingAvailable) throw new Error("This direct provider model does not expose a verified Jarvis tool-calling adapter. Choose Gemini 4 Hydrogen or another verified tool-capable Google model, an OpenAI GPT-6 Responses route or a tool-capable OpenRouter model.");
+  if (provider.kind!=="google" && messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part?.type!=="text"))) throw new Error("This direct provider adapter currently accepts text-only messages. Use a compatible multimodal route for image, audio, video or PDF attachments.");
   const flat = messages.map(m => ({ role:m.role, content:flattenMessageContent(m.content) }));
   const maxOutput = Math.max(0, Number(generationOptions.maxOutputTokens || 0));
   let response, payload = {}, text = "", finishReason = "stop", usage = null;
@@ -3158,7 +3258,7 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
     text=result.text;finishReason=result.finishReason;usage=result.usage;result.model=directModelId(provider.id,modelId);
     return result;
   } else if (provider.kind === "google") {
-    const contents = flat.filter(m => m.role !== "system").map(m => ({ role:m.role === "assistant" ? "model" : "user", parts:[{text:m.content}] }));
+    const contents = await geminiContentsFromMessages(env,messages);
     const system = flat.filter(m => m.role === "system").map(m => m.content).join("\\n\\n");
     const modernGemini=/gemini[-_. ]?(?:3|4)(?:[-_.]|$)/i.test(modelId);
     const generationConfig={};
@@ -3166,7 +3266,7 @@ async function directProviderChat(env, messages, modelId, route, task, generatio
     if(maxOutput>0)generationConfig.maxOutputTokens=maxOutput;
     const effort=String(generationOptions.reasoningEffort||"auto");
     if(modernGemini && generationOptions.modelInfo?.supportsReasoning && ["low","medium","high","xhigh","max"].includes(effort)){
-      generationConfig.thinkingConfig={thinkingLevel:(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
+      generationConfig.thinkingConfig={thinkingLevel:(/^gemini-4-hydrogen$/i.test(modelId)&&(effort==="xhigh"||effort==="max"))?"XHIGH":(effort==="xhigh"||effort==="max")?"HIGH":effort.toUpperCase()};
     }
     const body = { contents, generationConfig };
     if (system) body.systemInstruction = { parts:[{text:system}] };
@@ -3241,7 +3341,7 @@ async function workersAIChat(env, messages, modelId, generationOptions = {}, use
 async function openRouterChat(env, messages, model, useTools, allowAutoFallback = true, hasPdf = false, extensionRegistry = { tools:[], map:{} }, task = "general", generationOptions = {}) {
   const quickTurn = jarvisIsQuickTurn(messages[messages.length - 1]?.content, task);
   const toolTask = isToolTask(task) || generationOptions.connectedToolsRequested===true;
-  const routeLimit = toolTask ? 4 : ((isCodingTask(task) || isCybersecurityTask(task)) ? 3 : (quickTurn ? 2 : 3));
+  const routeLimit = toolTask ? 5 : 4;
   const candidates = [model || "openrouter/free", ...(Array.isArray(generationOptions.fallbackModelIds)?generationOptions.fallbackModelIds:[])].filter((x,i,a) => x && a.indexOf(x) === i).slice(0,routeLimit);
   const deadlineAt = Date.now() + Number(generationOptions.totalTimeoutMs || (quickTurn ? 30000 : 50000));
   const failures = [];
@@ -4952,6 +5052,50 @@ async function recordAgentActivity(env,agentId,jobId,eventType,title,detail="") 
   await env.DB.prepare("INSERT INTO agent_activity(agent_id,job_id,event_type,title,detail) VALUES(?1,?2,?3,?4,?5)")
     .bind(jarvisClientAgentId(agentId),String(jobId||"").slice(0,80),String(eventType||"update").slice(0,40),String(title||"Jarvis activity").slice(0,180),String(detail||"").slice(0,2400)).run();
 }
+function agentGatewayFailureMessage(response,bodyText,gatewaySecret,targetUrl) {
+  let data={};
+  try { data=JSON.parse(String(bodyText||"{}")); } catch {}
+  let detail=String(data.error||data.message||data.detail||bodyText||"").trim();
+  if(gatewaySecret) detail=detail.split(gatewaySecret).join("[redacted]");
+  detail=detail
+    .replace(/Bearer\s+[^\s"']+/gi,"Bearer [redacted]")
+    .replace(/([?&](?:token|access_token|signature|sig|auth)=)[^&\s]+/gi,"$1[redacted]")
+    .replace(/<script[\s\S]*?<\/script>/gi," ")
+    .replace(/<[^>]*>/g," ")
+    .replace(/&nbsp;/gi," ")
+    .replace(/\s+/g," ").trim().slice(0,240);
+  let host="unknown host";
+  try { host=new URL(targetUrl).host; } catch {}
+  const contentType=String(response.headers.get("content-type")||"unknown content type").split(";")[0].slice(0,80);
+  let hint="";
+  if(response.status===401) hint=" Check that Jarvis's TELEGRAM_BOT_SECRET/JARVIS_AGENT_GATEWAY_SECRET matches the gateway's JARVIS_TELEGRAM_SECRET.";
+  else if(response.status===403) hint=" Check that TELEGRAM_OWNER_ID matches on both Workers.";
+  else if(response.status===404) hint=" The gateway route was not found. Check JARVIS_AGENT_GATEWAY_URL and confirm the active Telegram Gateway Worker exposes /agent/enqueue.";
+  else if(response.status>=500) hint=" The gateway was reached but could not queue the job. Check the Telegram Gateway Durable Object binding and its logs.";
+  else if(response.status>=300) hint=" Authenticated gateway redirects are blocked. Set the final HTTPS Worker URL directly.";
+  return "Agent gateway HTTP "+response.status+" from "+host+" ("+contentType+")"+
+    (detail?": "+detail:"; response body was empty or non-JSON.")+"."+hint;
+}
+async function probeJarvisAgentGateway(env) {
+  const target=String(env.JARVIS_AGENT_GATEWAY_URL||"https://jarvis-telegram-gateway.biplopbeee.workers.dev").trim().replace(/\/+$/,"");
+  const secret=String(env.JARVIS_AGENT_GATEWAY_SECRET||env.TELEGRAM_BOT_SECRET||"");
+  const ownerId=String(env.TELEGRAM_OWNER_ID||"");
+  if(!secret||!ownerId) return {configured:false,ok:false,error:"Gateway secret or Telegram owner ID is not configured."};
+  let parsed;
+  try { parsed=new URL(target); } catch { return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL is not a valid HTTPS URL."}; }
+  if(parsed.protocol!=="https:") return {configured:true,ok:false,error:"JARVIS_AGENT_GATEWAY_URL must use HTTPS."};
+  try {
+    const response=await fetch(target+"/agent/health",{method:"GET",headers:{"authorization":"Bearer "+secret,"x-jarvis-owner-id":ownerId},redirect:"manual",signal:AbortSignal.timeout(6000)});
+    const body=await response.text();
+    if(!response.ok) return {configured:true,ok:false,status:response.status,error:agentGatewayFailureMessage(response,body,secret,target)};
+    let data={};try{data=JSON.parse(body)}catch{}
+    if(data.ok!==true||data.service!=="jarvis-telegram-gateway"||data.queueAvailable!==true) return {configured:true,ok:false,status:response.status,error:data.queueAvailable===false?"Gateway authenticated, but its JARVIS_AGENT_JOBS Durable Object binding is missing.":"Gateway health endpoint returned an unexpected response from "+parsed.host+"."};
+    return {configured:true,ok:true,status:response.status,service:data.service,queueAvailable:true};
+  } catch(error) {
+    const message=String(error?.message||error).replace(secret,"[redacted]").slice(0,240);
+    return {configured:true,ok:false,error:"Could not reach "+parsed.host+": "+message};
+  }
+}
 async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[],research=false) {
   await ensureSchema(env);
   const client=jarvisClientAgentId(agentId),prompt=String(goal||"").trim().slice(0,5000);
@@ -4976,10 +5120,13 @@ async function enqueueJarvisClientAgent(env,agentId,goal,task="agent",fileIds=[]
         prompt,task:String(task||"agent").slice(0,40),
         research:research===true,fileIds:Array.isArray(fileIds)?fileIds.map(String).slice(0,10):[]
       }),
+      redirect:"manual",
       signal:AbortSignal.timeout(15000)
     });
-    const data=await response.json().catch(()=>({}));
-    if(!response.ok) throw new Error(String(data.error||"The durable agent gateway rejected the task.").slice(0,500));
+    const responseText=await response.text();
+    let data={};try{data=JSON.parse(responseText)}catch{}
+    if(!response.ok) throw new Error(agentGatewayFailureMessage(response,responseText,gatewaySecret,base));
+    if(data.queued!==true) throw new Error("Agent gateway at "+new URL(base).host+" returned HTTP "+response.status+" without confirming that the task was queued.");
     return {queued:true,jobId,agentId:client,status:"queued",position:Number(data.position||1),task:String(task||"agent")};
   } catch(error) {
     const message=String(error?.message||error).slice(0,900);
@@ -5010,10 +5157,12 @@ async function apiRoute(req, env, ctx) {
     const supabase = !!(env.SUPABASE_URL && (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY));
     let supabaseBucket = supabase ? "configured; bucket check runs on first file operation" : "not configured";
     if (supabase) { try { const check = await supabaseBucketCheck(env); supabaseBucket = check.bucketExists ? "found" : (check.message || "not found"); } catch (e) { supabaseBucket = String(e.message || e).slice(0, 180); } }
+    const gatewayProbe=await probeJarvisAgentGateway(env);
     return json({
       worker: true,
       independentAgents: {
-        gatewayConfigured: !!((env.JARVIS_AGENT_GATEWAY_URL || "https://jarvis-telegram-gateway.biplopbeee.workers.dev") && (env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET)),
+        gatewayConfigured: gatewayProbe.configured,
+        gatewayProbe,
         separateQueues: !!(env.JARVIS_AGENT_GATEWAY_SECRET || env.TELEGRAM_BOT_SECRET),
         sharedMemory: !!env.DB
       },
@@ -5623,15 +5772,12 @@ async function apiRoute(req, env, ctx) {
       generationOptions.allowCrossProviderFallback=allowDirectFallback;
       generationOptions.reasoningEffort=jarvisReasoningEffort(message,effectiveTask,p.reasoning_effort);
       generationOptions.modelInfoById=Object.fromEntries(catalog.map(m=>[m.id,m]));
-      const allowDirectFallbacks = tier==="free" || allowDirectFallback;
-      const directFallbacks = allowDirectFallbacks
-        ? catalog.filter(m=>m.routeType==="direct" && m.id!==model && modelAllowedByTier(m,tier) && (tier==="frontier" || !m.manualOnly) && modelSupports(m,requiredModalities(files)) && (!connectedToolsRequested || m.supportsTools===true))
-            .map(m=>({m,score:modelTaskScore(m,effectiveTask,tier)+(m.matchedOpenRouterId===model?25000:0)}))
-            .sort((a,b)=>b.score-a.score).slice(0,6).map(x=>x.m.id)
+      // Free always fails over only to other verified $0 routes. Paid cross-provider
+      // fallback remains opt-in for higher tiers and respects manual-only model gates.
+      const fallbackPoolEnabled = tier==="free" || allowDirectFallback;
+      generationOptions.fallbackModelIds = fallbackPoolEnabled
+        ? eligibleFallbackModelIds(catalog,model,responseMode,files,connectedToolsRequested,tier,tier==="frontier"&&allowDirectFallback)
         : [];
-      const aggregatorFallbacks = catalog.filter(m=>m.id!==model && !m.routeType && modelAllowedByTier(m,tier) && !m.manualOnly && modelSupports(m,requiredModalities(files)) && (!connectedToolsRequested||m.supportsTools===true))
-        .map(m=>({m,score:modelTaskScore(m,effectiveTask,tier)})).sort((a,b)=>b.score-a.score).slice(0,8).map(x=>x.m.id);
-      generationOptions.fallbackModelIds=[...directFallbacks,...((tier==="free" || allowDirectFallback)?aggregatorFallbacks:[])].filter((x,i,a)=>x!==model&&a.indexOf(x)===i).slice(0,15);
       if(modelInfo){try{const estimate=estimateRequestBudget(msgs,modelInfo,generationOptions.maxOutputTokens,Number(p.request_budget_usd||0),0);generationOptions.maxOutputTokens=estimate.outputTokens;generationOptions.estimatedCostUsd=estimate.estimatedUsd;generationOptions.pricingUnknown=!!estimate.pricingUnknown;}catch(e){return json({error:e.message},402)}}
       generationOptions.connectedToolsRequested=connectedToolsRequested;
       const result = await openRouterChat(env, msgs, model, connectedToolsRequested, files.length === 0, files.some(f => f.mime_type === "application/pdf"), extensionRegistry, responseMode,generationOptions);
@@ -5748,4 +5894,4 @@ export default {
 };
 
 // Named exports are intentionally small pure helpers used by the package's Node test suite.
-export const __test = { TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild, isJarvisProjectWorkRequest, resolveJarvisExecutionTask };
+export const __test = { agentGatewayFailureMessage, probeJarvisAgentGateway, TELEGRAM_ALLOWED_TASKS, prepareTelegramHistory, encryptProviderCredential, decryptProviderCredential, deriveProviderCredentialKey, providerCredentialVaultStatus, providerCredentialVaultLockedResponse, readProviderCredentialRequest, hydrateProviderCredentials, saveProviderCredential, testProviderCredential, apiRoute, validateProviderFreeModels, FREE_PROVIDER_CATALOG, FREE_API_DISCOVERY_SOURCES, CURATED_DIRECT_FREE_MODELS, isPublicHttpsBaseUrl, workersAIFreeAllowed, workersAIChat, mapMcpRegistryEntry, mapOpenVsxEntry, mapMozillaEntry, mapNpmEntry, mapGithubEntry, mapGitlabEntry, mapHuggingFaceEntry, mapGlamaEntry, discoveryScore, safeCatalogUrl, discoverExtensions, analyzeExecutionRequirements, daytonaExecuteCode, detectTask, isCodingTask, isToolTask, isBuilderBrainTask, codingModelScore, isFreeModel, modelAllowedByTier, modelsForTier, modelTaskScore, eligibleFallbackModelIds, modelRecommendationsForTier, estimateRequestBudget, normalizeBrandImage, dataUrlImage, buildPwaManifest, profileUpdate, ensureSchema, getAvailableModels, normalizeWorkersAIModel, createJarvisIcon, taskGuidance, resolveModel, providerStatus, getDirectModelRoutes, fetchDirectProviderModelIds, providerBaseUrl, directProviderChat, geminiGenerateWithTools, openAiResponsesWithTools, openRouterResponsesViaRouter, openRouterChatViaRouter, parseDirectModelId, directModelId, knownModelLimits, curatedModelRankSignal, isTransientProviderFailure, trimHistoryToContext, looksLikeCodingAccessDisclaimer, looksLikeCybersecurityInterrogation, looksLikeUnhelpfulCybersecurityRefusal, cybersecurityResponseNeedsRepair, cybersecurityStyleFallback, isCybersecurityPrompt, isCybersecurityTask, openRouterChat, tavilyFreeSearch, reserveFreeSearchCredit, constantTimeTextEqual, TAVILY_FREE_MONTHLY_CAP, SYSTEM_BASE, COLLABORATION_MODE, CODING_MODE, CYBERSECURITY_MODE, validateUniversalBuilderDispatch, inferCloudBuilderTask, normalizeCloudManager, inferCloudManagerFromGoal, cloudManagerIntegrationCapabilities, validatePublicManagerHelperUrl, resolveCloudIntegrationOptions, cloudBuilderConfig, safeGitHubBuilderRepo, validatePublicSourceRepo, githubBuilderApi, cloudBuilderStatus, dispatchCloudBuild, isJarvisProjectWorkRequest, resolveJarvisExecutionTask };

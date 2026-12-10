@@ -29,6 +29,36 @@ test('timing-safe webhook secret equality', () => {
   assert.equal(timingSafeEqual('secret-token', 'secret-wrong'), false);
   assert.equal(timingSafeEqual('', ''), false);
 });
+test('agent gateway health verifies shared bearer secret and owner without enqueueing work', async () => {
+  const request=(secret,owner)=>gateway.fetch(new Request('https://gateway.example/agent/health',{
+    method:'GET',
+    headers:{...(secret?{authorization:'Bearer '+secret}:{}),...(owner?{'x-jarvis-owner-id':owner}:{})}
+  }),{
+    JARVIS_TELEGRAM_SECRET:'shared-secret',
+    TELEGRAM_OWNER_ID:'123',
+    JARVIS_AGENT_JOBS:{}
+  });
+  assert.equal((await request('wrong','123')).status,401);
+  assert.equal((await request('shared-secret','999')).status,403);
+  const response=await request('shared-secret','123');
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{ok:true,service:'jarvis-telegram-gateway',queueAvailable:true});
+});
+test('agent gateway HTTP diagnostics explain non-JSON failures and redact bearer secrets', () => {
+  const response=new Response('<html><body>Not Found</body></html>',{
+    status:404,headers:{'content-type':'text/html; charset=utf-8'}
+  });
+  const message=jarvisAppTest.agentGatewayFailureMessage(
+    response,
+    '<html><body>Not Found</body></html> Bearer shared-secret',
+    'shared-secret',
+    'https://jarvis-telegram-gateway.biplopbeee.workers.dev'
+  );
+  assert.match(message,/HTTP 404/);
+  assert.match(message,/jarvis-telegram-gateway\.biplopbeee\.workers\.dev/);
+  assert.match(message,/route was not found/i);
+  assert.doesNotMatch(message,/shared-secret/);
+});
 test('owner-only guard ignores other Telegram users', async () => {
   const original = globalThis.fetch;
   const calls = [];
@@ -526,4 +556,187 @@ test('Android durable agent job runs in its own context, forwards attachments an
     assert.match(statusPayload.result,/tests passed/);
     assert.equal(calls.some(x=>x.url.includes('/sendMessage')),false);
   } finally {globalThis.fetch=original}
+});
+
+
+test('Gemini 4 Hydrogen stays available but is not falsely labelled as a verified Free Developer API model', () => {
+  assert.equal(
+    jarvisAppTest.CURATED_DIRECT_FREE_MODELS.google.includes('gemini-4-hydrogen'),
+    false,
+    'Hydrogen must not inherit a zero-price entitlement from the Google provider as a whole'
+  );
+  const googleProvider = jarvisAppTest.FREE_PROVIDER_CATALOG.find(item => item.id === 'google');
+  assert.ok(googleProvider);
+  assert.match(googleProvider.summary, /Gemini 4 Hydrogen remains discoverable and manually selectable/i);
+  assert.match(googleProvider.summary, /excluded from automatic Free routing/i);
+  assert.match(googleProvider.caution, /pricing.*do not publish a Free-tier price for Gemini 4 Hydrogen/i);
+});
+
+test('Free everyday chat prioritizes direct Google Gemini 4 Hydrogen and keeps paid aggregator routes separate', async () => {
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen', name:'Gemini 4 Hydrogen · direct Google Free API',
+    routeType:'direct', directProvider:'google', directFreeVerified:true,
+    free:true, manualOnly:false, pricingUnknown:false, promptPrice:0, completionPrice:0,
+    intelligenceRank:19, rank:19, supportsTools:true, supportsReasoning:true,
+    modalities:['text','image','audio','video'], context:1048576
+  };
+  const geminiFlash = {
+    id:'direct::google::gemini-3.8-flash', name:'Gemini 3.8 Flash · direct Google Free API',
+    routeType:'direct', directProvider:'google', directFreeVerified:true,
+    free:true, manualOnly:false, promptPrice:0, completionPrice:0,
+    intelligenceRank:58, rank:58, supportsTools:true, supportsReasoning:true,
+    modalities:['text','image','audio','video'], context:1000000
+  };
+  const flashLite = {
+    id:'direct::google::gemini-3.5-flash-lite', name:'Gemini 3.5 Flash-Lite',
+    routeType:'direct', directProvider:'google', directFreeVerified:true,
+    free:true, manualOnly:false, promptPrice:0, completionPrice:0,
+    intelligenceRank:100, rank:100, supportsTools:false, supportsReasoning:false,
+    modalities:['text','image','video','audio'], context:1000000
+  };
+  const nemotronSuper = {
+    id:'nvidia/nemotron-3.5-super-vl:free', name:'Nemotron 3.5 Super VL',
+    routeType:'openrouter', free:true, promptPrice:0, completionPrice:0,
+    intelligenceRank:95, rank:95, supportsTools:true, supportsReasoning:true,
+    modalities:['text','image','video'], context:1000000
+  };
+  const catalog = [flashLite,nemotronSuper,hydrogenDirect,geminiFlash];
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'general',undefined,catalog,[],'free','hi Jarvis'),
+    hydrogenDirect.id,
+    'Gemini 4 Hydrogen is the highest-ranked verified direct Google Free all-round route'
+  );
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'math',undefined,catalog,[],'free','What is 2 + 2?'),
+    hydrogenDirect.id,
+    'short math requests retain the strongest compatible Free model'
+  );
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'writing',undefined,catalog,[],'free','Rewrite this sentence naturally'),
+    hydrogenDirect.id,
+    'short writing requests use the strongest compatible Free model'
+  );
+  assert.equal(
+    await jarvisAppTest.resolveModel({},'general',hydrogenDirect.id,catalog,[],'free','hello'),
+    hydrogenDirect.id,
+    'the exact directly offered Free model can be pinned in Free mode'
+  );
+});
+ 
+test('Free failover excludes paid Hydrogen aggregators and paid Kimi routes', () => {
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen',
+    routeType:'direct',
+    directProvider:'google',
+    directFreeVerified:true,
+    free:true,
+    manualOnly:false,
+    pricingUnknown:false,
+    promptPrice:0,
+    completionPrice:0,
+    supportsTools:true,
+    supportsReasoning:true,
+    modalities:['text','image','audio','video'],
+    intelligenceRank:19,
+    rank:19
+  };
+  const paidHydrogenAggregator = {
+    id:'google/gemini-4-hydrogen',
+    routeType:'openrouter',
+    free:false,
+    pricingUnknown:false,
+    promptPrice:1.5,
+    completionPrice:7.5,
+    modalities:['text','image'],
+    supportsTools:true,
+    intelligenceRank:19,
+    rank:19
+  };
+  const paidKimi = {
+    id:'moonshot/kimi-pro',
+    routeType:'direct',
+    directProvider:'moonshot',
+    directFreeVerified:false,
+    free:false,
+    manualOnly:true,
+    pricingUnknown:true,
+    modalities:['text'],
+    supportsTools:true,
+    intelligenceRank:12,
+    rank:12
+  };
+  const fallbackFree = {
+    id:'qwen/qwen3-coder:free',
+    routeType:'openrouter',
+    free:true,
+    pricingUnknown:false,
+    promptPrice:0,
+    completionPrice:0,
+    modalities:['text'],
+    supportsTools:true,
+    intelligenceRank:60,
+    rank:60
+  };
+  assert.equal(jarvisAppTest.isFreeModel(hydrogenDirect), true);
+  assert.equal(jarvisAppTest.isFreeModel(paidHydrogenAggregator), false);
+  assert.equal(jarvisAppTest.isFreeModel(paidKimi), false);
+  const candidates = jarvisAppTest.eligibleFallbackModelIds(
+    [hydrogenDirect, paidHydrogenAggregator, paidKimi, fallbackFree],
+    hydrogenDirect.id,
+    'general',
+    [],
+    false,
+    'free'
+  );
+  assert.deepEqual(candidates, [fallbackFree.id]);
+});
+
+
+test('Free automatic failover includes verified direct Hydrogen but excludes paid aggregator Hydrogen, Kimi and Qwen', () => {
+  const primary = {
+    id:'direct::google::gemini-3.8-flash', routeType:'direct', directProvider:'google',
+    directFreeVerified:true, free:true, promptPrice:0, completionPrice:0,
+    intelligenceRank:58, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+  };
+  const nemotron = {
+    id:'nvidia/nemotron-3.5-super-vl:free', routeType:'openrouter',
+    free:true, promptPrice:0, completionPrice:0, intelligenceRank:95,
+    supportsTools:true, supportsReasoning:true, modalities:['text','image','video']
+  };
+  const flashLite = {
+    id:'direct::google::gemini-3.5-flash-lite', routeType:'direct', directProvider:'google',
+    directFreeVerified:true, free:true, promptPrice:0, completionPrice:0,
+    intelligenceRank:100, supportsTools:false, supportsReasoning:false, modalities:['text']
+  };
+  const hydrogenDirect = {
+    id:'direct::google::gemini-4-hydrogen', routeType:'direct', directProvider:'google',
+    directFreeVerified:true, free:true, manualOnly:false, pricingUnknown:false,
+    promptPrice:0, completionPrice:0, intelligenceRank:19, supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+  };
+  const hydrogenAggregator = {
+    id:'google/gemini-4-hydrogen', routeType:'openrouter', free:false,
+    promptPrice:1.5, completionPrice:7.5, intelligenceRank:19,
+    supportsTools:true, supportsReasoning:true, modalities:['text','image','audio','video']
+  };
+  const kimiPaid = {
+    id:'moonshotai/kimi-k3-pro', routeType:'openrouter', free:false,
+    promptPrice:0.6, completionPrice:2.5, intelligenceRank:30,
+    supportsTools:true, supportsReasoning:true, modalities:['text']
+  };
+  const qwenPaid = {
+    id:'qwen/qwen3.8-max', routeType:'openrouter', free:false,
+    promptPrice:0.8, completionPrice:2.4, intelligenceRank:34,
+    supportsTools:true, supportsReasoning:true, modalities:['text']
+  };
+  const catalog = [primary,flashLite,nemotron,hydrogenDirect,hydrogenAggregator,kimiPaid,qwenPaid];
+  const fallbacks = jarvisAppTest.eligibleFallbackModelIds(catalog,primary.id,'general',[],false,'free',false);
+  assert.ok(fallbacks.includes(nemotron.id),'free OpenRouter :free models must be eligible fallbacks');
+  assert.ok(fallbacks.includes(flashLite.id),'other verified direct-free models must remain eligible');
+  assert.ok(fallbacks.includes(hydrogenDirect.id),'verified direct Google Free Hydrogen is a valid zero-cost fallback');
+  assert.ok(!fallbacks.includes(hydrogenAggregator.id),'paid OpenRouter Hydrogen must not enter Free failover');
+  assert.ok(!fallbacks.includes(kimiPaid.id),'paid Kimi must not enter Free failover');
+  assert.ok(!fallbacks.includes(qwenPaid.id),'paid Qwen must not enter Free failover');
+  const toolFallbacks = jarvisAppTest.eligibleFallbackModelIds(catalog,primary.id,'agent',[],true,'free',false);
+  assert.ok(toolFallbacks.includes(nemotron.id),'tool-capable free fallbacks should be retained');
+  assert.ok(!toolFallbacks.includes(flashLite.id),'non-tool free models must not be used for agent tool execution');
 });
