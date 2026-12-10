@@ -7,14 +7,83 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 6 * 1024 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 24 * 1024 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 250_000
+MAX_COMPRESSION_RATIO = 500
 DOWNLOAD_TIMEOUT = 240
 DOWNLOAD_RETRIES = 8
+DEFAULT_SOURCE_INTAKE_TIMEOUT_SECONDS = 90 * 60
+DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS = 180
+SOURCE_INTAKE_STARTED_AT: float | None = None
+SOURCE_INTAKE_DEADLINE_AT: float | None = None
+SOURCE_STALL_TIMEOUT_SECONDS = DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS
 SOURCEFORGE_RELEASE_SELECTION: dict = {}
 UA = "Jarvis-Universal-Builder/1.1"
 
 def die(message: str) -> None:
     print("SOURCE ERROR: " + message, file=sys.stderr)
     raise SystemExit(2)
+
+
+def source_elapsed(now: float | None = None) -> float:
+    if SOURCE_INTAKE_STARTED_AT is None:
+        return 0.0
+    current = time.monotonic() if now is None else now
+    return max(0.0, current - SOURCE_INTAKE_STARTED_AT)
+
+
+def source_deadline_remaining(stage: str) -> float | None:
+    if SOURCE_INTAKE_DEADLINE_AT is None:
+        return None
+    remaining = SOURCE_INTAKE_DEADLINE_AT - time.monotonic()
+    if remaining <= 0:
+        die(
+            f"Overall source-intake deadline exceeded during {stage} after "
+            f"{source_elapsed():.0f}s. Check the source host, network and selected archive, "
+            "then retry with a fresh source link."
+        )
+    return remaining
+
+
+def source_http_timeout(requested: float, stage: str) -> float:
+    limits = [float(requested), float(SOURCE_STALL_TIMEOUT_SECONDS)]
+    remaining = source_deadline_remaining(stage)
+    if remaining is not None:
+        limits.append(remaining)
+    return max(1.0, min(limits))
+
+
+def source_subprocess_timeout(requested: float, stage: str) -> float:
+    remaining = source_deadline_remaining(stage)
+    return max(1.0, min(float(requested), remaining)) if remaining is not None else float(requested)
+
+
+def source_sleep(seconds: float, stage: str) -> None:
+    remaining = source_deadline_remaining(stage)
+    delay = max(0.0, float(seconds))
+    if remaining is not None:
+        delay = min(delay, remaining)
+    if delay:
+        time.sleep(delay)
+    source_deadline_remaining(stage)
+
+
+def ensure_source_stall(
+    last_progress_at: float,
+    stage: str,
+    host: str,
+    bytes_received: int,
+    now: float | None = None,
+) -> None:
+    current = time.monotonic() if now is None else now
+    stalled_for = max(0.0, current - last_progress_at)
+    if stalled_for >= SOURCE_STALL_TIMEOUT_SECONDS:
+        die(
+            f"{stage} stalled: no bytes received for {stalled_for:.0f}s from {host or 'unknown host'}; "
+            f"{bytes_received:,} bytes received after {source_elapsed(current):.0f}s total. "
+            "Check the source link or mirror and retry."
+        )
+
 
 def check_public_url(value: str) -> urllib.parse.SplitResult:
     try:
@@ -102,10 +171,42 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         check_public_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+def read_bounded_response(response, max_bytes: int, stage: str, initial_data: bytes = b"") -> bytes:
+    """Read a small response body in progress-aware chunks under the same deadline."""
+    data = bytearray(initial_data)
+    if len(data) > max_bytes:
+        die(f"{stage} exceeded its {max_bytes:,}-byte safety limit.")
+    reader = getattr(response, "read1", None) or response.read
+    while len(data) <= max_bytes:
+        source_deadline_remaining(stage)
+        block = reader(min(64 * 1024, max_bytes + 1 - len(data)))
+        source_deadline_remaining(stage)
+        if not block:
+            break
+        data.extend(block)
+        if len(data) > max_bytes:
+            die(f"{stage} exceeded its {max_bytes:,}-byte safety limit.")
+    return bytes(data)
+
+
+def report_extraction_progress(stage: str, entries_done: int, entries_total: int, bytes_done: int, bytes_total: int, last_report_at: float) -> float:
+    now = time.monotonic()
+    if now - last_report_at >= 3 or entries_done >= entries_total:
+        byte_label = f"{bytes_done:,}/{bytes_total:,} bytes" if bytes_total else f"{bytes_done:,} bytes"
+        print(
+            f"SOURCE EXTRACTION: {stage} · {entries_done}/{entries_total} entries · {byte_label} · "
+            f"{source_elapsed(now):.0f}s total elapsed.",
+            flush=True,
+        )
+        return now
+    return last_report_at
+
+
 def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str, str] | None = None):
+    host = urllib.parse.urlsplit(url).hostname or ""
+    effective_timeout = source_http_timeout(timeout, "connection to " + host)
     check_public_url(url)
     opener = urllib.request.build_opener(SafeRedirect())
-    host = urllib.parse.urlsplit(url).hostname or ""
     headers = {
         "User-Agent": UA,
         "Accept": "*/*",
@@ -114,18 +215,18 @@ def open_url(url: str, timeout: int = DOWNLOAD_TIMEOUT, extra_headers: dict[str,
         **(extra_headers or {}),
     }
     request = urllib.request.Request(url, headers=headers)
-    return opener.open(request, timeout=timeout)
+    return opener.open(request, timeout=effective_timeout)
 
 
 def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
-    """Stream an HTTP response with bounded retries and byte-range resume.
+    """Stream an HTTP response with bounded retries, progress and byte-range resume.
 
     A retry is accepted only when the server confirms the exact requested
-    Content-Range. If a mirror ignores Range, the partial file is discarded
-    before reading the new full response; mixed or duplicated bytes are never
-    appended silently.
+    Content-Range. Each socket read is stall-bounded and the whole source intake
+    shares one finite monotonic deadline.
     """
     download_url = response.geturl()
+    host = urllib.parse.urlsplit(download_url).hostname or "unknown host"
     target.parent.mkdir(parents=True, exist_ok=True)
     expected_total = None
     filename = response.headers.get_filename() or Path(
@@ -142,8 +243,20 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
     active = response
     preserve_initial_prefix = bool(initial_data)
     attempts = 0
+    transfer_started = time.monotonic()
+    last_progress_at = transfer_started
+    last_report_at = transfer_started
+    initial_size = target.stat().st_size if target.exists() else 0
+    last_report_size = initial_size
+    print(
+        "SOURCE INTAKE: downloading from " + host + " · "
+        + (f"{expected_total:,} bytes expected" if expected_total else "total size unknown")
+        + f" · stall limit {SOURCE_STALL_TIMEOUT_SECONDS}s.",
+        flush=True,
+    )
 
     while True:
+        source_deadline_remaining("archive download")
         offset = target.stat().st_size if target.exists() else 0
         try:
             if active is None:
@@ -177,8 +290,6 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                         raise ConnectionError("download mirror changed the asset size; restarting safely")
                     expected_total = range_total
             elif status == 200:
-                # A server that ignores Range is sending the whole object.
-                # Truncate stale partial data before accepting the response.
                 if offset and not preserve_initial_prefix:
                     target.write_bytes(b"")
                     offset = 0
@@ -204,8 +315,10 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
             received = 0
             with target.open("ab" if offset else "wb") as output:
                 while True:
+                    source_deadline_remaining("archive download")
                     try:
-                        block = active.read(1024 * 1024)
+                        reader = getattr(active, "read1", None) or active.read
+                        block = reader(64 * 1024)
                     except http.client.IncompleteRead as exc:
                         if exc.partial:
                             received += len(exc.partial)
@@ -213,7 +326,9 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
                             output.write(exc.partial)
                             output.flush()
+                            last_progress_at = time.monotonic()
                         raise ConnectionError("server closed the response before the declared body was complete") from exc
+                    source_deadline_remaining("archive download")
                     if not block:
                         break
                     received += len(block)
@@ -221,7 +336,28 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                         die("The source archive exceeds the remote builder's 6 GB intake limit.")
                     output.write(block)
                     output.flush()
+                    now = time.monotonic()
+                    last_progress_at = now
+                    current_size = offset + received
+                    if now - last_report_at >= 5:
+                        elapsed = max(now - transfer_started, 0.001)
+                        delta_seconds = max(now - last_report_at, 0.001)
+                        speed = (current_size - last_report_size) / delta_seconds / (1024 * 1024)
+                        average = max(current_size - initial_size, 0) / elapsed / (1024 * 1024)
+                        if expected_total:
+                            percent = f"{min(100.0, current_size / expected_total * 100):.1f}%"
+                        else:
+                            percent = "total size unknown"
+                        print(
+                            f"SOURCE PROGRESS: {current_size:,} bytes · {percent} · "
+                            f"{speed:.2f} MiB/s recent · {average:.2f} MiB/s average · "
+                            f"{elapsed:.0f}s elapsed · last progress 0s ago.",
+                            flush=True,
+                        )
+                        last_report_at = now
+                        last_report_size = current_size
 
+            source_deadline_remaining("archive verification")
             if expected_body_bytes is not None and received != expected_body_bytes:
                 raise ConnectionError(
                     f"incomplete response body ({received} of {expected_body_bytes} bytes received)"
@@ -234,6 +370,14 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 )
             if actual_size < 100:
                 die("The downloaded content is empty or too small to be a source archive.")
+            elapsed = max(time.monotonic() - transfer_started, 0.001)
+            average = max(actual_size - initial_size, 0) / elapsed / (1024 * 1024)
+            print(
+                f"SOURCE COMPLETE: {actual_size:,} bytes received from {host} in {elapsed:.1f}s "
+                f"· {average:.2f} MiB/s average."
+                + (f" Expected {expected_total:,} bytes." if expected_total is not None else " Total size was unknown."),
+                flush=True,
+            )
             return filename
 
         except urllib.error.HTTPError as exc:
@@ -259,6 +403,10 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                 preserve_initial_prefix = False
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError,
                 http.client.HTTPException, ConnectionError) as exc:
+            now = time.monotonic()
+            current_size = target.stat().st_size if target.exists() else 0
+            ensure_source_stall(last_progress_at, "Download", host, current_size, now=now)
+            source_deadline_remaining("download retry")
             if active is not None:
                 try:
                     active.close()
@@ -266,7 +414,7 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
                     pass
             active = None
             preserve_initial_prefix = False
-            retained = target.stat().st_size if target.exists() else 0
+            retained = current_size
             if retained > MAX_BYTES:
                 die("The source archive exceeds the remote builder's 6 GB intake limit.")
             if expected_total is not None and retained > expected_total:
@@ -278,13 +426,15 @@ def stream_to_file(response, target: Path, initial_data: bytes = b"") -> str:
             if attempts > DOWNLOAD_RETRIES:
                 die(
                     f"Download interrupted after {DOWNLOAD_RETRIES} resume attempts; "
-                    f"{retained / (1024 * 1024):.1f} MiB were retained. Last error: {exc}"
+                    f"{retained / (1024 * 1024):.1f} MiB were retained from {host} after "
+                    f"{source_elapsed(now):.0f}s. Last error: {exc}"
                 )
             print(
                 f"Download interrupted ({exc}); retaining {retained / (1024 * 1024):.1f} MiB "
-                f"and retrying with HTTP Range ({attempts}/{DOWNLOAD_RETRIES})."
+                f"from {host}; retrying with HTTP Range ({attempts}/{DOWNLOAD_RETRIES}).",
+                flush=True,
             )
-            time.sleep(min(2 * attempts, 10))
+            source_sleep(min(2 * attempts, 10), "download retry")
         finally:
             preserve_initial_prefix = False
 
@@ -305,8 +455,8 @@ def download_url_to_file(url: str, target: Path) -> str:
             last_error = exc
         if attempt >= DOWNLOAD_RETRIES:
             die(f"Could not connect to the download host after {DOWNLOAD_RETRIES} retries: {last_error}")
-        print(f"Download connection failed ({last_error}); retrying ({attempt + 1}/{DOWNLOAD_RETRIES}).")
-        time.sleep(min(2 * (attempt + 1), 10))
+        print(f"Download connection failed ({last_error}); retrying ({attempt + 1}/{DOWNLOAD_RETRIES}).", flush=True)
+        source_sleep(min(2 * (attempt + 1), 10), "download connection retry")
     die("Download failed unexpectedly.")
 
 
@@ -324,7 +474,7 @@ def download_public_asset(url: str, target: Path, purpose: str) -> str:
 
 def google_drive_download(url: str, target: Path) -> str:
     with open_url(url) as response:
-        data = response.read(3 * 1024 * 1024)
+        data = read_bounded_response(response, 3 * 1024 * 1024, "Google Drive download page")
         final_url = response.geturl()
         if "text/html" not in response.headers.get("Content-Type", "").lower():
             stream_to_file(response, target, initial_data=data)
@@ -346,7 +496,7 @@ def resolve_mediafire(url: str) -> str:
     if "mediafire.com" not in host:
         return url
     with open_url(url) as response:
-        html = response.read(4 * 1024 * 1024).decode("utf-8", "ignore")
+        html = read_bounded_response(response, 4 * 1024 * 1024, "MediaFire download page").decode("utf-8", "ignore")
         page_url = response.geturl()
     patterns = [
         r"""id=["']downloadButton["'][^>]*href=["']([^"']+)""",
@@ -390,7 +540,7 @@ def sourceforge_rss_files(url: str, include_assets: bool = False) -> tuple[list[
     feed_url = "https://sourceforge.net/projects/" + project + "/rss?path=" + urllib.parse.quote(folder, safe="/")
     try:
         with open_url(feed_url, timeout=60) as response:
-            data = response.read(8 * 1024 * 1024)
+            data = read_bounded_response(response, 8 * 1024 * 1024, "SourceForge folder listing")
             final_url = response.geturl()
     except urllib.error.HTTPError as exc:
         die("SourceForge did not expose a listing for this folder (RSS HTTP " + str(exc.code) + "). Check the project and folder path.")
@@ -634,29 +784,55 @@ def resolve_sourceforge_folder(url: str, purpose: str = "auto", max_depth: int =
 def git_checkout(url: str, ref: str, dest: Path) -> tuple[bool, str]:
     env = git_environment(url)
     try:
-        probe = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD"], capture_output=True, text=True, timeout=45, env=env)
+        source_deadline_remaining("Git remote probe")
+        probe = subprocess.run(
+            ["git", "ls-remote", "--symref", url, "HEAD"],
+            capture_output=True, text=True,
+            timeout=source_subprocess_timeout(45, "Git remote probe"), env=env
+        )
         if probe.returncode != 0 or not probe.stdout.strip():
             return False, ""
         if ref and re.fullmatch(r"[0-9a-fA-F]{40,64}", ref):
             subprocess.run(["git", "init", str(dest)], check=True, capture_output=True, text=True)
             subprocess.run(["git", "-C", str(dest), "remote", "add", "origin", url], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "fetch", "--depth=1", "origin", ref], check=True, capture_output=True, text=True, timeout=360, env=env)
+            source_deadline_remaining("Git pinned commit fetch")
+            subprocess.run(
+                ["git", "-C", str(dest), "fetch", "--progress", "--depth=1", "origin", ref],
+                check=True, timeout=source_subprocess_timeout(360, "Git pinned commit fetch"), env=env
+            )
             subprocess.run(["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(dest), "submodule", "update", "--init", "--depth=1"], check=False, capture_output=True, text=True, timeout=360, env=env)
+            source_deadline_remaining("Git submodule update")
+            subprocess.run(
+                ["git", "-C", str(dest), "submodule", "update", "--progress", "--init", "--depth=1"],
+                check=False, timeout=source_subprocess_timeout(360, "Git submodule update"), env=env
+            )
         else:
-            command = ["git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
+            command = ["git", "clone", "--progress", "--depth=1", "--recurse-submodules", "--shallow-submodules", "--single-branch"]
             if ref:
                 command += ["--branch", ref]
             command += [url, str(dest)]
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=600, env=env)
-        revision = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            source_deadline_remaining("Git clone")
+            subprocess.run(
+                command, check=True, timeout=source_subprocess_timeout(600, "Git clone"), env=env
+            )
+        source_deadline_remaining("Git revision capture")
+        revision = subprocess.run(
+            ["git", "-C", str(dest), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+            timeout=source_subprocess_timeout(30, "Git revision capture")
+        ).stdout.strip()
         # Preserve the exact source revision for Kbuild's setlocalversion after
         # Git metadata is omitted from the inter-job source snapshot.
         if re.fullmatch(r"[0-9a-fA-F]{40,64}", revision):
             (dest / ".scmversion").write_text("-g" + revision[:12] + "\n", encoding="utf-8")
         return True, "git:" + revision
-    except subprocess.TimeoutExpired:
-        die("The source host timed out while resolving or downloading the repository.")
+    except subprocess.TimeoutExpired as exc:
+        host = urllib.parse.urlsplit(url).hostname or "unknown host"
+        die(
+            "Git source intake exceeded its operation or overall deadline for " + host
+            + " after " + f"{source_elapsed():.0f}s"
+            + ". Check repository availability and retry."
+        )
     except subprocess.CalledProcessError:
         shutil.rmtree(dest, ignore_errors=True)
         return False, ""
@@ -778,7 +954,9 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
     max_member=MAX_BYTES
     max_total=MAX_BYTES
     selected=[]
+    source_deadline_remaining("ROM archive inventory")
     for item in entries:
+        source_deadline_remaining("ROM archive inventory")
         name=str(item.get("name",""))
         kind=_rom_member_kind(name)
         if not kind or item.get("type") not in {"file"}:
@@ -794,10 +972,18 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         selected.append((safe_name,kind,size))
         total+=size
     total=0
+    extraction_started=time.monotonic()
+    last_extraction_report=extraction_started
+    selected_count=len(selected)
+    print(
+        f"SOURCE EXTRACTION: ROM reference inspection selected {selected_count:,} files "
+        f"({sum(item[2] for item in selected):,} bytes) from {len(entries):,} archive entries.",
+        flush=True,
+    )
 
     cache_archive = ".jarvis-rom-cache.json" in set(profile.get("rom_markers", []))
     def write_member(name: str, kind: str, expected_size: int, reader):
-        nonlocal total
+        nonlocal total, last_extraction_report
         relative=PurePosixPath(name)
         # A Jarvis cache ZIP already contains a rom-reference/ root. Restore
         # that tree directly instead of nesting rom-reference/partitions twice.
@@ -818,23 +1004,37 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         written=0
         with target.open("wb") as output:
             while True:
+                source_deadline_remaining("ROM reference extraction")
                 chunk=reader.read(1024*1024)
+                source_deadline_remaining("ROM reference extraction")
                 if not chunk: break
                 written+=len(chunk)
                 if written>expected_size or written>max_member:
                     raise ValueError("Archive member expanded beyond its declared size: "+name)
                 output.write(chunk)
+                now=time.monotonic()
+                if now-last_extraction_report >= 3:
+                    last_extraction_report=report_extraction_progress(
+                        "ROM reference",len(extracted),max(1,selected_count),
+                        total+written,sum(item[2] for item in selected),last_extraction_report
+                    )
         if written!=expected_size:
             target.unlink(missing_ok=True)
             raise ValueError("Archive member size mismatch: "+name)
         total+=written
+        source_deadline_remaining("ROM reference hashing")
         extracted.append({"name":name,"kind":kind,"bytes":written,
                           "path":str(target.relative_to(dest)),"sha256":sha256_file(target)})
+        last_extraction_report=report_extraction_progress(
+            "ROM reference",len(extracted),max(1,selected_count),total,
+            sum(item[2] for item in selected),last_extraction_report
+        )
 
     if container=="zip":
         with zipfile.ZipFile(archive) as z:
             by_name={i.filename:i for i in z.infolist()}
             for name,kind,size in selected:
+                source_deadline_remaining("ROM ZIP reference extraction")
                 info=by_name.get(name)
                 if not info: continue
                 mode=(info.external_attr>>16)&0o170000
@@ -846,6 +1046,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
         with tarfile.open(archive,"r:*") as tf:
             by_name={m.name:m for m in tf.getmembers()}
             for name,kind,size in selected:
+                source_deadline_remaining("ROM TAR reference extraction")
                 member=by_name.get(name)
                 if not member or not member.isfile():
                     skipped.append({"name":name,"reason":"non-regular-tar-entry"})
@@ -859,6 +1060,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
             skipped.append({"reason":"7z-tool-unavailable"})
         else:
             for name,kind,size in selected:
+                source_deadline_remaining("ROM 7-Zip reference extraction")
                 target=reference/("payload.bin" if kind=="payload" else ("partitions" if kind=="partition" else "metadata"))/PurePosixPath(name)
                 target.parent.mkdir(parents=True,exist_ok=True)
                 process=subprocess.Popen([tool,"x","-so",str(archive),name],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
@@ -866,7 +1068,9 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
                 try:
                     with target.open("wb") as output:
                         while True:
+                            source_deadline_remaining("ROM 7-Zip reference extraction")
                             chunk=process.stdout.read(1024*1024)
+                            source_deadline_remaining("ROM 7-Zip reference extraction")
                             if not chunk: break
                             written+=len(chunk)
                             if written>size or written>max_member:
@@ -874,7 +1078,7 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
                                 raise ValueError("7z member expanded beyond its declared size: "+name)
                             output.write(chunk)
                     stderr=process.stderr.read().decode("utf-8","replace") if process.stderr else ""
-                    code=process.wait(timeout=300)
+                    code=process.wait(timeout=source_subprocess_timeout(300,"ROM 7-Zip member extraction"))
                     if code!=0 or written!=size:
                         target.unlink(missing_ok=True)
                         skipped.append({"name":name,"reason":"7z-extract-failed","detail":stderr[-500:]})
@@ -887,6 +1091,12 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
     else:
         skipped.append({"reason":"unsupported-container","container":container})
 
+    source_deadline_remaining("ROM reference manifest")
+    print(
+        f"SOURCE EXTRACTION COMPLETE: ROM reference · {len(extracted):,} files · "
+        f"{total:,} bytes in {max(0.0,time.monotonic()-extraction_started):.1f}s.",
+        flush=True,
+    )
     result={
         "profile":"android-rom-package","container":container,"entries":profile.get("entries",0),
         "rom_markers":profile.get("rom_markers",[]),
@@ -901,53 +1111,171 @@ def preserve_rom_reference(archive: Path, dest: Path, profile: dict) -> dict:
 
 
 def safe_extract(archive: Path, dest: Path) -> str:
+    """Extract supported archives with path/link checks, expansion caps and live progress."""
+    dest.mkdir(parents=True, exist_ok=True)
+
+    def checked_target(name: str) -> Path:
+        normalized = str(name).replace("\\", "/")
+        path = PurePosixPath(normalized)
+        if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+            die("The archive contains an unsafe path and was not extracted: " + str(name)[:180])
+        target = dest.joinpath(*path.parts)
+        try:
+            target.resolve().relative_to(dest.resolve())
+        except ValueError:
+            die("The archive contains a path outside the extraction directory.")
+        return target
+
+    def extract_files(entries, open_member, kind: str) -> str:
+        if len(entries) > MAX_ARCHIVE_ENTRIES:
+            die(f"The {kind} contains {len(entries):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+        planned_total = sum(max(0, int(item["size"])) for item in entries if item["type"] == "file")
+        if planned_total > MAX_EXTRACTED_BYTES:
+            die(f"The {kind} expands to more than the {MAX_EXTRACTED_BYTES / (1024 ** 3):.0f} GiB safety limit.")
+        if archive.stat().st_size and planned_total / max(1, archive.stat().st_size) > MAX_COMPRESSION_RATIO:
+            die(f"The {kind} compression ratio exceeds the {MAX_COMPRESSION_RATIO}:1 safety limit.")
+        print(
+            f"SOURCE EXTRACTION: starting {kind} · {len(entries):,} entries · "
+            f"{planned_total:,} declared file bytes.",
+            flush=True,
+        )
+        bytes_done = 0
+        entries_done = 0
+        last_report = time.monotonic()
+        for item in entries:
+            source_deadline_remaining(kind + " extraction")
+            target = checked_target(item["name"])
+            if item["type"] == "dir":
+                target.mkdir(parents=True, exist_ok=True)
+                entries_done += 1
+                last_report = report_extraction_progress(kind, entries_done, len(entries), bytes_done, planned_total, last_report)
+                continue
+            if item["type"] != "file":
+                die(f"The {kind} contains a link, device or unsupported entry: {str(item['name'])[:160]}")
+            expected = int(item["size"])
+            if expected < 0 or expected > MAX_EXTRACTED_BYTES or bytes_done + expected > MAX_EXTRACTED_BYTES:
+                die(f"The {kind} exceeds the expanded-size safety limit.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            try:
+                with open_member(item) as source, target.open("wb") as output:
+                    while True:
+                        source_deadline_remaining(kind + " extraction")
+                        chunk = source.read(1024 * 1024)
+                        source_deadline_remaining(kind + " extraction")
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > expected or written > MAX_EXTRACTED_BYTES or bytes_done + written > MAX_EXTRACTED_BYTES:
+                            die(f"The {kind} entry expanded beyond its declared size: {str(item['name'])[:160]}")
+                        output.write(chunk)
+                        now = time.monotonic()
+                        projected = bytes_done + written
+                        last_report = report_extraction_progress(kind, entries_done, len(entries), projected, planned_total, last_report)
+                if written != expected:
+                    target.unlink(missing_ok=True)
+                    die(f"The {kind} entry size did not match its archive metadata: {str(item['name'])[:160]}")
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+            bytes_done += written
+            entries_done += 1
+            last_report = report_extraction_progress(kind, entries_done, len(entries), bytes_done, planned_total, last_report)
+        print(f"SOURCE EXTRACTION COMPLETE: {kind} · {entries_done:,} entries · {bytes_done:,} bytes.", flush=True)
+        return kind
+
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
-            for item in z.infolist():
-                p = PurePosixPath(item.filename)
-                mode = (item.external_attr >> 16) & 0o170000
-                if p.is_absolute() or ".." in p.parts or mode == 0o120000:
-                    die("The ZIP contains an unsafe path or symbolic link and was not extracted.")
-            z.extractall(dest)
-        return "zip"
+            infos = z.infolist()
+            if len(infos) > MAX_ARCHIVE_ENTRIES:
+                die(f"The ZIP contains {len(infos):,} entries; the limit is {MAX_ARCHIVE_ENTRIES:,}.")
+            entries = []
+            for info in infos:
+                source_deadline_remaining("ZIP archive inspection")
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode not in {0, 0o040000, 0o100000}:
+                    die("The ZIP contains a link, device or unsupported special entry and was not extracted.")
+                if info.is_dir():
+                    entries.append({"name": info.filename, "size": 0, "type": "dir", "info": info})
+                else:
+                    if info.file_size > MAX_EXTRACTED_BYTES:
+                        die("A ZIP member exceeds the expanded-size safety limit.")
+                    ratio = info.file_size / max(1, info.compress_size)
+                    if ratio > MAX_COMPRESSION_RATIO:
+                        die(f"A ZIP member exceeds the {MAX_COMPRESSION_RATIO}:1 compression-ratio limit.")
+                    entries.append({"name": info.filename, "size": info.file_size, "type": "file", "info": info})
+            return extract_files(entries, lambda item: z.open(item["info"]), "ZIP")
     try:
         with tarfile.open(archive, "r:*") as tf:
             members = tf.getmembers()
-            for item in members:
-                p = PurePosixPath(item.name)
-                if p.is_absolute() or ".." in p.parts or item.issym() or item.islnk() or item.isdev():
-                    die("The TAR contains an unsafe path, link or device entry.")
-            tf.extractall(dest, members=members)
-        return "tar"
+            entries = []
+            for member in members:
+                source_deadline_remaining("TAR archive inspection")
+                if member.isdir():
+                    entries.append({"name": member.name, "size": 0, "type": "dir", "member": member})
+                elif member.isfile():
+                    entries.append({"name": member.name, "size": member.size, "type": "file", "member": member})
+                else:
+                    die("The TAR contains an unsafe link, device or non-regular entry: " + member.name[:160])
+            return extract_files(entries, lambda item: tf.extractfile(item["member"]), "TAR")
     except tarfile.ReadError:
         pass
-    # libarchive and 7-Zip handle 7z/RAR/ISO/CAB/CPIO and additional archive
-    # families without using the filename extension as a security decision.
+
     if shutil.which("bsdtar"):
-        listing=subprocess.run(["bsdtar","-tf",str(archive)],capture_output=True,text=True,timeout=90)
-        if listing.returncode==0:
-            names=[line for line in listing.stdout.splitlines() if line]
+        source_deadline_remaining("libarchive inventory")
+        listing = subprocess.run(
+            ["bsdtar", "-tf", str(archive)], capture_output=True, text=True,
+            timeout=source_subprocess_timeout(90, "libarchive inventory")
+        )
+        if listing.returncode == 0:
+            names = [line for line in listing.stdout.splitlines() if line]
+            if len(names) > MAX_ARCHIVE_ENTRIES:
+                die("The archive exceeds the entry-count safety limit.")
             for name in names:
-                p=PurePosixPath(name)
-                if p.is_absolute() or ".." in p.parts:
-                    die("The archive contains an unsafe path and was not extracted.")
-            extracted=subprocess.run(["bsdtar","-xf",str(archive),"-C",str(dest)],capture_output=True,text=True,timeout=600)
-            if extracted.returncode==0: return "libarchive"
-            die("libarchive could not safely extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
-    if shutil.which("7z"):
-        listing=subprocess.run(["7z","l","-slt",str(archive)],capture_output=True,text=True,timeout=90)
-        if listing.returncode==0:
+                checked_target(name)
+            source_deadline_remaining("libarchive extraction")
+            print(f"SOURCE EXTRACTION: libarchive is extracting {len(names):,} inspected entries.", flush=True)
+            extracted = subprocess.run(
+                ["bsdtar", "-xvf", str(archive), "-C", str(dest)],
+                timeout=source_subprocess_timeout(600, "libarchive extraction")
+            )
+            if extracted.returncode == 0:
+                source_deadline_remaining("libarchive extraction completion")
+                print("SOURCE EXTRACTION COMPLETE: libarchive.", flush=True)
+                return "libarchive"
+            die("libarchive could not safely extract this archive (exit " + str(extracted.returncode) + ").")
+
+    tool = shutil.which("7z") or shutil.which("7zz")
+    if tool:
+        source_deadline_remaining("7-Zip archive inventory")
+        listing = subprocess.run(
+            [tool, "l", "-slt", str(archive)], capture_output=True, text=True,
+            timeout=source_subprocess_timeout(90, "7-Zip archive inventory")
+        )
+        if listing.returncode == 0:
+            names = []
             for line in listing.stdout.splitlines():
                 if line.startswith("Path = "):
-                    name=line[7:]; p=PurePosixPath(name)
-                    if p.is_absolute() or ".." in p.parts:
-                        die("The archive contains an unsafe path and was not extracted.")
+                    name = line[7:]
+                    checked_target(name)
+                    names.append(name)
                 if line.startswith("Symbolic Link = ") or line.startswith("Hard Link = "):
                     die("The archive contains links. Jarvis refuses to extract untrusted links.")
-            extracted=subprocess.run(["7z","x","-y","-o"+str(dest),str(archive)],capture_output=True,text=True,timeout=600)
-            if extracted.returncode==0: return "7z"
-            die("7-Zip could not extract this archive: "+(extracted.stderr or extracted.stdout)[-1000:])
+            if len(names) > MAX_ARCHIVE_ENTRIES:
+                die("The archive exceeds the entry-count safety limit.")
+            source_deadline_remaining("7-Zip extraction")
+            print(f"SOURCE EXTRACTION: 7-Zip is extracting {len(names):,} inspected entries.", flush=True)
+            extracted = subprocess.run(
+                [tool, "x", "-y", "-bsp1", "-o" + str(dest), str(archive)],
+                timeout=source_subprocess_timeout(600, "7-Zip extraction")
+            )
+            if extracted.returncode == 0:
+                source_deadline_remaining("7-Zip extraction completion")
+                print("SOURCE EXTRACTION COMPLETE: 7-Zip.", flush=True)
+                return "7z"
+            die("7-Zip could not safely extract this archive (exit " + str(extracted.returncode) + ").")
     die("This binary was stored and content-inspected, but no safe archive extractor recognized its container. Its bytes remain available in the input inspection report.")
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -1144,7 +1472,7 @@ def resolve_public_download_page(url: str, purpose: str) -> str:
                 return response.geturl()
             if b"<html" not in preview.lower() and b"<!doctype" not in preview.lower() and "html" not in content_type:
                 return response.geturl()
-            html=preview+response.read(8*1024*1024-len(preview))
+            html=read_bounded_response(response, 8*1024*1024, "public download page", initial_data=preview)
             html=html.decode("utf-8","ignore")
             page_url=response.geturl()
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
@@ -1234,7 +1562,7 @@ def download_sourceforge_release_images(dest: Path) -> None:
     print(json.dumps(selection, indent=2))
 
 def main():
-    global MAX_BYTES
+    global MAX_BYTES, SOURCE_INTAKE_STARTED_AT, SOURCE_INTAKE_DEADLINE_AT, SOURCE_STALL_TIMEOUT_SECONDS
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True)
     parser.add_argument("--ref", default="")
@@ -1242,12 +1570,35 @@ def main():
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--raw-output", default="", help="Save a public download exactly as received instead of unpacking it.")
     parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
+    parser.add_argument(
+        "--intake-timeout-seconds", type=int,
+        default=int(os.environ.get("JARVIS_SOURCE_INTAKE_TIMEOUT_SECONDS", str(DEFAULT_SOURCE_INTAKE_TIMEOUT_SECONDS))),
+        help="Overall finite source-intake deadline; default 5400 seconds (90 minutes).",
+    )
+    parser.add_argument(
+        "--stall-timeout-seconds", type=int,
+        default=int(os.environ.get("JARVIS_SOURCE_STALL_TIMEOUT_SECONDS", str(DEFAULT_SOURCE_STALL_TIMEOUT_SECONDS))),
+        help="Abort a transfer after this many seconds without socket progress; default 180 seconds.",
+    )
     parser.add_argument("--purpose", choices=["auto","kernel","android-app","zygisk","kpm","module-zip","apk"], default="auto")
     args = parser.parse_args()
     if args.max_bytes < 1024 or args.max_bytes > 6 * 1024 * 1024 * 1024:
         die("--max-bytes must be between 1 KiB and 6 GiB.")
+    if not 60 <= args.intake_timeout_seconds <= 4 * 60 * 60:
+        die("--intake-timeout-seconds must be between 60 seconds and 4 hours.")
+    if not 10 <= args.stall_timeout_seconds <= 15 * 60:
+        die("--stall-timeout-seconds must be between 10 and 900 seconds.")
     MAX_BYTES = args.max_bytes
+    SOURCE_STALL_TIMEOUT_SECONDS = args.stall_timeout_seconds
+    SOURCE_INTAKE_STARTED_AT = time.monotonic()
+    SOURCE_INTAKE_DEADLINE_AT = SOURCE_INTAKE_STARTED_AT + args.intake_timeout_seconds
+    print(
+        f"SOURCE INTAKE: started with a {args.intake_timeout_seconds // 60} minute overall deadline "
+        f"and a {SOURCE_STALL_TIMEOUT_SECONDS}s no-progress timeout.",
+        flush=True,
+    )
     original = args.url.strip()
+    source_deadline_remaining("URL validation / DNS")
     check_public_url(original)
     ref = args.ref.strip() or infer_repository_ref_from_page(original)
     dest = Path(args.dest).resolve()
@@ -1286,7 +1637,9 @@ def main():
             archive = Path(temp_name)
             try:
                 label = download_public_asset(source_url, archive, args.purpose)
+                source_deadline_remaining("archive inspection")
                 archive_profile = inspect_archive_profile(archive)
+                source_deadline_remaining("archive classification")
                 raw_profile = classify_kernel_input(archive)
                 if raw_profile["kind"] in {"android-boot-image","android-image","unknown-binary"} and args.purpose == "kernel":
                     rom_meta = copy_unrecognized_input(archive, dest, raw_profile, label)
@@ -1296,7 +1649,9 @@ def main():
                     (metadata_path.parent / "kernel-input-inspection.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("Binary input recognized and preserved. A boot/init_boot image is not compiled as source; matching source and boot layout are resolved separately.")
                 elif archive_profile["profile"] == "android-rom-package" and args.purpose == "kernel":
+                    source_deadline_remaining("ROM package extraction")
                     rom_meta = preserve_rom_reference(archive, dest, archive_profile)
+                    source_deadline_remaining("ROM reference completion")
                     download_sourceforge_release_images(dest)
                     revision = "rom-reference-sha256:" + sha256_file(archive)
                     kind = "rom-package"
@@ -1304,7 +1659,9 @@ def main():
                     (metadata_path.parent / "rom-reference-manifest.json").write_text(json.dumps(rom_meta, indent=2), encoding="utf-8")
                     print("ROM package recognized. Boot references were preserved; no kernel source was replaced and compilation requires the matching source tree.")
                 else:
+                    source_deadline_remaining("archive extraction")
                     archive_type = safe_extract(archive, dest)
+                    source_deadline_remaining("archive extraction verification")
                     revision = archive_type + "-sha256:" + sha256_file(archive)
                     kind = "archive"
                 if ref:
