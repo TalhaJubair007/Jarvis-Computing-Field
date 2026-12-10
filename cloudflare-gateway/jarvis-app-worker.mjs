@@ -1854,12 +1854,12 @@ const FREE_PROVIDER_CATALOG = [
   { id:"opencode", label:"OpenCode Zen", access:"pay-as-you-go-api", filterClass:"limited", priceClass:"Pay-as-you-go · temporary free offers are model-specific", priority:25, signupUrl:"https://opencode.ai/zen", docsUrl:"https://opencode.ai/docs/zen", modelsUrl:"https://opencode.ai/zen/v1/models", summary:"OpenCode documents external API access with model-specific Responses, Anthropic Messages, Gemini and OpenAI-compatible endpoints.", caution:"This is not the separate OpenCode Console free-tier product. Zen usage is charged per request; temporary free offers do not make every model free. Jarvis keeps unknown prices out of Free unless the exact model is verified as $0.", verifiedZeroPrice:false },
   { id:"ollama", label:"Ollama Cloud", access:"keyed-cloud-api", filterClass:"limited", priceClass:"Cloud API · pricing/credits are account-specific; not verified as a permanent $0 API", priority:26, signupUrl:"https://ollama.com/settings/keys", docsUrl:"https://docs.ollama.com/api/openai-compatibility", modelsUrl:"https://ollama.com/v1/models", summary:"Ollama Cloud provides an OpenAI-compatible hosted API and a live cloud model catalogue. Jarvis keeps it available for manual use but does not assume hosted inference is free.", caution:"Ollama's local API is free but runs on your own machine at localhost:11434, which a remote Cloudflare Worker cannot reach directly. A secure, authenticated tunnel or a local Jarvis bridge is required for remote use. Ollama Cloud requires an API key; unknown or account-funded cloud usage stays out of Free routing.", verifiedZeroPrice:false }
 ];
-// Only exact model IDs with a published $0 Standard API tier enter the direct-Google Free allowlist.
+// Exact Google AI Studio model IDs explicitly offered on the Gemini API Free tier.
+// This applies only to the direct Google API endpoint. A paid OpenRouter/aggregator
+// route for the same model remains paid and is never admitted to Free by this list.
+// Google Free-tier quotas hard-stop at the provider; Jarvis never upgrades to paid usage.
 const CURATED_DIRECT_FREE_MODELS = {
-  // Keep Hydrogen available through the model catalogue and manual tiers, but do not
-  // auto-route it as Free until the exact Google AI Studio API project has a verified
-  // $0 entitlement for this API model ID. Antigravity plan access is a separate product.
-  google:["gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
+  google:["gemini-4-hydrogen","gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"],
   zai:["glm-4.7-flash","glm-4.5-flash"]
 };
 const FREE_API_DISCOVERY_SOURCES = [
