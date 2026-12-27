@@ -2,10 +2,10 @@
 # Deploy command: npx wrangler deploy --config wrangler.jarvis.toml --strict
 #
 # Bindings and logs match the dashboard (checked 27 Dec 2026).
-# Before merging: confirm compatibility_date and flags (Settings > Runtime).
+# Compatibility date matches Settings > Runtime; no flags are set.
 name = "jarvis"
 main = "cloudflare-gateway/jarvis-app-worker.mjs"
-compatibility_date = "2026-11-04"
+compatibility_date = "2026-11-01"
 # Keep the plain variables that were typed into the Cloudflare dashboard.
 # (Secrets are never removed by a deploy.)
 keep_vars = true
