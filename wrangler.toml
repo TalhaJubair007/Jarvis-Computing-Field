@@ -1,6 +1,9 @@
 name = "jarvis-telegram-gateway"
 main = "cloudflare-gateway/worker.js"
 compatibility_date = "2026-11-04"
+# Keep the plain variables that were typed into the Cloudflare dashboard.
+# (Secrets are never removed by a deploy.)
+keep_vars = true
 
 # Add secrets in Cloudflare Dashboard or with `wrangler secret put`.
 # Required secrets:
@@ -14,6 +17,12 @@ compatibility_date = "2026-11-04"
 # GITHUB_OWNER
 # GITHUB_REPO
 # GITHUB_REF (optional; defaults to main)
+
+# Build-state database used by /build (table gateway_pending_builds).
+[[d1_databases]]
+binding = "BUILDER_STATE"
+database_name = "jarvis-db"
+database_id = "c061f41d-dcea-4373-9173-927b3a5baa9c"
 
 # Durable queue for long-running Telegram agent jobs. It survives webhook return,
 # Worker eviction and provider latency, then reports completion to the private chat.

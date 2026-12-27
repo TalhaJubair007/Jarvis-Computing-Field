@@ -1,0 +1,21 @@
+# Deploy settings for the main Jarvis app (Worker "jarvis").
+# Deploy command: npx wrangler deploy --config wrangler.jarvis.toml --strict
+#
+# Before merging: compare compatibility_date, flags and bindings with
+# Cloudflare dashboard > jarvis > Settings. They have not been confirmed yet.
+name = "jarvis"
+main = "cloudflare-gateway/jarvis-app-worker.mjs"
+compatibility_date = "2026-11-04"
+# Keep the plain variables that were typed into the Cloudflare dashboard.
+# (Secrets are never removed by a deploy.)
+keep_vars = true
+
+# No [triggers] section on purpose: the scheduled jobs set in the dashboard stay.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "jarvis-db"
+database_id = "c061f41d-dcea-4373-9173-927b3a5baa9c"
+
+[ai]
+binding = "AI"
