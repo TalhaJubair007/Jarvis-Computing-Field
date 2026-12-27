@@ -33,3 +33,9 @@ class_name = "JarvisAgentJobs"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["JarvisAgentJobs"]
+
+# Same as the dashboard: logs on.
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
