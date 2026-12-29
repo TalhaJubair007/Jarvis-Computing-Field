@@ -196,6 +196,36 @@ def test_zeroone_track_moves_to_new_build_within_same_rom_version():
     assert selected["package_url"] == "https://sourceforge.net/new.zip", selected
 
 
+def test_zeroone_release_takes_the_stock_boot_images_over_patched_variants():
+    folder = "/projects/fakhrads-builds/files/onyx/ZeroOne/17/20261212/"
+    names = [
+        "ZeroOne-v17-20261212-onyx-OFFICIAL-f697648a16.zip",
+        "boot-20261212.img",
+        "init_boot-ksun-v3.4.2-20261212.img",
+        "init_boot-20261212.img",
+    ]
+    files = [
+        {"name": name, "path": folder + name, "url": "https://sourceforge.net/" + name,
+         "pub_date": "Sat, 12 Dec 2026 12:00:00 +0000"}
+        for name in names
+    ]
+    selected = fetch.resolve_latest_zeroone_release(files, "/projects/fakhrads-builds/files/onyx/ZeroOne")
+    paired = {item["role"]: item["name"] for item in selected["matching_reference_assets"]}
+    assert paired == {"boot": "boot-20261212.img", "init_boot": "init_boot-20261212.img"}, paired
+
+    # Without a stock image there is still nothing safe to guess between.
+    patched_only = [item for item in files if item["name"] != "init_boot-20261212.img"]
+    patched_only.append({**files[2], "name": "init_boot-other-20261212.img",
+                         "path": folder + "init_boot-other-20261212.img"})
+    try:
+        with patch.object(fetch, "die", side_effect=RuntimeError) as fail:
+            fetch.resolve_latest_zeroone_release(patched_only, "/projects/fakhrads-builds/files/onyx/ZeroOne")
+    except RuntimeError:
+        assert "ambiguous matching boot images" in fail.call_args.args[0], fail.call_args
+    else:
+        raise AssertionError("Two patched variants and no stock image must be rejected.")
+
+
 def test_zeroone_track_rejects_ambiguous_latest_builds():
     base = {
         "path": "/projects/fakhrads-builds/files/onyx/ZeroOne/18/20261207/",
@@ -363,5 +393,6 @@ if __name__ == "__main__":
     test_redirect_resolution_precedes_single_asset_transfer()
     test_zeroone_track_selects_newest_version_and_same_folder_images()
     test_zeroone_track_moves_to_new_build_within_same_rom_version()
+    test_zeroone_release_takes_the_stock_boot_images_over_patched_variants()
     test_zeroone_track_rejects_ambiguous_latest_builds()
     print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")

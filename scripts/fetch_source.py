@@ -689,6 +689,13 @@ def resolve_latest_zeroone_release(files: list[dict], requested_path: str) -> di
             if best["build_date"] in item["name"]
         ]
         choices = dated if dated else role_items
+        # A release may also ship patched variants (for example
+        # init_boot-ksun-v3.4.2-<date>.img). The plainly named image is the
+        # stock one; a kernel with built-in root must be paired with that.
+        stock_re = re.compile(re.escape(role) + r"(?:[-_]" + best["build_date"] + r")?\.img", re.I)
+        stock = [item for item in choices if stock_re.fullmatch(item["name"])]
+        if len(stock) == 1:
+            choices = stock
         if len(choices) == 1:
             chosen = dict(choices[0])
             chosen["role"] = role
