@@ -74,9 +74,10 @@ def resolve_source_selection(
     discovered_ref = str(discovery.get("ref") or "").strip()
 
     if kind in BINARY_INPUT_KINDS:
-        # A ROM ZIP or boot.img URL is never the kernel source URL.
+        # A ROM ZIP or boot.img URL is never the kernel source URL, but a
+        # branch or commit the user typed still picks what gets checked out.
         source_url = discovered_url or profile_repository(profile_file, device)
-        source_ref = discovered_ref
+        source_ref = explicit_source_ref.strip() or discovered_ref
     else:
         # Explicitly supplied source repositories/archives take precedence.
         source_url = explicit_source_url.strip() or discovered_url or str(original.get("source_url_redacted") or "").strip()

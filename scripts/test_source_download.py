@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_source as fetch
+import restore_kernel_source as restore
 
 
 class FakeResponse:
@@ -380,6 +381,16 @@ def test_sourceforge_bounded_rss_listing_uses_deadline_aware_reader():
     assert files and files[0]["name"] == "kernel-source.zip", files
     assert feed.startswith("https://sourceforge.net/projects/demo/rss"), feed
 
+def test_typed_source_ref_wins_for_rom_links():
+    original = {"source_kind": "rom-package",
+                "source_discovery": {"repository": "https://github.com/example/kernel.git", "ref": "default-head"}}
+    link = "https://sourceforge.net/projects/x/files/onyx/"
+    assert restore.resolve_source_selection(original, link, "  stock-commit  ", Path("unused.json"), "onyx") == (
+        "https://github.com/example/kernel.git", "stock-commit")
+    assert restore.resolve_source_selection(original, link, "", Path("unused.json"), "onyx") == (
+        "https://github.com/example/kernel.git", "default-head")
+
+
 if __name__ == "__main__":
 
     test_archive_extraction_emits_progress_and_respects_safe_paths()
@@ -395,4 +406,5 @@ if __name__ == "__main__":
     test_zeroone_track_moves_to_new_build_within_same_rom_version()
     test_zeroone_release_takes_the_stock_boot_images_over_patched_variants()
     test_zeroone_track_rejects_ambiguous_latest_builds()
+    test_typed_source_ref_wins_for_rom_links()
     print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")

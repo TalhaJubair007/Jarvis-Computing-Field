@@ -142,6 +142,21 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"compiled","build_system":"kleaf-bazel","architecture":"arm64","kleaf_target":selected,"output_files":copied})
     return metadata
 
+RUST_GATES = re.compile(
+    r"(?m)^(?:# )?CONFIG_(?:CC_VERSION_TEXT|HAVE_RUST|RUST|RUST_IS_AVAILABLE|RUSTC_VERSION|RUSTC_LLVM_VERSION|"
+    r"RUSTC_SUPPORTS_ARM64|MODVERSIONS|GENDWARFKSYMS|CFI_CLANG|HAVE_CFI_ICALL_NORMALIZE_INTEGERS_RUSTC|"
+    r"KASAN\w*|GCOV_KERNEL|DEBUG_INFO_BTF|PAHOLE_VERSION|PAHOLE_HAS_LANG_EXCLUDE|LTO_NONE|LTO_CLANG\w*|"
+    r"SHADOW_CALL_STACK|UNWIND_PATCH_PAC_INTO_SCS|RANDSTRUCT\w*|CALL_PADDING)\b.*$"
+)
+
+
+def report_rust_state(config_file: Path, stage: str) -> None:
+    """Say after each config stage whether Rust is still on, so a drop can be traced."""
+    text = config_file.read_text(encoding="utf-8", errors="ignore") if config_file.is_file() else ""
+    state = "on" if re.search(r"(?m)^CONFIG_RUST=y$", text) else "off"
+    print("Rust support after " + stage + ": " + state, flush=True)
+
+
 def require_rust_if_provider_does(defconfig: Path, final_config: str) -> None:
     """Stop when olddefconfig silently dropped the Rust support the provider enables.
 
@@ -153,8 +168,9 @@ def require_rust_if_provider_does(defconfig: Path, final_config: str) -> None:
     wanted = re.search(r"(?m)^CONFIG_RUST=y$", defconfig.read_text(encoding="utf-8", errors="ignore"))
     if wanted and not re.search(r"(?m)^CONFIG_RUST=y$", final_config):
         raise RuntimeError(
-            "This kernel enables CONFIG_RUST, but it did not survive olddefconfig. "
-            "The matching Rust toolchain is not available, so compilation was not started."
+            "This kernel enables CONFIG_RUST, but it did not survive olddefconfig, so compilation "
+            "was not started. The Rust settings and toolchain check printed above show which "
+            "requirement failed."
         )
 
 
@@ -319,6 +335,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     config_file = outdir / ".config"
     if not config_file.is_file():
         raise RuntimeError("Provider config stage did not produce .config. The build stopped before compilation.")
+    report_rust_state(config_file, "the provider config")
 
     # Hardware profile fragments are optional because upstream repositories can
     # rename or remove them on later rebases. Keep the provider defconfig and
@@ -468,8 +485,14 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
+    report_rust_state(config_file, "the device fragments and root options")
     if selected:
-        require_rust_if_provider_does(config_dir / selected, final_config)
+        try:
+            require_rust_if_provider_does(config_dir / selected, final_config)
+        except RuntimeError:
+            print("\n".join(m.group(0) for m in RUST_GATES.finditer(final_config)))
+            run(["make", "-C", kbuild_root, "O=" + str(outdir), "rustavailable"], env=build_env, log=log, check=False)
+            raise
     finasu_hook_validation = {"requested": False, "backend": "not-requested"}
     if susfs_requested and susfs_validation.get("status") == "configured-pending-olddefconfig":
         core_symbols = ("CONFIG_KSU=y", "CONFIG_KSU_SUSFS=y")
