@@ -142,6 +142,22 @@ def kleaf_build(src: Path, out: Path, args, log: Path, metadata):
     metadata.update({"build_state":"compiled","build_system":"kleaf-bazel","architecture":"arm64","kleaf_target":selected,"output_files":copied})
     return metadata
 
+def require_rust_if_provider_does(defconfig: Path, final_config: str) -> None:
+    """Stop when olddefconfig silently dropped the Rust support the provider enables.
+
+    That happens when rustc, bindgen or rust-src is missing. The build would
+    still finish, but without the Rust drivers the ROM expects.
+    """
+    if not defconfig.is_file():
+        return
+    wanted = re.search(r"(?m)^CONFIG_RUST=y$", defconfig.read_text(encoding="utf-8", errors="ignore"))
+    if wanted and not re.search(r"(?m)^CONFIG_RUST=y$", final_config):
+        raise RuntimeError(
+            "This kernel enables CONFIG_RUST, but it did not survive olddefconfig. "
+            "The matching Rust toolchain is not available, so compilation was not started."
+        )
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -236,8 +252,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             selected = hits[0]
         elif len(hits) > 1:
             (out / "defconfig-discovery.txt").write_text(
-                "Multiple configurations matched device " + args.device + ":\\n\\n" +
-                "\\n".join(hits) + "\\n", encoding="utf-8")
+                "Multiple configurations matched device " + args.device + ":\n\n" +
+                "\n".join(hits) + "\n", encoding="utf-8")
         elif len(configs) == 1:
             # If upstream renames the device defconfig, the sole available
             # ARM64 defconfig is an unambiguous provider-owned fallback.
@@ -452,6 +468,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
 
     run(["make", "-C", kbuild_root, "O=" + str(outdir), "olddefconfig"], env=build_env, log=log)
     final_config = config_file.read_text(encoding="utf-8", errors="ignore")
+    if selected:
+        require_rust_if_provider_does(config_dir / selected, final_config)
     finasu_hook_validation = {"requested": False, "backend": "not-requested"}
     if susfs_requested and susfs_validation.get("status") == "configured-pending-olddefconfig":
         core_symbols = ("CONFIG_KSU=y", "CONFIG_KSU_SUSFS=y")
@@ -757,16 +775,57 @@ def module_zip(src: Path, out: Path, args, log: Path, metadata):
     return metadata
 
 
+JARVIS_ROOT = Path(__file__).resolve().parent.parent
+
+
+def profile_codename(device: str, profile_file: Path = JARVIS_ROOT / "config/device-profiles.json") -> str:
+    """Return the real device codename for a name or alias, or "" when unknown.
+
+    The flashing device gate compares against ro.product.device, so "POCO F7"
+    has to become "onyx" before it is written into an installer.
+    """
+    wanted = re.sub(r"[^a-z0-9]+", "", (device or "").lower())
+    if not wanted:
+        return ""
+    try:
+        devices = json.loads(profile_file.read_text(encoding="utf-8")).get("devices", {})
+    except (OSError, ValueError):
+        return ""
+    for key, profile in devices.items():
+        names = [key, profile.get("codename", ""), *profile.get("aliases", [])]
+        if any(re.sub(r"[^a-z0-9]+", "", str(name).lower()) == wanted for name in names):
+            return str(profile.get("codename") or key)
+    return ""
+
+
+def image_kernel_series(image: Path) -> str:
+    """Read "6.6" style series from the banner inside an uncompressed Image."""
+    match = re.search(rb"Linux version (\d+)\.(\d+)\.\d+", image.read_bytes())
+    return f"{match.group(1).decode()}.{match.group(2).decode()}" if match else ""
+
+
 def package_anykernel3(src: Path, out: Path, args, metadata):
-    """Create a device-scoped AnyKernel ZIP using the provider's actual template directory."""
+    """Create a device-scoped AnyKernel ZIP.
+
+    A provider's own AnyKernel directory is always preferred. When the kernel
+    source ships none, the Jarvis installer is combined with the AnyKernel3
+    tools given by --anykernel-template, but only for a profiled device.
+    """
+    profile = metadata.get("device_build_profile", {}) if isinstance(metadata.get("device_build_profile", {}), dict) else {}
+    requested_device = str(getattr(args, "device", "") or profile.get("device_codename") or "").strip()
+    codename = profile_codename(requested_device)
     anykernel_candidates = [src / "AnyKernel3", src / "AnyKernel", src / "anykernel3", src / "anykernel"]
     anykernel = next((path for path in anykernel_candidates if (path / "anykernel.sh").is_file()), None)
+    template = None
     if anykernel is None:
-        metadata["anykernel_package"] = {
-            "available": False,
-            "reason": "No provider AnyKernel3 installer was supplied; the compiled kernel Image remains available."
-        }
-        return metadata
+        template_value = str(getattr(args, "anykernel_template", "") or "")
+        template = Path(template_value) if template_value else None
+        if template is None or not (template / "tools/ak3-core.sh").is_file() or not codename:
+            metadata["anykernel_package"] = {
+                "available": False,
+                "reason": "No provider AnyKernel3 installer was supplied and no verified template applies to this device; the compiled kernel Image remains available."
+            }
+            return metadata
 
     output_dir = out / "kernel-output"
     preferences = ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4")
@@ -778,13 +837,27 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
         }
         return metadata
 
-    profile = metadata.get("device_build_profile", {}) if isinstance(metadata.get("device_build_profile", {}), dict) else {}
-    device_name = str(args.device or profile.get("device_codename") or "").strip()
-    device_slug = re.sub(r"[^a-z0-9]+", "_", device_name.lower()).strip("_")
+    device_slug = codename or re.sub(r"[^a-z0-9]+", "_", requested_device.lower()).strip("_")
     package = out / "anykernel3-package"
     shutil.rmtree(package, ignore_errors=True)
-    shutil.copytree(anykernel, package, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md", "build", "out", "*.o", "*.ko"))
+    if template is None:
+        shutil.copytree(anykernel, package, symlinks=True,
+                        ignore=shutil.ignore_patterns(".git", ".github", "README*", "*.md", "build", "out", "*.o", "*.ko"))
+    else:
+        series = image_kernel_series(kernel)
+        if not series:
+            metadata["anykernel_package"] = {
+                "available": False,
+                "reason": "The compiled Image carries no readable Linux version banner, so a series-guarded installer was not created."
+            }
+            return metadata
+        package.mkdir(parents=True)
+        for part in ("META-INF", "tools"):
+            shutil.copytree(template / part, package / part, symlinks=True)
+        if (template / "LICENSE").is_file():
+            shutil.copy2(template / "LICENSE", package / "LICENSE")
+        text = (JARVIS_ROOT / "config/anykernel3/anykernel.sh").read_text(encoding="utf-8")
+        (package / "anykernel.sh").write_text(text.replace("@KERNEL_SERIES@", series), encoding="utf-8")
 
     installer = package / "anykernel.sh"
     installer_text = installer.read_text(encoding="utf-8", errors="ignore")
@@ -828,21 +901,30 @@ def package_anykernel3(src: Path, out: Path, args, metadata):
         "kernel_image": kernel.name,
         "device_gate": [device_slug] if device_gate_applied else [],
         "device_gate_applied": device_gate_applied,
-        "provider_template_directory": str(anykernel.relative_to(src)),
-        "installer": "Provider AnyKernel installer with original boot/init_boot flashing logic retained",
+        "provider_template_directory": str(anykernel.relative_to(src)) if template is None else "",
+        "installer": ("Provider AnyKernel installer with original boot/init_boot flashing logic retained"
+                      if template is None else
+                      "Jarvis GKI installer on AnyKernel3 tools: replaces only the kernel inside boot, keeps the ramdisk"),
         "flashes_automatically": False,
         "note": "Flashable recovery ZIP only. The raw Image is also preserved separately."
     }
     return metadata
 
-def static_security_review(src: Path, out: Path):
+def static_security_review(src: Path, out: Path, strict_shell: bool = True):
+    """Heuristic scan of a source tree.
+
+    strict_shell stops the build on a script that does not parse, which is right
+    when the project's scripts are what gets shipped. A kernel tree carries
+    hundreds of upstream helper and test scripts that are never shipped, so for
+    kernels the same failures are reported without discarding a compiled build.
+    """
     findings=[]
     patterns=[
-        ("pipe-to-shell",re.compile(r"\\b(curl|wget)\\b[^\\n|]*\\|\\s*(sh|bash)\\b",re.I)),
-        ("world-writable-permissions",re.compile(r"\\bchmod\\s+(-R\\s+)?777\\b",re.I)),
+        ("pipe-to-shell",re.compile(r"\b(curl|wget)\b[^\n|]*\|\s*(sh|bash)\b",re.I)),
+        ("world-writable-permissions",re.compile(r"\bchmod\s+(-R\s+)?777\b",re.I)),
         ("raw-block-device-write",re.compile(r"(/dev/block/|/dev/(mmcblk|sd[a-z]))",re.I)),
-        ("destructive-root-delete",re.compile(r"\\brm\\s+-rf\\s+/(?:\\s|$)",re.I)),
-        ("selinux-disable",re.compile(r"\\bsetenforce\\s+0\\b",re.I)),
+        ("destructive-root-delete",re.compile(r"\brm\s+-rf\s+/(?:\s|$)",re.I)),
+        ("selinux-disable",re.compile(r"\bsetenforce\s+0\b",re.I)),
     ]
     count=0
     for p in src.rglob("*"):
@@ -863,6 +945,7 @@ def static_security_review(src: Path, out: Path):
 
     shell_checked=[]
     shell_skipped=[]
+    shell_failed=[]
     for p in src.rglob("*.sh"):
         if not p.is_file() or any(x in SKIP for x in p.parts) or p.stat().st_size>1_000_000:
             continue
@@ -889,10 +972,13 @@ def static_security_review(src: Path, out: Path):
             continue
         check=subprocess.run(command,capture_output=True,text=True)
         if check.returncode:
-            raise RuntimeError(
-                "Shell syntax check failed for "+str(p.relative_to(src))
-                +" using "+command[0]+": "+check.stderr[:500]
-            )
+            if strict_shell:
+                raise RuntimeError(
+                    "Shell syntax check failed for "+str(p.relative_to(src))
+                    +" using "+command[0]+": "+check.stderr[:500]
+                )
+            shell_failed.append(str(p.relative_to(src))+" ("+command[0]+")")
+            continue
         shell_checked.append(str(p.relative_to(src)))
 
     report=["Jarvis static security review",
@@ -903,7 +989,10 @@ def static_security_review(src: Path, out: Path):
     if shell_skipped:
         report.append("Shell syntax checks skipped (interpreter not safely identified): "+str(len(shell_skipped)))
         report.extend("  - "+item for item in shell_skipped[:30])
-    (out/"security-review.txt").write_text("\\n".join(report)+"\\n",encoding="utf-8")
+    if shell_failed:
+        report.append("Shell syntax warnings in upstream scripts that are not part of the artifact: "+str(len(shell_failed)))
+        report.extend("  - "+item for item in shell_failed[:30])
+    (out/"security-review.txt").write_text("\n".join(report)+"\n",encoding="utf-8")
     return len(findings)
 
 def main():
@@ -920,6 +1009,7 @@ def main():
     ap.add_argument("--brief",default="")
     ap.add_argument("--adaptation-report",default="")
     ap.add_argument("--source-metadata",default="")
+    ap.add_argument("--anykernel-template",default="")
     args=ap.parse_args()
     src=Path(args.source).resolve()
     out=Path(args.output).resolve()
@@ -975,7 +1065,7 @@ def main():
     elif task=="zygisk": metadata=zygisk_build(project,out,args,log,metadata)
     elif task=="kpm": metadata=kpm_build(project,out,args,log,metadata)
     elif task=="module-zip": metadata=module_zip(project,out,args,log,metadata)
-    findings=static_security_review(project,out)
+    findings=static_security_review(project,out,strict_shell=task!="kernel")
     metadata["static_review_findings"]=findings
     metadata["review_note"]="Heuristic source scan only; not a full security audit or device test."
     (out/"build-metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")

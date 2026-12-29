@@ -892,7 +892,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex libdw-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
 
       - name: Install Java for Android builds
         if: needs.prepare.outputs.detected_task == 'android-app'
@@ -950,6 +950,22 @@ jobs:
           if [[ "$SOURCE_MODE" != "source" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
           echo "JARVIS_TARGET=$TARGET" >> "$GITHUB_ENV"
 
+      - name: Install the Rust toolchain this kernel asks for
+        if: needs.prepare.outputs.detected_task == 'kernel' && steps.restore_kernel.outputs.source_ready == 'true' && inputs.mode != 'inspect'
+        run: bash scripts/kernel_rust_toolchain.sh "$RUNNER_TEMP/source"
+
+      - name: Fetch pinned AnyKernel3 installer tools
+        if: needs.prepare.outputs.detected_task == 'kernel' && inputs.mode != 'inspect'
+        run: |
+          set -euo pipefail
+          # Used only when the kernel source ships no installer of its own.
+          # Pinned because these tools run as root in recovery.
+          COMMIT=e1e9dce98430c5c6f231f7094a8c7f4ecaf50948
+          git init -q "$RUNNER_TEMP/anykernel3-tools"
+          git -C "$RUNNER_TEMP/anykernel3-tools" fetch -q --depth=1 https://github.com/WildKernels/AnyKernel3.git "$COMMIT"
+          git -C "$RUNNER_TEMP/anykernel3-tools" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/anykernel3-tools" rev-parse HEAD)" = "$COMMIT"
+
       - name: Auto-build, discover configuration and run the source review
         env:
           TASK: ${{ needs.prepare.outputs.detected_task }}
@@ -990,6 +1006,7 @@ jobs:
             --brief "$PROJECT_BRIEF" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
             --adaptation-report "$ADAPTATION_REPORT" \
+            --anykernel-template "$RUNNER_TEMP/anykernel3-tools" \
             --output "$RUNNER_TEMP/result"
           if [[ "$TASK" == "kernel" && -d "$RUNNER_TEMP/source/rom-reference" ]]; then
             # Use the trimmed boot-chain reference only for optional boot.img assembly.
@@ -1043,9 +1060,9 @@ jobs:
                       return urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "",""))+suffix
                   except Exception:
                       return "[URL redacted]"+suffix
-              text=re.sub(r"https://[^\\s<>\\\"']+",clean,text)
-              text=re.sub(r"(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\\b\\s*([:=])\\s*([^\\s,;]+)",r"\\1\\2[REDACTED]",text)
-              text=re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*","Bearer [REDACTED]",text)
+              text=re.sub(r"https://[^\s<>\"']+",clean,text)
+              text=re.sub(r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\b\s*([:=])\s*([^\s,;]+)",r"\1\2[REDACTED]",text)
+              text=re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*","Bearer [REDACTED]",text)
               return text
           u=urlsplit(os.environ.get("SOURCE_URL",""))
           safe=urlunsplit((u.scheme,u.netloc,u.path,"[query-redacted]" if u.query else "","")) if u.scheme else "Jarvis-generated starter"
