@@ -174,6 +174,29 @@ def require_rust_if_provider_does(defconfig: Path, final_config: str) -> None:
         )
 
 
+def kernel_make_environment(profile_build: dict, environ) -> dict:
+    """Return the variables kernel make runs with for this device profile."""
+    env = dict(environ)
+    # The workflow's TARGET input names a defconfig or folder. bindgen reads TARGET
+    # as a compiler target triple, fails on it, and Rust support is silently dropped.
+    env.pop("TARGET", None)
+    env.update({
+        "ARCH": "arm64", "SUBARCH": "arm64",
+        "LLVM": "1" if profile_build.get("llvm", True) else "0",
+        "LLVM_IAS": "1" if profile_build.get("llvm", True) else "0",
+        "CROSS_COMPILE": str(profile_build.get("cross_compile") or "aarch64-linux-gnu-"),
+        "CROSS_COMPILE_ARM32": str(profile_build.get("cross_compile_arm32") or "arm-linux-gnueabihf-"),
+    })
+    if profile_build.get("msm_arch"):
+        env["MSM_ARCH"] = str(profile_build["msm_arch"])
+    if profile_build.get("variant"):
+        env["VARIANT"] = str(profile_build["variant"])
+    kernel_cflags = [str(flag).strip() for flag in profile_build.get("kernel_cflags", []) if str(flag).strip()]
+    if kernel_cflags:
+        env["KCFLAGS"] = " ".join(x for x in [env.get("KCFLAGS", "").strip(), *kernel_cflags] if x)
+    return env
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -304,21 +327,7 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
                 "defconfigs_found": len(configs), "selected_defconfig": selected or ("defconfig" if built_in_defconfig else None),
                 "provider_config_preserved": bool(original_config), "kbuild_root": str(kbuild_root)}
 
-    build_env = os.environ.copy()
-    build_env.update({
-        "ARCH": "arm64", "SUBARCH": "arm64",
-        "LLVM": "1" if profile_build.get("llvm", True) else "0",
-        "LLVM_IAS": "1" if profile_build.get("llvm", True) else "0",
-        "CROSS_COMPILE": str(profile_build.get("cross_compile") or "aarch64-linux-gnu-"),
-        "CROSS_COMPILE_ARM32": str(profile_build.get("cross_compile_arm32") or "arm-linux-gnueabihf-"),
-    })
-    if profile_build.get("msm_arch"):
-        build_env["MSM_ARCH"] = str(profile_build["msm_arch"])
-    if profile_build.get("variant"):
-        build_env["VARIANT"] = str(profile_build["variant"])
-    kernel_cflags = [str(flag).strip() for flag in profile_build.get("kernel_cflags", []) if str(flag).strip()]
-    if kernel_cflags:
-        build_env["KCFLAGS"] = " ".join(x for x in [build_env.get("KCFLAGS", "").strip(), *kernel_cflags] if x)
+    build_env = kernel_make_environment(profile_build, os.environ)
     outdir = Path(os.environ.get("RUNNER_TEMP", str(out.parent))) / "kernel-out"
     outdir.mkdir(parents=True, exist_ok=True)
 
