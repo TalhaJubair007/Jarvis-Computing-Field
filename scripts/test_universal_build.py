@@ -52,8 +52,41 @@ def test_rust_toolchain_script_picks_a_compiler_the_tree_builds_with():
             assert (root / "env").read_text() == "RUSTUP_TOOLCHAIN=" + expected + "\n"
 
 
+def test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel():
+    # pahole 1.26 and older stop at 4096 per-CPU variables. Linux 6.12 GKI has more.
+    script = Path(__file__).resolve().parent / "ensure_pahole.sh"
+    commit = "52e071dbb1b6886471bf2c90eab95de89c5b3e0d"
+    for installed, rebuilds in (("v1.25", True), ("v1.26", True), ("", True), ("v1.27", False), ("v1.30", False)):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tools, prefix, calls = root / "bin", root / "prefix", root / "calls"
+            tools.mkdir()
+            calls.write_text("")
+            stubs = {
+                "pahole": "echo " + installed if installed else "exit 127",
+                "git": 'echo "git $*" >> "' + str(calls) + '"\ncase "$*" in *rev-parse*) echo ' + commit + ";; esac",
+                "cmake": 'echo "cmake $*" >> "' + str(calls) + '"\n'
+                         'if [ "$1" = --install ]; then mkdir -p "' + str(prefix / "bin") + '"; '
+                         "printf '#!/bin/sh\\necho v1.30\\n' > \"" + str(prefix / "bin/pahole") + '"; '
+                         'chmod +x "' + str(prefix / "bin/pahole") + '"; fi',
+            }
+            for name, body in stubs.items():
+                stub = tools / name
+                stub.write_text("#!/bin/sh\n" + body + "\n")
+                stub.chmod(0o755)
+            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], GITHUB_PATH=str(root / "path"))
+            subprocess.run(["bash", str(script), str(prefix)], env=env, check=True, capture_output=True)
+            assert ("cmake --install" in calls.read_text()) is rebuilds, (installed, calls.read_text())
+            if rebuilds:
+                assert "fetch -q --depth=1 https://github.com/acmel/dwarves.git " + commit in calls.read_text()
+                assert (root / "path").read_text() == str(prefix / "bin") + "\n"
+            else:
+                assert not (root / "path").exists()
+
+
 if __name__ == "__main__":
     test_workflow_target_input_does_not_reach_make()
     test_device_profile_settings_reach_make()
     test_rust_toolchain_script_picks_a_compiler_the_tree_builds_with()
+    test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel()
     print("Universal builder environment tests passed.")

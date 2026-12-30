@@ -955,6 +955,10 @@ jobs:
         if: needs.prepare.outputs.detected_task == 'kernel' && steps.restore_kernel.outputs.source_ready == 'true' && inputs.mode != 'inspect'
         run: bash scripts/kernel_rust_toolchain.sh "$RUNNER_TEMP/source"
 
+      - name: Make sure pahole can write BTF for this kernel
+        if: needs.prepare.outputs.detected_task == 'kernel' && inputs.mode != 'inspect'
+        run: bash scripts/ensure_pahole.sh "$RUNNER_TEMP/pahole"
+
       - name: Fetch pinned AnyKernel3 installer tools
         if: needs.prepare.outputs.detected_task == 'kernel' && inputs.mode != 'inspect'
         run: |
