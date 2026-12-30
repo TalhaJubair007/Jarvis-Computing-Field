@@ -169,6 +169,13 @@ def test_built_kernel_is_checked_against_the_rom_drivers():
         assert report["mismatched"] == ["changed"] and report["missing"] == ["gone"], report
         symvers.write_text(symvers.read_text().replace("0x000000ee", "0x00000022") + line("0x00000033", "gone"))
         assert build.compare_rom_modules(abi_file, out)["status"] == "match"
+        # Drivers for another kernel series say nothing about this build.
+        release = out / "include/config/kernel.release"
+        release.parent.mkdir(parents=True)
+        release.write_text("6.6.164-x\n")
+        assert build.compare_rom_modules(abi_file, out)["status"] == "other-kernel"
+        release.write_text("6.12.123-y\n")
+        assert build.compare_rom_modules(abi_file, out)["status"] == "match"
         assert build.compare_rom_modules(out / "absent.json", out)["status"] == "not-compared"
 
 

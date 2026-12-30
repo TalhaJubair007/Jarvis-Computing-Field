@@ -282,8 +282,14 @@ def compare_rom_modules(abi_file: Path, outdir: Path) -> dict:
     mismatched = sorted(name for name, crcs in imports.items() if name in built and crcs != [built[name]])
     missing = sorted(name for name in imports if name not in built and name not in from_modules)
     status = "not-compared" if not imports else "mismatch" if mismatched or missing else "match"
+    release_file = outdir / "include/config/kernel.release"
+    built_for = rom.get("built_for", [])
+    if imports and built_for and release_file.is_file():
+        series = release_file.read_text().split(".")[:2]
+        if all(version.split(".")[:2] != series for version in built_for):
+            status = "other-kernel"
     return {
-        "status": status, "modules": rom.get("modules", 0), "built_for": rom.get("built_for", []),
+        "status": status, "modules": rom.get("modules", 0), "built_for": built_for,
         "symbols_checked": len(imports),
         "mismatched_count": len(mismatched), "mismatched": mismatched[:50],
         "missing_count": len(missing), "missing": missing[:50],
