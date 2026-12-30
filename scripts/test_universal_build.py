@@ -2,6 +2,7 @@
 """Regression tests for the environment the universal builder hands to kernel make."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -100,8 +101,33 @@ def test_built_kernel_is_compared_with_the_frozen_module_abi():
         (tree / "gki/aarch64/abi.stg").write_text(stg)
         report = build.compare_frozen_abi(tree, out)
         assert report == {"status": "mismatch", "compared": 2, "mismatched_count": 1, "mismatched": ["changed"]}, report
+        # Linux 6.6 trees keep the same list under android/.
+        (tree / "android").mkdir()
+        (tree / "gki/aarch64/abi.stg").rename(tree / "android/abi_gki_aarch64.stg")
+        assert build.compare_frozen_abi(tree, out)["compared"] == 2
         (out / "vmlinux.symvers").write_text(symvers.replace("0x0000dead", "0x000000bb"))
         assert build.compare_frozen_abi(tree, out)["status"] == "match"
+
+
+def test_config_fragments_follow_the_rom_board_file():
+    board = ("TARGET_KERNEL_SOURCE := kernel/x\n"
+             "TARGET_KERNEL_CONFIG := \\\n    gki_defconfig \\\n    vendor/sun_perf.config \\\n    vendor/onyx_perf.config \\\n\n"
+             "BOARD_KERNEL_CMDLINE := not_a_fragment.config\n")
+    expected = ["arch/arm64/configs/vendor/sun_perf.config", "arch/arm64/configs/vendor/onyx_perf.config"]
+    profile = {"rom_board_config": "https://example.invalid/BoardConfig.mk", "config_fragments": ["fallback.config"]}
+    assert build.device_config_fragments(profile, lambda url: board) == (expected, True)
+
+    def unreachable(url):
+        raise OSError("offline")
+
+    assert build.device_config_fragments(profile, unreachable) == (["fallback.config"], False)
+    assert build.device_config_fragments(profile, lambda url: "nothing here") == (["fallback.config"], False)
+    assert build.device_config_fragments({"config_fragments": ["fallback.config"]}, unreachable) == (["fallback.config"], False)
+    # The offline fallback for the F7 must not lose the chip's own settings again.
+    saved = json.loads((Path(__file__).resolve().parent.parent / "config/device-profiles.json").read_text())
+    onyx = saved["devices"]["onyx"]["build"]
+    assert onyx["config_fragments"] == expected, onyx["config_fragments"]
+    assert onyx["rom_board_config"].endswith("/android_device_xiaomi_onyx/HEAD/BoardConfig.mk")
 
 
 if __name__ == "__main__":
@@ -110,4 +136,5 @@ if __name__ == "__main__":
     test_rust_toolchain_script_picks_a_compiler_the_tree_builds_with()
     test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel()
     test_built_kernel_is_compared_with_the_frozen_module_abi()
+    test_config_fragments_follow_the_rom_board_file()
     print("Universal builder environment tests passed.")

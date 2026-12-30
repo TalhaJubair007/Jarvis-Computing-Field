@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Auto-detect and build supported Android/kernel/module source trees for Jarvis."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, zipfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, textwrap, urllib.request, zipfile
 from pathlib import Path
 
 SKIP = {".git", ".gradle", ".idea", "node_modules", "out", "build", ".repo", ".cache"}
@@ -197,14 +197,52 @@ def kernel_make_environment(profile_build: dict, environ) -> dict:
     return env
 
 
+def rom_config_fragments(board_file: str) -> list[str]:
+    """Return the .config files a ROM's BoardConfig.mk merges on top of its defconfig, in order."""
+    names: list[str] = []
+    for operator, block in re.findall(r"(?m)^TARGET_KERNEL_CONFIG[ \t]*(\+?:?=)((?:.*\\\n)*.*)", board_file):
+        if operator != "+=":
+            names = []
+        names += [word for word in block.replace("\\\n", " ").split() if word.endswith(".config") and "$" not in word]
+    return ["arch/arm64/configs/" + name for name in names]
+
+
+def read_url(url: str) -> str:
+    with urllib.request.urlopen(url, timeout=60) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def device_config_fragments(profile_build: dict, fetch=read_url) -> tuple[list[str], bool]:
+    """Return the fragments to merge and whether they came from the ROM's own board file.
+
+    The ROM decides which files make up its kernel config, and that list changes
+    with upgrades. The profile's list is only used when it cannot be read.
+    """
+    url = str(profile_build.get("rom_board_config") or "")
+    if url.startswith("https://"):
+        try:
+            fragments = rom_config_fragments(fetch(url))
+        except OSError as error:
+            fragments = []
+            print("WARNING: Could not read the ROM's board file: " + str(error))
+        if fragments:
+            print("Config files taken from the ROM's board file: " + ", ".join(fragments))
+            return fragments, True
+        print("WARNING: Using the config file list saved in the device profile.")
+    return [str(name) for name in profile_build.get("config_fragments", [])], False
+
+
 def compare_frozen_abi(kbuild_root: Path, outdir: Path) -> dict:
     """Compare exported symbol CRCs with the tree's frozen Android module ABI.
 
     Vendor modules already on the phone load only when these match. Report only:
     a vendor tree may change its ABI on purpose and ship modules to suit.
     """
-    frozen_file, built_file = kbuild_root / "gki/aarch64/abi.stg", outdir / "vmlinux.symvers"
-    if not frozen_file.is_file() or not built_file.is_file():
+    # Linux 6.12 keeps the list under gki/, Linux 6.6 under android/.
+    candidates = [kbuild_root / "gki/aarch64/abi.stg", kbuild_root / "android/abi_gki_aarch64.stg"]
+    frozen_file = next((path for path in candidates if path.is_file()), None)
+    built_file = outdir / "vmlinux.symvers"
+    if frozen_file is None or not built_file.is_file():
         return {"status": "not-compared", "reason": "No frozen module ABI or symbol list to compare."}
     frozen = {}
     for block in re.findall(r"^elf_symbol \{$(.*?)^\}$", frozen_file.read_text(errors="replace"), re.M | re.S):
@@ -378,7 +416,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     applied_profile_fragments = []
     unavailable_profile_fragments = []
     available_profile_fragments = []
-    for fragment_name in profile_build.get("config_fragments", []):
+    fragment_names, from_rom = device_config_fragments(profile_build)
+    for fragment_name in fragment_names:
         fragment = (src / str(fragment_name)).resolve()
         if src.resolve() not in fragment.parents:
             unavailable_profile_fragments.append({"path": str(fragment_name), "reason": "path-outside-source-tree"})
@@ -386,16 +425,25 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
             unavailable_profile_fragments.append({"path": str(fragment_name), "reason": "not-present-in-current-upstream"})
         else:
             available_profile_fragments.append(fragment)
+    if from_rom and unavailable_profile_fragments:
+        # A kernel missing part of the ROM's config cannot load the ROM's drivers.
+        raise RuntimeError(
+            "The ROM's board file names config files this kernel source does not have: "
+            + ", ".join(item["path"] for item in unavailable_profile_fragments)
+            + ". The source and the ROM do not belong together."
+        )
     if available_profile_fragments:
         merge_script = kbuild_root / "scripts/kconfig/merge_config.sh"
-        optional_fragments = bool(profile_build.get("optional_config_fragments", False))
+        # The ROM's own files are never optional.
+        optional_fragments = bool(profile_build.get("optional_config_fragments", False)) and not from_rom
         if merge_script.is_file():
             # Merge into a temporary config state. If an upstream rebase changes
             # this optional fragment, restore the provider defconfig and continue.
             base_config = outdir / ".jarvis-provider-base.config"
             shutil.copy2(config_file, base_config)
             merge_result = run(
-                ["bash", merge_script, "-m", "-r", "-y", "-O", outdir, config_file, *available_profile_fragments],
+                # The ROM lets a later file override an earlier one; -y would keep =y over =m.
+                ["bash", merge_script, "-m", "-r", *([] if from_rom else ["-y"]), "-O", outdir, config_file, *available_profile_fragments],
                 env=build_env, log=log, check=False
             )
             finalize_result = None
