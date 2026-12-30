@@ -84,9 +84,30 @@ def test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel():
                 assert not (root / "path").exists()
 
 
+def test_built_kernel_is_compared_with_the_frozen_module_abi():
+    # Modules already on the phone load only when these symbol CRCs match.
+    stg = "".join(
+        'elf_symbol {\n  id: 0x1\n  name: "%s"\n  is_defined: true\n%s  full_name: "%s"\n}\n' % (name, crc, name)
+        for name, crc in (("kept", "  crc: 0x0000000a\n"), ("changed", "  crc: 0x000000bb\n"),
+                          ("uncrced", ""), ("only_in_a_module", "  crc: 0x000000cc\n")))
+    symvers = "".join("0x%08x\t%s\tvmlinux\tEXPORT_SYMBOL_GPL\t\n" % pair for pair in ((10, "kept"), (0xdead, "changed"), (1, "vendor_extra")))
+    with tempfile.TemporaryDirectory() as temp:
+        tree, out = Path(temp) / "tree", Path(temp) / "out"
+        out.mkdir()
+        (out / "vmlinux.symvers").write_text(symvers)
+        assert build.compare_frozen_abi(tree, out)["status"] == "not-compared"
+        (tree / "gki/aarch64").mkdir(parents=True)
+        (tree / "gki/aarch64/abi.stg").write_text(stg)
+        report = build.compare_frozen_abi(tree, out)
+        assert report == {"status": "mismatch", "compared": 2, "mismatched_count": 1, "mismatched": ["changed"]}, report
+        (out / "vmlinux.symvers").write_text(symvers.replace("0x0000dead", "0x000000bb"))
+        assert build.compare_frozen_abi(tree, out)["status"] == "match"
+
+
 if __name__ == "__main__":
     test_workflow_target_input_does_not_reach_make()
     test_device_profile_settings_reach_make()
     test_rust_toolchain_script_picks_a_compiler_the_tree_builds_with()
     test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel()
+    test_built_kernel_is_compared_with_the_frozen_module_abi()
     print("Universal builder environment tests passed.")

@@ -197,6 +197,32 @@ def kernel_make_environment(profile_build: dict, environ) -> dict:
     return env
 
 
+def compare_frozen_abi(kbuild_root: Path, outdir: Path) -> dict:
+    """Compare exported symbol CRCs with the tree's frozen Android module ABI.
+
+    Vendor modules already on the phone load only when these match. Report only:
+    a vendor tree may change its ABI on purpose and ship modules to suit.
+    """
+    frozen_file, built_file = kbuild_root / "gki/aarch64/abi.stg", outdir / "vmlinux.symvers"
+    if not frozen_file.is_file() or not built_file.is_file():
+        return {"status": "not-compared", "reason": "No frozen module ABI or symbol list to compare."}
+    frozen = {}
+    for block in re.findall(r"^elf_symbol \{$(.*?)^\}$", frozen_file.read_text(errors="replace"), re.M | re.S):
+        name = re.search(r'^\s*name: "([^"]+)"', block, re.M)
+        crc = re.search(r"^\s*crc: (0x[0-9a-fA-F]+)", block, re.M)
+        if name and crc:
+            frozen[name.group(1)] = int(crc.group(1), 16)
+    built = {}
+    for line in built_file.read_text(errors="replace").splitlines():
+        fields = line.split("\t")
+        if len(fields) > 1:
+            built[fields[1]] = int(fields[0], 16)
+    shared = sorted(set(frozen) & set(built))
+    mismatched = [name for name in shared if frozen[name] != built[name]]
+    status = "not-compared" if not shared else "mismatch" if mismatched else "match"
+    return {"status": status, "compared": len(shared), "mismatched_count": len(mismatched), "mismatched": mismatched[:50]}
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -607,6 +633,9 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     make_targets = [str(item) for item in profile_build.get("make_targets", []) if str(item).strip()]
     make_command = ["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)] + make_targets
     run(make_command, env=build_env, log=log)
+    abi_report = compare_frozen_abi(kbuild_root, outdir)
+    (out / "kmi-report.json").write_text(json.dumps(abi_report, indent=2), encoding="utf-8")
+    print("Frozen module ABI check: " + json.dumps(abi_report))
     copied = []
     image_only = profile_build.get("artifact_scope") == "kernel-image-only"
     image_names = ["Image", "Image.gz", "Image.lz4", "Image.gz-dtb", "Image-dtb", "Image.bz2", "Image.zst"]
