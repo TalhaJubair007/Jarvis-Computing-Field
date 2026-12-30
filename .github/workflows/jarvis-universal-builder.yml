@@ -507,6 +507,9 @@ jobs:
               --unpack-bootimg "$RUNNER_TEMP/aosp-mkbootimg/unpack_bootimg.py"
             mkdir -p "$RUNNER_TEMP/prep-reports"
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$RUNNER_TEMP/prep-reports/rom-dissection-report.json"
+            if [[ -f "$RUNNER_TEMP/rom-analysis/rom-module-abi.json" ]]; then
+              cp "$RUNNER_TEMP/rom-analysis/rom-module-abi.json" "$RUNNER_TEMP/prep-reports/"
+            fi
             cp "$RUNNER_TEMP/rom-analysis/rom-dissection-report.json" "$DEST/rom-reference/"
           fi
           if [[ "$TASK" == "kernel" && -d "$DEST/rom-reference" && ! -f "$DEST/rom-reference/metadata/.jarvis-rom-cache.json" ]]; then
@@ -1011,6 +1014,7 @@ jobs:
             --brief "$PROJECT_BRIEF" \
             --source-metadata "$RUNNER_TEMP/prepared/source-metadata.json" \
             --adaptation-report "$ADAPTATION_REPORT" \
+            --rom-module-abi "$RUNNER_TEMP/prepared/prep-reports/rom-module-abi.json" \
             --anykernel-template "$RUNNER_TEMP/anykernel3-tools" \
             --output "$RUNNER_TEMP/result"
           if [[ "$TASK" == "kernel" && -d "$RUNNER_TEMP/source/rom-reference" ]]; then

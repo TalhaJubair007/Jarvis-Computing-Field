@@ -130,6 +130,48 @@ def test_config_fragments_follow_the_rom_board_file():
     assert onyx["rom_board_config"].endswith("/android_device_xiaomi_onyx/HEAD/BoardConfig.mk")
 
 
+def make_module(folder: Path, name: str, source: str) -> Path:
+    """Compile a tiny ELF object laid out like a kernel module."""
+    (folder / (name + ".c")).write_text(source)
+    subprocess.run(["cc", "-c", "-o", str(folder / (name + ".ko")), str(folder / (name + ".c"))], check=True)
+    return folder / (name + ".ko")
+
+
+def test_built_kernel_is_checked_against_the_rom_drivers():
+    import rom_dissection
+    with tempfile.TemporaryDirectory() as temp:
+        rom, out = Path(temp) / "rom", Path(temp) / "out"
+        rom.mkdir()
+        out.mkdir()
+        # One module with the classic version table and one with the Linux 6.12 extended one.
+        make_module(rom, "user", (
+            'struct v { unsigned long crc; char name[56]; };\n'
+            'static const struct v t[] __attribute__((used, section("__versions"))) = '
+            '{{0x11, "kept"}, {0x22, "changed"}, {0x33, "gone"}, {0x44, "from_a_module"}};\n'
+            'static const char i[] __attribute__((used, section(".modinfo"))) = "vermagic=6.12.122-x SMP";\n'))
+        make_module(rom, "extended", (
+            'static const unsigned int c[] __attribute__((used, section("__version_ext_crcs"))) = {0x55};\n'
+            'static const char n[] __attribute__((used, section("__version_ext_names"))) = "long_name";\n'))
+        make_module(rom, "provider", "const long __ksymtab_from_a_module __attribute__((used)) = 0;\n")
+        (rom / "broken.ko").write_bytes(b"not a module")
+        abi = rom_dissection.read_module_abi([rom])
+        assert abi["modules"] == 3 and abi["unreadable"] == 1, abi
+        assert abi["imports"]["changed"] == [0x22] and abi["imports"]["long_name"] == [0x55], abi
+        assert abi["exports"] == ["from_a_module"], abi
+        assert abi["built_for"] == ["6.12.122-x"], abi
+        abi_file = out / "rom-module-abi.json"
+        abi_file.write_text(json.dumps(abi))
+        symvers = out / "vmlinux.symvers"
+        line = lambda crc, symbol: crc + "\t" + symbol + "\tvmlinux\tEXPORT_SYMBOL\t\n"
+        symvers.write_text(line("0x00000011", "kept") + line("0x000000ee", "changed") + line("0x00000055", "long_name"))
+        report = build.compare_rom_modules(abi_file, out)
+        assert report["status"] == "mismatch" and report["symbols_checked"] == 5, report
+        assert report["mismatched"] == ["changed"] and report["missing"] == ["gone"], report
+        symvers.write_text(symvers.read_text().replace("0x000000ee", "0x00000022") + line("0x00000033", "gone"))
+        assert build.compare_rom_modules(abi_file, out)["status"] == "match"
+        assert build.compare_rom_modules(out / "absent.json", out)["status"] == "not-compared"
+
+
 if __name__ == "__main__":
     test_workflow_target_input_does_not_reach_make()
     test_device_profile_settings_reach_make()
@@ -137,4 +179,5 @@ if __name__ == "__main__":
     test_pahole_is_rebuilt_only_when_it_cannot_write_btf_for_this_kernel()
     test_built_kernel_is_compared_with_the_frozen_module_abi()
     test_config_fragments_follow_the_rom_board_file()
+    test_built_kernel_is_checked_against_the_rom_drivers()
     print("Universal builder environment tests passed.")

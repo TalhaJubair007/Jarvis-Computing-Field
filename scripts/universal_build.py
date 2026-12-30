@@ -261,6 +261,35 @@ def compare_frozen_abi(kbuild_root: Path, outdir: Path) -> dict:
     return {"status": status, "compared": len(shared), "mismatched_count": len(mismatched), "mismatched": mismatched[:50]}
 
 
+def compare_rom_modules(abi_file: Path, outdir: Path) -> dict:
+    """Check the built kernel against the drivers inside the ROM itself.
+
+    Every symbol a ROM module takes from the kernel has to be exported with the
+    same CRC. Report only, like the frozen ABI comparison.
+    """
+    built_file = outdir / "vmlinux.symvers"
+    if not abi_file.is_file() or not built_file.is_file():
+        return {"status": "not-compared", "reason": "No ROM drivers were read for this build."}
+    rom = json.loads(abi_file.read_text(encoding="utf-8"))
+    imports = rom.get("imports", {})
+    built = {}
+    for line in built_file.read_text(errors="replace").splitlines():
+        fields = line.split("\t")
+        if len(fields) > 1:
+            built[fields[1]] = int(fields[0], 16)
+    # Symbols one ROM driver provides to another do not come from the kernel.
+    from_modules = set(rom.get("exports", []))
+    mismatched = sorted(name for name, crcs in imports.items() if name in built and crcs != [built[name]])
+    missing = sorted(name for name in imports if name not in built and name not in from_modules)
+    status = "not-compared" if not imports else "mismatch" if mismatched or missing else "match"
+    return {
+        "status": status, "modules": rom.get("modules", 0), "built_for": rom.get("built_for", []),
+        "symbols_checked": len(imports),
+        "mismatched_count": len(mismatched), "mismatched": mismatched[:50],
+        "missing_count": len(missing), "missing": missing[:50],
+    }
+
+
 def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     """Build from the provider's live tree/configuration, then add requested config changes."""
     config_dirs = [
@@ -682,6 +711,8 @@ def kernel_build(src: Path, out: Path, args, log: Path, metadata):
     make_command = ["make", "-C", kbuild_root, "O=" + str(outdir), "-j" + str(args.jobs)] + make_targets
     run(make_command, env=build_env, log=log)
     abi_report = compare_frozen_abi(kbuild_root, outdir)
+    abi_report["rom_drivers"] = compare_rom_modules(Path(getattr(args, "rom_module_abi", "") or ""), outdir)
+    print("ROM driver check: " + json.dumps(abi_report["rom_drivers"]))
     (out / "kmi-report.json").write_text(json.dumps(abi_report, indent=2), encoding="utf-8")
     print("Frozen module ABI check: " + json.dumps(abi_report))
     copied = []
@@ -1117,6 +1148,7 @@ def main():
     ap.add_argument("--output",required=True)
     ap.add_argument("--brief",default="")
     ap.add_argument("--adaptation-report",default="")
+    ap.add_argument("--rom-module-abi",default="")
     ap.add_argument("--source-metadata",default="")
     ap.add_argument("--anykernel-template",default="")
     args=ap.parse_args()
