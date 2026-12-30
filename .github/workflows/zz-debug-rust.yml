@@ -1,36 +1,39 @@
-# Temporary: shows why Rust support is not detected on the runner. Delete with the branch.
-name: Debug Rust detection
+name: zz-debug-abi
+# Temporary probe: does Google's clang reproduce the frozen module ABI?
 on:
   push:
     branches: [debug/rust-available]
 permissions:
   contents: read
 jobs:
-  rust:
+  probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - name: Same packages as the builder
+      - uses: actions/checkout@v5
+      - name: Tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison build-essential clang cmake cpio curl device-tree-compiler dwarves flex libdw-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf lld llvm make ninja-build openssl pahole perl python3 rsync unzip zip zstd libelf-dev libncurses-dev libssl-dev
-      - name: Fetch only the config files of the provider's default branch
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flex bison libelf-dev libssl-dev libdw-dev bc clang lld llvm gcc-aarch64-linux-gnu pahole >/dev/null
+      - name: Google's untouched kernel base
+        run: |
+          git init -q "$RUNNER_TEMP/ack"
+          git -C "$RUNNER_TEMP/ack" fetch -q --depth=1 https://github.com/ZeroOne-OS/android_kernel_xiaomi_sm8735 e7bfa0cef142bfc8d0d7da32134301e3d6f80098
+          git -C "$RUNNER_TEMP/ack" checkout -q --detach FETCH_HEAD
+      - name: Google clang named by the tree
+        run: bash probe/android_clang.sh "$RUNNER_TEMP/ack" "$RUNNER_TEMP/android-clang"
+      - name: Rust toolchain
+        run: bash probe/kernel_rust_toolchain.sh "$RUNNER_TEMP/ack"
+      - name: Compile five files and compare CRCs
         run: |
           set -euo pipefail
-          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/ZeroOne-OS/android_kernel_xiaomi_sm8735.git "$RUNNER_TEMP/tree"
-          cd "$RUNNER_TEMP/tree"
-          git sparse-checkout set --no-cone '/*' '!/*/' 'Kconfig*' 'Makefile*' '/scripts/' '/arch/arm64/configs/' '/include/linux/compiler*.h' '/rust/Makefile'
-          git checkout -q
-          git log -1 --format='%H %s'
-      - name: Install the Rust toolchain (the builder's script)
-        run: bash scripts/kernel_rust_toolchain.sh "$RUNNER_TEMP/tree"
-      - name: Ask the kernel whether Rust is usable
-        run: |
-          cd "$RUNNER_TEMP/tree"
           export ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
-          echo "PATH=$PATH"
-          which clang rustc bindgen; clang --version | head -1; rustc -vV; bindgen --version || true
+          which clang ld.lld
+          clang --version | head -1
+          echo "LIBCLANG_PATH=${LIBCLANG_PATH:-unset}"
+          cd "$RUNNER_TEMP/ack"
           make -s O="$RUNNER_TEMP/out" gki_defconfig
-          grep -nE 'CONFIG_(RUST|RUSTC_VERSION|RUSTC_LLVM_VERSION|RUST_IS_AVAILABLE|HAVE_RUST|CC_VERSION_TEXT)\b' "$RUNNER_TEMP/out/.config" || true
-          make O="$RUNNER_TEMP/out" rustavailable || true
+          grep -E '^CONFIG_(RUST|GENDWARFKSYMS|CC_VERSION_TEXT)=' "$RUNNER_TEMP/out/.config"
+          make -j"$(nproc)" O="$RUNNER_TEMP/out" prepare > "$RUNNER_TEMP/prepare.log" 2>&1 || { tail -60 "$RUNNER_TEMP/prepare.log"; exit 1; }
+          make -j"$(nproc)" O="$RUNNER_TEMP/out" block/bdev.o fs/buffer.o net/core/skbuff.o kernel/sched/core.o mm/slub.o > "$RUNNER_TEMP/objs.log" 2>&1 || { tail -60 "$RUNNER_TEMP/objs.log"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/probe/compare.py" "$RUNNER_TEMP/out" "$RUNNER_TEMP/ack"
