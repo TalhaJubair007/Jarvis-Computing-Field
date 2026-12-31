@@ -1,39 +1,21 @@
-name: zz-debug-abi
-# Temporary probe: does Google's clang reproduce the frozen module ABI?
+name: zz-debug-rom
+# Temporary probe: what did the ROM's kernel build with, and which CRCs do its drivers expect?
 on:
   push:
     branches: [debug/rust-available]
 permissions:
   contents: read
+  actions: read
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - name: Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq flex bison libelf-dev libssl-dev libdw-dev bc clang lld llvm gcc-aarch64-linux-gnu pahole >/dev/null
-      - name: Google's untouched kernel base
-        run: |
-          git init -q "$RUNNER_TEMP/ack"
-          git -C "$RUNNER_TEMP/ack" fetch -q --depth=1 https://github.com/ZeroOne-OS/android_kernel_xiaomi_sm8735 e7bfa0cef142bfc8d0d7da32134301e3d6f80098
-          git -C "$RUNNER_TEMP/ack" checkout -q --detach FETCH_HEAD
-      - name: Google clang named by the tree
-        run: bash probe/android_clang.sh "$RUNNER_TEMP/ack" "$RUNNER_TEMP/android-clang"
-      - name: Rust toolchain
-        run: bash probe/kernel_rust_toolchain.sh "$RUNNER_TEMP/ack"
-      - name: Compile five files and compare CRCs
+      - name: Read the ROM evidence saved by run 155
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          export ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
-          which clang ld.lld
-          clang --version | head -1
-          echo "LIBCLANG_PATH=${LIBCLANG_PATH:-unset}"
-          cd "$RUNNER_TEMP/ack"
-          make -s O="$RUNNER_TEMP/out" gki_defconfig
-          grep -E '^CONFIG_(RUST|GENDWARFKSYMS|CC_VERSION_TEXT)=' "$RUNNER_TEMP/out/.config"
-          make -j"$(nproc)" O="$RUNNER_TEMP/out" prepare > "$RUNNER_TEMP/prepare.log" 2>&1 || { tail -60 "$RUNNER_TEMP/prepare.log"; exit 1; }
-          make -j"$(nproc)" O="$RUNNER_TEMP/out" block/bdev.o fs/buffer.o net/core/skbuff.o kernel/sched/core.o mm/slub.o > "$RUNNER_TEMP/objs.log" 2>&1 || { tail -60 "$RUNNER_TEMP/objs.log"; exit 1; }
-          python3 "$GITHUB_WORKSPACE/probe/compare.py" "$RUNNER_TEMP/out" "$RUNNER_TEMP/ack"
+          gh run download 52858096848 --repo "$GITHUB_REPOSITORY" --name jarvis-source-inspection-155 --dir "$RUNNER_TEMP/evidence"
+          python3 -I "$GITHUB_WORKSPACE/probe/rom_kernel.py" "$RUNNER_TEMP/evidence"
