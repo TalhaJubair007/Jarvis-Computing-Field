@@ -338,6 +338,10 @@ def kernel_evidence(kernel: Path, report_dir: Path) -> dict:
         "build_markers": build_tags,
         "ikconfig_found": False,
     }
+    # Android clang releases name their revision in the banner: "based on r596125".
+    revision = re.search(r"Linux version [^\x00\n]*?based on (r\d+[a-z]?)\)[^\x00\n]*?clang version", text)
+    if revision:
+        result["compiler_revision"] = revision.group(1)
     marker = data.find(b"IKCFG_ST")
     if marker >= 0:
         end = data.find(b"IKCFG_ED", marker + 8)

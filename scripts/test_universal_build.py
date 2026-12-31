@@ -179,6 +179,105 @@ def test_built_kernel_is_checked_against_the_rom_drivers():
         assert build.compare_rom_modules(out / "absent.json", out)["status"] == "not-compared"
 
 
+def test_rom_kernel_names_its_compiler():
+    import rom_dissection
+    with tempfile.TemporaryDirectory() as temp:
+        kernel, reports = Path(temp) / "Image", Path(temp) / "reports"
+        for banner, expected in (
+            (b"(Android (15071444, +pgo, +bolt, +lto, +mlgo, based on r596125) clang version 22.0.2, LLD 22.0.2)", "r596125"),
+            (b"(Android (11368308, +pgo, based on r510928b) clang version 18.0.0, LLD 18.0.0)", "r510928b"),
+            (b"(Ubuntu clang version 18.1.3, Ubuntu LLD 18.1.3)", None),
+        ):
+            kernel.write_bytes(b"\0\0Linux version 6.6.1-x (a@b) " + banner + b" #1 SMP\n\0")
+            assert rom_dissection.kernel_evidence(kernel, reports).get("compiler_revision") == expected, banner
+
+
+def test_the_compiler_that_built_the_rom_kernel_is_fetched():
+    script = Path(__file__).resolve().parent / "rom_compiler.py"
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        remote = root / "remote"
+
+        def git(*words):
+            subprocess.run(["git", "-C", str(remote), "-c", "user.name=t", "-c", "user.email=t@t", *words],
+                           check=True, capture_output=True)
+
+        def commit(revision):
+            clang = remote / ("clang-" + revision) / "bin/clang"
+            clang.parent.mkdir(parents=True)
+            clang.write_text("#!/bin/sh\necho 'Android clang version 22.0.2'\n")
+            clang.chmod(0o755)
+            git("add", "-A")
+            git("commit", "-qm", revision)
+
+        remote.mkdir()
+        git("init", "-q", "-b", "main")
+        git("config", "uploadpack.allowFilter", "true")
+        commit("r111")
+        git("checkout", "-q", "--orphan", "main-kernel")
+        git("rm", "-rqf", ".")
+        commit("r998")
+        commit("r999")
+
+        def run(report, name):
+            paths = root / (name + ".path"), root / (name + ".env")
+            report_file = root / (name + ".json")
+            if report is not None:
+                report_file.write_text(json.dumps(report))
+            env = dict(os.environ, GITHUB_PATH=str(paths[0]), GITHUB_ENV=str(paths[1]))
+            done = subprocess.run([sys.executable, "-B", str(script), "--report", str(report_file),
+                                   "--dest", str(root / name), "--remote", "file://" + str(remote)],
+                                  env=env, capture_output=True, text=True)
+            return done, [p.read_text() if p.exists() else "" for p in paths]
+
+        done, (path, env) = run({"kernel_candidates": [{"compiler_revision": "r999"}, {}]}, "found")
+        folder = root / "found/clang-r999"
+        assert done.returncode == 0, done.stderr
+        assert path == str(folder / "bin") + "\n" and env == "JARVIS_CLANG_DIR=" + str(folder) + "\n", (path, env)
+        assert not (root / "found/clang-r998").exists()
+        # A revision kept only on another branch is still found.
+        done, (path, _) = run({"kernel_candidates": [{"compiler_revision": "r111"}]}, "older")
+        assert done.returncode == 0 and path.endswith("clang-r111/bin\n"), (done.stderr, path)
+        # Without a ROM, or a ROM not built with Android clang, the system compiler stays.
+        for report, name in ((None, "none"), ({"kernel_candidates": [{}]}, "gcc")):
+            done, written = run(report, name)
+            assert done.returncode == 0 and written == ["", ""], (name, done.stderr, written)
+        # Never fall back silently when the ROM's compiler is known but cannot be had.
+        done, written = run({"kernel_candidates": [{"compiler_revision": "r12345"}]}, "absent")
+        assert done.returncode != 0 and "r12345" in done.stderr and written == ["", ""], done.stderr
+
+
+def test_rust_bindings_use_the_rom_compiler_library_when_it_works():
+    script = Path(__file__).resolve().parent / "kernel_rust_toolchain.sh"
+    for libclang, record, bindgen, uses_library in (
+        ("22.0.2", "x: i32", "0.72.1", True),
+        ("22.0.2", "_address: u8", "0.72.1", False),
+        ("18.0.0", "x: i32", "0.65.1", True),
+    ):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tree, tools, clang = root / "tree", root / "bin", root / "clang-r1"
+            (tree / "arch/arm64/configs").mkdir(parents=True)
+            (tree / "scripts").mkdir()
+            (clang / "lib").mkdir(parents=True)
+            tools.mkdir()
+            (clang / "AndroidVersion.txt").write_text(libclang + "\nbased on r1\n")
+            (tree / "arch/arm64/configs/gki_defconfig").write_text("CONFIG_RUST=y\n")
+            (tree / "build.config.constants").write_text("RUSTC_VERSION=1.83.0\n")
+            (tree / "scripts/min-tool-version.sh").write_text("echo 0.65.1\n")
+            stubs = {"rustup": "exit 0", "cargo": 'echo "cargo $*" >> "' + str(root / "calls") + '"',
+                     "bindgen": "echo 'pub struct probe_b { pub " + record + " }'"}
+            for name, body in stubs.items():
+                (tools / name).write_text("#!/bin/sh\n" + body + "\n")
+                (tools / name).chmod(0o755)
+            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                       GITHUB_ENV=str(root / "env"), JARVIS_CLANG_DIR=str(clang))
+            subprocess.run(["bash", str(script), str(tree)], env=env, check=True, capture_output=True)
+            assert "install bindgen-cli --version " + bindgen + " " in (root / "calls").read_text()
+            written = (root / "env").read_text()
+            assert (("LIBCLANG_PATH=" + str(clang / "lib")) in written) is uses_library, (libclang, record, written)
+
+
 if __name__ == "__main__":
     test_workflow_target_input_does_not_reach_make()
     test_device_profile_settings_reach_make()
@@ -187,4 +286,7 @@ if __name__ == "__main__":
     test_built_kernel_is_compared_with_the_frozen_module_abi()
     test_config_fragments_follow_the_rom_board_file()
     test_built_kernel_is_checked_against_the_rom_drivers()
+    test_rom_kernel_names_its_compiler()
+    test_the_compiler_that_built_the_rom_kernel_is_fetched()
+    test_rust_bindings_use_the_rom_compiler_library_when_it_works()
     print("Universal builder environment tests passed.")

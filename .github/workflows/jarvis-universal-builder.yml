@@ -954,6 +954,13 @@ jobs:
           if [[ "$SOURCE_MODE" != "source" && "$TASK" == "kpm" && -z "$TARGET" ]]; then TARGET="kpms/demo-hello"; fi
           echo "JARVIS_TARGET=$TARGET" >> "$GITHUB_ENV"
 
+      - name: Use the compiler that built the ROM's kernel
+        if: needs.prepare.outputs.detected_task == 'kernel' && steps.restore_kernel.outputs.source_ready == 'true' && inputs.mode != 'inspect'
+        run: |
+          python3 scripts/rom_compiler.py \
+            --report "$RUNNER_TEMP/prepared/prep-reports/rom-dissection-report.json" \
+            --dest "$RUNNER_TEMP/rom-clang"
+
       - name: Install the Rust toolchain this kernel asks for
         if: needs.prepare.outputs.detected_task == 'kernel' && steps.restore_kernel.outputs.source_ready == 'true' && inputs.mode != 'inspect'
         run: bash scripts/kernel_rust_toolchain.sh "$RUNNER_TEMP/source"
