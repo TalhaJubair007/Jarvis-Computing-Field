@@ -31,6 +31,8 @@ jobs:
         run: python scripts/test_source_download.py
       - name: Test the kernel build environment
         run: python scripts/test_universal_build.py
+      - name: Test which SUSFS the GKI builder gives each root
+        run: python scripts/test_gki_susfs_resolve.py
       - name: Validate KernelSU-Next SUSFS compatibility commit handoff and patch application
         run: python scripts/test_susfs_compatibility.py
       - name: Live preflight of actual KernelSU-Next SUSFS manager patches
