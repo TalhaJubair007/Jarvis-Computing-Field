@@ -87,6 +87,49 @@ def makefile_version(encoded_content: str) -> tuple[int, int, int] | None:
     return values["VERSION"], values["PATCHLEVEL"], values["SUBLEVEL"]
 
 
+def branch_version(full_name: str, branch: str, token: str = "") -> tuple[int, int, int] | None:
+    try:
+        contents = api_json(
+            f"{API}/repos/{full_name}/contents/Makefile?ref={urllib.parse.quote(branch, safe='')}", token)
+        return makefile_version(str(contents.get("content", "")))
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, AttributeError):
+        return None
+
+
+def branch_head(full_name: str, branch: str, token: str = "") -> str:
+    # A branch name is still a valid clone ref when branch metadata is unavailable.
+    try:
+        info = api_json(f"{API}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}", token)
+        return str((info.get("commit") or {}).get("sha") or "")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, AttributeError):
+        return ""
+
+
+def rom_series_branch(full_name: str, default_branch: str, rom_versions: list[tuple[int, int, int]],
+                      token: str = "") -> tuple[str, tuple[int, int, int] | None]:
+    """Pick the branch carrying the kernel series the ROM runs: the default one when it fits."""
+    version = branch_version(full_name, default_branch, token)
+    wanted = {value[:2] for value in rom_versions}
+    if not wanted or (version and version[:2] in wanted):
+        return default_branch, version
+    try:
+        listed = api_json(f"{API}/repos/{full_name}/branches?per_page=100", token)
+        names = [str(item.get("name") or "") for item in listed]
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, AttributeError, TypeError):
+        return default_branch, version
+    series = {f"{major}.{minor}" for major, minor in wanted}
+    names.sort(key=lambda name: not any(item in name for item in series))
+    matches = []
+    for name in [item for item in names if item and item != default_branch][:30]:
+        candidate = branch_version(full_name, name, token)
+        if candidate and candidate[:2] in wanted:
+            matches.append((candidate in rom_versions, candidate, name))
+    if not matches:
+        return default_branch, version
+    _, version, branch = max(matches)
+    return branch, version
+
+
 def resolve_source(org: str, releases: list[str], device: str = "", token: str = "",
                    preferred_repository: str = "") -> dict:
     """Resolve an exact ROM Git suffix; otherwise use the live device-repo head."""
@@ -111,6 +154,8 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
                     "resolution": "default-branch-api-unavailable",
                     "auto_build_allowed": True,
                     "source_org": org,
+                    "rom_kernel_versions": [".".join(map(str, value)) for value in
+                                            filter(None, map(parse_kernel_version, releases))],
                     "reason": "GitHub metadata lookup was unavailable. Jarvis will clone the configured device repository's live default branch instead of blocking on missing ROM kernel data.",
                 },
                 "warnings": [f"Live repository metadata lookup failed: {str(exc)[:400]}. Git clone will resolve the default branch."],
@@ -150,31 +195,21 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
     if preferred_repository and len(repositories) == 1:
         repository = repositories[0]
         full_name = repository.get("full_name") or preferred_repository
-        branch = str(repository.get("default_branch") or "")
-        if branch:
-            head_sha = ""
-            try:
-                branch_info = api_json(
-                    f"{API}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}",
-                    token,
-                )
-                head_sha = str((branch_info.get("commit") or {}).get("sha") or "")
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
-                pass
-            version = None
-            try:
-                contents = api_json(
-                    f"{API}/repos/{full_name}/contents/Makefile?ref={urllib.parse.quote(branch, safe='')}",
-                    token,
-                )
-                version = makefile_version(str(contents.get("content", "")))
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
-                pass
+        default_branch = str(repository.get("default_branch") or "")
+        if default_branch:
             rom_versions = [parse_kernel_version(release) for release in releases]
             rom_versions = [value for value in rom_versions if value]
+            branch, version = rom_series_branch(full_name, default_branch, rom_versions, token)
+            head_sha = branch_head(full_name, branch, token)
             mismatch = bool(version and rom_versions and version not in rom_versions)
             exact_matches = sorted({item["commit"] for item in exact})
-            if mismatch:
+            switched = branch != default_branch
+            if switched:
+                warning = (
+                    f"ROM kernel version(s) {rom_versions} are not the series on the default branch {default_branch}. "
+                    f"Branch {branch} (Makefile {version}) is selected to match the ROM."
+                )
+            elif mismatch:
                 warning = (
                     f"ROM kernel version(s) {rom_versions} differ from the live ZeroOne-OS branch Makefile {version}. "
                     "The current provider branch is selected anyway; boot/module compatibility is reported for review."
@@ -188,18 +223,19 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
                 "repository_name": full_name,
                 "ref": head_sha or branch,
                 "commit": head_sha,
+                "branch": branch,
                 "profile": "device-profile",
-                "match": "device-profile-current-default-branch",
+                "match": "device-profile-rom-series-branch" if switched else "device-profile-current-default-branch",
                 "confidence": "high",
-                "resolution": "live-default-branch-preferred",
+                "resolution": "live-rom-series-branch" if switched else "live-default-branch-preferred",
                 "auto_build_allowed": True,
                 "provider_kernel_version": ".".join(map(str, version)) if version else None,
                 "rom_kernel_versions": [".".join(map(str, value)) for value in rom_versions],
                 "version_mismatch": mismatch,
                 "rom_fingerprint_matches": exact_matches,
                 "source_org": org,
-                "default_branch": branch,
-                "default_branch_head": head_sha or None,
+                "default_branch": default_branch,
+                "default_branch_head": head_sha if head_sha and not switched else None,
                 "reason": warning,
             }
             return {
@@ -243,31 +279,18 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
     if len(repositories) == 1:
         repository = repositories[0]
         full_name = repository.get("full_name") or f"{org}/{repository.get('name','')}"
-        branch = str(repository.get("default_branch") or "")
-        if branch:
-            head_sha = ""
-            try:
-                branch_info = api_json(
-                    f"{API}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}",
-                    token,
-                )
-                head_sha = str((branch_info.get("commit") or {}).get("sha") or "")
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
-                # A branch name is still a valid clone ref when branch metadata is unavailable.
-                head_sha = ""
-            version = None
-            try:
-                contents = api_json(
-                    f"{API}/repos/{full_name}/contents/Makefile?ref={urllib.parse.quote(branch, safe='')}",
-                    token,
-                )
-                version = makefile_version(str(contents.get("content", "")))
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
-                pass
+        default_branch = str(repository.get("default_branch") or "")
+        if default_branch:
             rom_versions = [parse_kernel_version(release) for release in releases]
             rom_versions = [value for value in rom_versions if value]
+            branch, version = rom_series_branch(full_name, default_branch, rom_versions, token)
+            head_sha = branch_head(full_name, branch, token)
             mismatch = bool(version and rom_versions and version not in rom_versions)
+            switched = branch != default_branch
             warning = (
+                f"ROM kernel version(s) {rom_versions} are not the series on the default branch {default_branch}. "
+                f"Branch {branch} (Makefile {version}) is selected to match the ROM."
+                if switched else
                 f"ROM kernel version(s) {rom_versions} differ from the current provider branch Makefile {version}. "
                 "Compilation is allowed, but boot/module compatibility must be reviewed."
                 if mismatch else
@@ -278,8 +301,9 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
                 "repository_name": full_name,
                 "ref": head_sha or branch,
                 "commit": head_sha,
+                "branch": branch,
                 "profile": "device-profile" if preferred_repository else "dynamic-source-org",
-                "match": "single-repository-default-branch",
+                "match": "single-repository-rom-series-branch" if switched else "single-repository-default-branch",
                 "confidence": "medium",
                 "resolution": "latest-branch-fallback",
                 "auto_build_allowed": True,
@@ -287,7 +311,7 @@ def resolve_source(org: str, releases: list[str], device: str = "", token: str =
                 "rom_kernel_versions": [".".join(map(str, value)) for value in rom_versions],
                 "version_mismatch": mismatch,
                 "source_org": org,
-                "default_branch_head": head_sha or None,
+                "default_branch_head": head_sha if head_sha and not switched else None,
                 "reason": warning,
             }
             return {
@@ -359,6 +383,8 @@ def main() -> int:
                 "resolution": "default-branch-api-unavailable",
                 "auto_build_allowed": True,
                 "source_org": org,
+                "rom_kernel_versions": [".".join(map(str, value)) for value in
+                                        filter(None, map(parse_kernel_version, releases))],
                 "reason": "Live source discovery failed; attempt the configured device repository's current default branch. ROM kernel version or fingerprint mismatch is not a compile blocker.",
             }
         result = {

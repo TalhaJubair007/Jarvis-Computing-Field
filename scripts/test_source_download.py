@@ -9,6 +9,7 @@ from unittest.mock import patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discover_kernel_source as discover
 import fetch_source as fetch
 import restore_kernel_source as restore
 
@@ -420,6 +421,82 @@ def test_download_page_with_a_rom_and_its_images_takes_the_rom():
     fetch.SOURCEFORGE_RELEASE_SELECTION = {}
 
 
+def _maker_api(branches, default):
+    """Fake GitHub API for one kernel repository: {branch: (sha, "x.y.z")}."""
+    import base64, urllib.error, urllib.parse
+
+    def api_json(url, token=""):
+        path = url.split("api.github.com", 1)[1]
+        root = "/repos/Maker/kernel"
+        if path == root:
+            return {"full_name": "Maker/kernel", "default_branch": default}
+        if path.startswith(root + "/branches?"):
+            return [{"name": name, "commit": {"sha": sha}} for name, (sha, _) in branches.items()]
+        if path.startswith(root + "/branches/"):
+            name = urllib.parse.unquote(path[len(root + "/branches/"):])
+            return {"commit": {"sha": branches[name][0]}}
+        if path.startswith(root + "/contents/Makefile?ref="):
+            version, patch_level, sub = branches[urllib.parse.unquote(path.split("ref=", 1)[1])][1].split(".")
+            makefile = f"VERSION = {version}\nPATCHLEVEL = {patch_level}\nSUBLEVEL = {sub}\n"
+            return {"content": base64.b64encode(makefile.encode()).decode()}
+        raise urllib.error.HTTPError(url, 404, "not found", None, None)
+
+    return api_json
+
+
+MAKER_BRANCHES = {"6.12.y": ("a" * 40, "6.12.123"), "7.3.y": ("b" * 40, "7.3.6"), "sm8735-17": ("c" * 40, "6.6.118")}
+
+
+def test_discovery_takes_the_branch_that_matches_the_rom_kernel():
+    with patch.object(discover, "api_json", side_effect=_maker_api(MAKER_BRANCHES, "6.12.y")):
+        chosen = discover.resolve_source("Maker", ["7.3.6-android18-0-ZeroKernel"],
+                                         preferred_repository="Maker/kernel")["recommended_source"]
+    assert chosen["ref"] == "b" * 40, chosen
+    assert chosen["provider_kernel_version"] == "7.3.6" and chosen["version_mismatch"] is False, chosen
+
+
+def test_discovery_keeps_the_default_branch_when_it_matches_the_rom():
+    for releases in (["6.12.120-android16-5"], []):
+        with patch.object(discover, "api_json", side_effect=_maker_api(MAKER_BRANCHES, "6.12.y")):
+            chosen = discover.resolve_source("Maker", releases,
+                                             preferred_repository="Maker/kernel")["recommended_source"]
+        assert chosen["ref"] == "a" * 40, (releases, chosen)
+
+
+def _restore_rom_build(makefile_series, source_ref):
+    import json, subprocess
+
+    def fake_fetch(command, **_):
+        dest = Path(command[command.index("--dest") + 1])
+        (dest / "arch/arm64/configs").mkdir(parents=True)
+        version, patch_level = makefile_series.split(".")
+        (dest / "Makefile").write_text(f"VERSION = {version}\nPATCHLEVEL = {patch_level}\nSUBLEVEL = 1\n")
+        Path(command[command.index("--metadata") + 1]).write_text(json.dumps({"source_kind": "git"}))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        meta = work / "meta.json"
+        meta.write_text(json.dumps({"source_kind": "rom-package", "source_discovery": {
+            "repository": "https://github.com/Maker/kernel.git", "ref": "d" * 40,
+            "rom_kernel_versions": ["7.3.6"]}}))
+        argv = ["restore", "--metadata", str(meta), "--source-ref", source_ref, "--device", "onyx",
+                "--fetch-script", str(Path(__file__).resolve().parent / "fetch_source.py"),
+                "--output", str(work / "src"), "--checkout-metadata", str(work / "checkout.json"),
+                "--report", str(work / "report.json")]
+        with patch.object(restore.subprocess, "run", side_effect=fake_fetch), patch.object(sys, "argv", argv):
+            code = restore.main()
+        return code, json.loads(meta.read_text())
+
+
+def test_restore_refuses_a_kernel_series_the_rom_does_not_run():
+    code, meta = _restore_rom_build("6.12", "")
+    assert code != 0 and meta["kernel_source_ready"] is False, (code, meta)
+    assert _restore_rom_build("7.3", "")[0] == 0
+    # A branch or commit the user typed is their own choice.
+    assert _restore_rom_build("6.12", "my-branch")[0] == 0
+
+
 if __name__ == "__main__":
 
     test_archive_extraction_emits_progress_and_respects_safe_paths()
@@ -437,4 +514,7 @@ if __name__ == "__main__":
     test_zeroone_track_rejects_ambiguous_latest_builds()
     test_typed_source_ref_wins_for_rom_links()
     test_download_page_with_a_rom_and_its_images_takes_the_rom()
+    test_discovery_takes_the_branch_that_matches_the_rom_kernel()
+    test_discovery_keeps_the_default_branch_when_it_matches_the_rom()
+    test_restore_refuses_a_kernel_series_the_rom_does_not_run()
     print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
