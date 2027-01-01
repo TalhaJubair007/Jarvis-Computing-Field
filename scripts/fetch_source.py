@@ -613,7 +613,7 @@ def _release_version_key(value: str) -> tuple[int, ...]:
     return parts
 
 
-def resolve_latest_zeroone_release(files: list[dict], requested_path: str) -> dict:
+def resolve_latest_zeroone_release(files: list[dict], requested_path: str, provider: str = "SourceForge") -> dict:
     """Pick the newest ZeroOne Onyx ROM release across version/date folders.
 
     Selection order is ROM version, embedded build date, then SourceForge RSS
@@ -711,7 +711,7 @@ def resolve_latest_zeroone_release(files: list[dict], requested_path: str) -> di
         die("The selected ZeroOne ROM has ambiguous matching boot images; no image was guessed: " + details)
 
     SOURCEFORGE_RELEASE_SELECTION = {
-        "provider": "SourceForge",
+        "provider": provider,
         "rom_family": "ZeroOne",
         "device": "onyx",
         "rom_version": "v" + best["version"],
@@ -1469,6 +1469,27 @@ class PageLinks(HTMLParser):
             self.current=None
 
 
+def zeroone_release_on_page(links: list[dict], page_url: str) -> str:
+    """Pick the full ZeroOne package from a page that also links its own images.
+
+    The images are parts of the package, and only the package carries the ROM's
+    drivers. Returns "" when the page links no ZeroOne package.
+    """
+    files=[]
+    for item in links:
+        raw=urllib.parse.urljoin(page_url,item.get("href",""))
+        try: parsed=check_public_url(raw)
+        except SystemExit: continue
+        path=urllib.parse.unquote(parsed.path)
+        files.append({"name":path.rsplit("/",1)[-1],"path":"/"+(parsed.hostname or "")+path,"url":raw,"pub_date":""})
+    if not any(re.match(r"ZeroOne[-_]v[\d.]+[-_]20\d{6}[-_]onyx[-_]official.*\.zip$",f["name"],re.I) for f in files):
+        return ""
+    unique=list({f["url"]:f for f in files}.values())
+    release=resolve_latest_zeroone_release(unique,"",provider=urllib.parse.urlsplit(page_url).hostname or "")
+    print("Download page release selected "+release["rom_version"]+" build "+release["build_date"]+": "+release["package_name"])
+    return release["package_url"]
+
+
 def resolve_public_download_page(url: str, purpose: str) -> str:
     """Resolve public release/forum/chat pages to their strongest direct asset link."""
     try:
@@ -1487,6 +1508,9 @@ def resolve_public_download_page(url: str, purpose: str) -> str:
     parser=PageLinks()
     try: parser.feed(html)
     except Exception: pass
+    if purpose=="kernel":
+        release=zeroone_release_on_page(parser.links,page_url)
+        if release: return release
     candidates=[]
     social_hosts={"t.me","www.t.me","telegram.me","www.telegram.me","web.telegram.org"}
     forum_hosts={"xdaforums.com","www.xdaforums.com"}

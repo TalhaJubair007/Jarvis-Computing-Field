@@ -391,6 +391,35 @@ def test_typed_source_ref_wins_for_rom_links():
         "https://github.com/example/kernel.git", "default-head")
 
 
+def test_download_page_with_a_rom_and_its_images_takes_the_rom():
+    import urllib.parse
+    base = "https://cdn.example.org/onyx/17/20261231/"
+    package = base + "ZeroOne-v17-20261231-onyx-OFFICIAL-311274770c.zip"
+    names = ["boot-20261231.img", "dtbo-20261231.img", "init_boot-20261231.img", "vendor_boot-20261231.img",
+             "recovery-20261231.img", "init_boot-ksun-v3.4.2-20261231.img"]
+    html = ('<!doctype html><html><body><a href="%s">ROM</a>' % package
+            + "".join('<a href="%s">Kernel %s</a>' % (base + name, name) for name in names)
+            + '<a href="#install">How to install</a></body></html>').encode()
+    page = "https://zerooneos.example.org/download/onyx/"
+    response = FakeResponse(html, page, 200, {"Content-Type": "text/html"})
+
+    def check(url):
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.fragment:
+            raise SystemExit(2)
+        return parsed
+
+    fetch.SOURCEFORGE_RELEASE_SELECTION = {}
+    with (patch.object(fetch, "check_public_url", side_effect=check),
+          patch.object(fetch, "open_url", return_value=response)):
+        chosen = fetch.resolve_public_download_page(page, "kernel")
+    assert chosen == package, chosen
+    paired = {item["role"]: item["url"] for item in fetch.SOURCEFORGE_RELEASE_SELECTION["matching_reference_assets"]}
+    assert paired == {"boot": base + "boot-20261231.img", "init_boot": base + "init_boot-20261231.img"}, paired
+    assert fetch.SOURCEFORGE_RELEASE_SELECTION["provider"] == "zerooneos.example.org"
+    fetch.SOURCEFORGE_RELEASE_SELECTION = {}
+
+
 if __name__ == "__main__":
 
     test_archive_extraction_emits_progress_and_respects_safe_paths()
@@ -407,4 +436,5 @@ if __name__ == "__main__":
     test_zeroone_release_takes_the_stock_boot_images_over_patched_variants()
     test_zeroone_track_rejects_ambiguous_latest_builds()
     test_typed_source_ref_wins_for_rom_links()
+    test_download_page_with_a_rom_and_its_images_takes_the_rom()
     print("Source download regression tests passed: resumable transfer, safe redirect, and dynamic ZeroOne release selection.")
