@@ -242,6 +242,25 @@ def sync_history_branch(repo_path: Path, remote: str, branch: str) -> dict:
             "ref":ref,"commit":run(["git","-C",str(repo_path),"rev-parse",ref],timeout=30).stdout.strip()}
 
 
+KERNEL_BUILD_PATHS=("kernel/","uapi/")
+
+
+def susfs_fork_problem(comparison: dict) -> str:
+    """Return why the SUSFS fork cannot be used, or "" when it is current enough."""
+    if comparison.get("status") not in {"ahead","diverged"} or comparison.get("ahead_by",0)<1:
+        return "it carries no SUSFS-specific commits on top of official dev"
+    if not all(re.fullmatch(r"[0-9a-fA-F]{40}",str(comparison.get(key) or ""))
+               for key in ("merge_base","latest_upstream_head","fork_head")):
+        return "GitHub returned no valid merge base and branch heads"
+    if comparison.get("behind_by",0):
+        if not comparison.get("missing_upstream_files_known"):
+            return "it is behind official dev and the changed files could not be verified"
+        missing=comparison.get("missing_upstream_kernel_files") or []
+        if missing:
+            return "it lacks official dev changes to kernel code: "+", ".join(missing[:10])
+    return ""
+
+
 def inspect_susfs_next_fork(compare_url: str, fork_api: str, fork_branch: str) -> dict:
     """Compare the SUSFS fork with upstream and resolve its HEAD from the branch API.
 
@@ -277,12 +296,31 @@ def inspect_susfs_next_fork(compare_url: str, fork_api: str, fork_branch: str) -
             "Retry the comparison so the fork HEAD and ahead/behind counts refer to the same revision."
         )
 
+    behind_by=int(comparison.get("behind_by",0) or 0)
+    # Upstream commits the fork lacks only matter when they touch what gets
+    # compiled into the kernel. Manager-app or documentation commits do not.
+    missing_kernel_files=[]
+    missing_files_known=True
+    if behind_by:
+        prefix,spec=compare_url.split("/compare/",1)
+        base_ref,head_ref=spec.split("...",1)
+        upstream_only=read_json_url(prefix+"/compare/"+head_ref+"..."+base_ref,5*1024*1024)
+        files=upstream_only.get("files")
+        # GitHub caps the file list at 300, so a full list may be incomplete.
+        missing_files_known=isinstance(files,list) and len(files)<300
+        for item in files if isinstance(files,list) else []:
+            for name in (item.get("filename"),item.get("previous_filename")):
+                if str(name or "").startswith(KERNEL_BUILD_PATHS):
+                    missing_kernel_files.append(str(name))
+
     return {
+        "missing_upstream_kernel_files":missing_kernel_files,
+        "missing_upstream_files_known":missing_files_known,
         "upstream":"https://github.com/KernelSU-Next/KernelSU-Next/tree/dev",
         "fork":"https://github.com/pershoot/KernelSU-Next/tree/"+fork_branch,
         "status":comparison.get("status",""),
         "ahead_by":int(comparison.get("ahead_by",0) or 0),
-        "behind_by":int(comparison.get("behind_by",0) or 0),
+        "behind_by":behind_by,
         "merge_base":merge_base_record.get("sha",""),
         "latest_upstream_head":base_record.get("sha",""),
         "fork_head":fork_head,
@@ -1481,21 +1519,19 @@ def main():
                 )
             except Exception as exc:
                 die("Could not compare the SUSFS-enabled KernelSU Next fork with the official current dev branch: "+str(exc))
-            comparison_refs_valid=all(
-                re.fullmatch(r"[0-9a-fA-F]{40}",str(susfs_fork_comparison.get(key) or "")) is not None
-                for key in ("merge_base","latest_upstream_head","fork_head")
-            )
-            if (susfs_fork_comparison["status"]!="ahead"
-                    or susfs_fork_comparison["ahead_by"]<1
-                    or susfs_fork_comparison["behind_by"]!=0
-                    or not comparison_refs_valid):
+            problem=susfs_fork_problem(susfs_fork_comparison)
+            if problem:
                 die(
-                    "The SUSFS-enabled KernelSU Next fork must contain SUSFS-specific commits, "
-                    "be fully caught up with official dev, and have a valid Git merge base. "
-                    "Comparison: "+json.dumps(susfs_fork_comparison,sort_keys=True)+
+                    "The SUSFS-enabled KernelSU Next fork cannot be used: "+problem+
+                    ". Comparison: "+json.dumps(susfs_fork_comparison,sort_keys=True)+
                     ". No older manager source was substituted."
                 )
-            report["notes"].append("Kernel source uses the SUSFS-enabled KernelSU Next fork because official dev does not expose CONFIG_KSU_SUSFS. The fork is "+str(susfs_fork_comparison["ahead_by"])+" commits ahead and zero commits behind current official dev; the Normal/Spoofed manager APK is still resolved independently from the user's Telegram CI channel.")
+            report["notes"].append(
+                "Kernel source uses the SUSFS-enabled KernelSU Next fork because official dev does not expose CONFIG_KSU_SUSFS. "
+                "The fork is "+str(susfs_fork_comparison["ahead_by"])+" commits ahead of and "
+                +str(susfs_fork_comparison["behind_by"])+" behind current official dev"
+                +(" (none of the missing commits touch kernel code)" if susfs_fork_comparison["behind_by"] else "")
+                +"; the Normal/Spoofed manager APK is still resolved independently from the user's Telegram CI channel.")
         if sync_repo_url!=repo_url:
             repo_path=source/".jarvis-root-managers"/(selected+"-susfs")
         elif existing["manager"]==selected and existing.get("git_root"):

@@ -74,9 +74,10 @@ def resolve_source_selection(
     discovered_ref = str(discovery.get("ref") or "").strip()
 
     if kind in BINARY_INPUT_KINDS:
-        # A ROM ZIP or boot.img URL is never the kernel source URL.
+        # A ROM ZIP or boot.img URL is never the kernel source URL, but a
+        # branch or commit the user typed still picks what gets checked out.
         source_url = discovered_url or profile_repository(profile_file, device)
-        source_ref = discovered_ref
+        source_ref = explicit_source_ref.strip() or discovered_ref
     else:
         # Explicitly supplied source repositories/archives take precedence.
         source_url = explicit_source_url.strip() or discovered_url or str(original.get("source_url_redacted") or "").strip()
@@ -108,6 +109,18 @@ def has_kernel_build_layout(root: Path) -> bool:
     if any(path.is_file() for path in kleaf_markers):
         return True
     return False
+
+
+def checkout_kernel_series(root: Path) -> str:
+    """Read "x.y" from the checked-out kernel's top Makefile."""
+    for makefile in (root / "Makefile", root / "common/Makefile", root / "kernel/Makefile", root / "aosp/Makefile"):
+        if not makefile.is_file():
+            continue
+        head = makefile.read_text(encoding="utf-8", errors="ignore")[:2000]
+        values = dict(re.findall(r"(?m)^(VERSION|PATCHLEVEL)\s*=\s*(\d+)", head))
+        if len(values) == 2:
+            return f"{values['VERSION']}.{values['PATCHLEVEL']}"
+    return ""
 
 
 def main() -> int:
@@ -237,6 +250,26 @@ def main() -> int:
             checkout[key] = original[key]
     checkout["primary_input_kind"] = original_kind
     kernel_source_ready = has_kernel_build_layout(output)
+    # A kernel of another series cannot replace the ROM's kernel, so stop here
+    # instead of spending a build on it. A typed source_ref is the user's choice.
+    rom_versions = [str(value) for value in discovery.get("rom_kernel_versions") or []]
+    rom_series = {".".join(value.split(".")[:2]) for value in rom_versions}
+    source_series = checkout_kernel_series(output)
+    if (original_kind in BINARY_INPUT_KINDS and not args.source_ref.strip()
+            and rom_series and source_series and source_series not in rom_series):
+        message = (
+            f"The ROM runs Linux {', '.join(rom_versions)} but the restored source is Linux {source_series}. "
+            "No branch matching the ROM's kernel was found, so nothing was built. "
+            "To build another branch on purpose, type it in source_ref."
+        )
+        report.update({"status": "kernel-series-mismatch", "kernel_source_ready": False, "warning": message})
+        original["kernel_source_ready"] = False
+        original["source_restore"] = report
+        metadata_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print("::error title=Wrong kernel series::" + message)
+        return 3
     checkout["kernel_source_ready"] = kernel_source_ready
     checkout["source_restore"] = {
         "status": "restored" if kernel_source_ready else "restored-no-kernel-build-layout",

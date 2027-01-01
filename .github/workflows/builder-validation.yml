@@ -29,6 +29,10 @@ jobs:
         run: python -m py_compile scripts/*.py
       - name: Validate single-pass and resumable source downloads
         run: python scripts/test_source_download.py
+      - name: Test the kernel build environment
+        run: python scripts/test_universal_build.py
+      - name: Test which SUSFS the GKI builder gives each root
+        run: python scripts/test_gki_susfs_resolve.py
       - name: Validate KernelSU-Next SUSFS compatibility commit handoff and patch application
         run: python scripts/test_susfs_compatibility.py
       - name: Live preflight of actual KernelSU-Next SUSFS manager patches
@@ -464,16 +468,20 @@ jobs:
             --manager kernelsu-next --version latest \
             --output "$RUNNER_TEMP/susfs-discovery.json"
           python - "$RUNNER_TEMP/susfs-discovery.json" <<'PY'
-          import json,sys
+          import json,re,sys
           d=json.load(open(sys.argv[1],encoding="utf-8"))
+          # Upstream publishes new releases at any time, so check that the pick
+          # agrees with itself instead of naming one release and commit.
+          pin=d["release_matrix_pin"]
           assert d["susfs_branch"]=="gki-android15-6.6",d
-          assert d["selected_version"]=="v2.4.0",d
-          assert d["release_matrix_pin"]["release_tag"]=="r23",d
-          assert d["primary_source"]["commit"]=="f98f08223bbf469cc0a1542166383d253557fc32",d
-          assert d["primary_source"]["header_version"]=="v2.4.0",d
+          assert re.fullmatch(r"r\d+",pin["release_tag"]),d
+          assert re.fullmatch(r"[0-9a-f]{40}",pin["commit"]),d
+          assert d["selected_version"]==pin["version"],d
+          assert d["primary_source"]["commit"]==pin["commit"],d
+          assert d["primary_source"]["header_version"]==d["selected_version"],d
           assert d["primary_source"]["kernel_patch_available"] is True,d
           assert d["compatibility_source"]["commit"],d
-          print("SUSFS v2.4.0 pinned to the Android 15/6.6 GitLab commit from GKI release r23.")
+          print("SUSFS",d["selected_version"],"pinned to the Android 15/6.6 commit from GKI release",pin["release_tag"])
           PY
       - name: Validate complete source snapshot preserves symlinks and hidden provider files
         run: |
@@ -499,16 +507,18 @@ jobs:
             --manager kernelsu-next --version latest \
             --output "$RUNNER_TEMP/susfs-discovery.json"
           python - "$RUNNER_TEMP/susfs-discovery.json" <<'PY'
-          import json,sys
+          import json,re,sys
           d=json.load(open(sys.argv[1],encoding="utf-8"))
+          pin=d["release_matrix_pin"]
           assert d["susfs_branch"]=="gki-android15-6.6",d
-          assert d["selected_version"]=="v2.4.0",d
-          assert d["release_matrix_pin"]["release_tag"]=="r23",d
-          assert d["primary_source"]["commit"]=="f98f08223bbf469cc0a1542166383d253557fc32",d
-          assert d["primary_source"]["header_version"]=="v2.4.0",d
+          assert re.fullmatch(r"r\d+",pin["release_tag"]),d
+          assert re.fullmatch(r"[0-9a-f]{40}",pin["commit"]),d
+          assert d["selected_version"]==pin["version"],d
+          assert d["primary_source"]["commit"]==pin["commit"],d
+          assert d["primary_source"]["header_version"]==d["selected_version"],d
           assert d["primary_source"]["kernel_patch_available"] is True,d
           assert d["compatibility_source"]["commit"],d
-          print("SUSFS v2.4.0 pinned from GKI release r23 to its exact GitLab source commit.")
+          print("SUSFS",d["selected_version"],"pinned from GKI release",pin["release_tag"],"to its exact GitLab source commit.")
           PY
       - name: Validate SUSFS fork HEAD resolution from GitHub branch API
         run: |

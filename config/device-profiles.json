@@ -28,7 +28,9 @@
       "build": {
         "system": "kbuild",
         "defconfig": "gki_defconfig",
+        "rom_board_config": "https://raw.githubusercontent.com/ZeroOne-OS/android_device_xiaomi_onyx/HEAD/BoardConfig.mk",
         "config_fragments": [
+          "arch/arm64/configs/vendor/sun_perf.config",
           "arch/arm64/configs/vendor/onyx_perf.config"
         ],
         "make_targets": [

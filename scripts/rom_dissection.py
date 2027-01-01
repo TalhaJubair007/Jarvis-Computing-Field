@@ -338,6 +338,10 @@ def kernel_evidence(kernel: Path, report_dir: Path) -> dict:
         "build_markers": build_tags,
         "ikconfig_found": False,
     }
+    # Android clang releases name their revision in the banner: "based on r596125".
+    revision = re.search(r"Linux version [^\x00\n]*?based on (r\d+[a-z]?)\)[^\x00\n]*?clang version", text)
+    if revision:
+        result["compiler_revision"] = revision.group(1)
     marker = data.find(b"IKCFG_ST")
     if marker >= 0:
         end = data.find(b"IKCFG_ED", marker + 8)
@@ -380,6 +384,83 @@ def inspect_modules(root: Path) -> dict:
                 item["vermagic"] = info.stdout.strip()
         modules.append(item)
     return {"count": len(modules), "modules": modules[:1000]}
+
+
+def elf_sections(data: bytes) -> tuple[dict[str, bytes], list[tuple[str, int]]]:
+    """Return the sections of a 64-bit little-endian ELF file, and its (symbol, section index) list."""
+    if data[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("Not a 64-bit little-endian ELF file.")
+    table, = struct.unpack_from("<Q", data, 0x28)
+    entry_size, count, names_index = struct.unpack_from("<HHH", data, 0x3A)
+    headers = [struct.unpack_from("<IIQQQQII", data, table + i * entry_size) for i in range(count)]
+
+    def body(header) -> bytes:
+        # SHT_NOBITS sections occupy no space in the file.
+        return b"" if header[1] == 8 else data[header[4]:header[4] + header[5]]
+
+    def text(blob: bytes, start: int) -> str:
+        return blob[start:blob.index(b"\0", start)].decode("utf-8", errors="replace")
+
+    names = body(headers[names_index])
+    sections = {text(names, header[0]): body(header) for header in headers}
+    symbols = []
+    for header in headers:
+        if header[1] != 2:  # SHT_SYMTAB
+            continue
+        strings, entries = body(headers[header[6]]), body(header)
+        for offset in range(0, len(entries) - 23, 24):
+            name, _, _, section_index = struct.unpack_from("<IBBH", entries, offset)
+            symbols.append((text(strings, name), section_index))
+    return sections, symbols
+
+
+def read_module_abi(roots: list[Path]) -> dict:
+    """Collect what the ROM's kernel modules need from a kernel.
+
+    A module records a CRC for every symbol it uses, and loads only on a kernel
+    that exports that symbol with the same CRC.
+    """
+    imports: dict[str, set[int]] = {}
+    exports: set[str] = set()
+    built_for: set[str] = set()
+    modules = unreadable = 0
+    seen: set[str] = set()
+    for root in roots:
+        for path in sorted(root.rglob("*.ko")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            digest = sha256(path)
+            if digest in seen:
+                continue
+            seen.add(digest)
+            try:
+                sections, symbols = elf_sections(path.read_bytes())
+                versions = []
+                if "__version_ext_names" in sections:
+                    names = sections["__version_ext_names"].split(b"\0")
+                    crcs = sections.get("__version_ext_crcs", b"")
+                    versions = [(name, struct.unpack_from("<I", crcs, i * 4)[0])
+                                for i, name in enumerate(names[:len(crcs) // 4])]
+                table = sections.get("__versions", b"")
+                for offset in range(0, len(table) - 63, 64):
+                    name = table[offset + 8:offset + 64].split(b"\0")[0]
+                    versions.append((name, struct.unpack_from("<Q", table, offset)[0] & 0xFFFFFFFF))
+            except (ValueError, IndexError, struct.error):
+                unreadable += 1
+                continue
+            modules += 1
+            for name, crc in versions:
+                imports.setdefault(name.decode("utf-8", errors="replace"), set()).add(crc)
+            exports.update(name[len("__ksymtab_"):] for name, section_index in symbols
+                           if name.startswith("__ksymtab_") and name != "__ksymtab_strings" and section_index)
+            for item in sections.get(".modinfo", b"").split(b"\0"):
+                if item.startswith(b"vermagic="):
+                    built_for.add(item[len(b"vermagic="):].decode("utf-8", errors="replace").split(" ")[0])
+    return {
+        "modules": modules, "unreadable": unreadable, "built_for": sorted(built_for),
+        "imports": {name: sorted(crcs) for name, crcs in sorted(imports.items())},
+        "exports": sorted(exports),
+    }
 
 
 def extract_filesystem(image: Path, partition: str, out: Path) -> dict:
@@ -987,6 +1068,10 @@ def main() -> int:
     }
     report_path = output / "rom-dissection-report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    # Drivers from partitions, ramdisks and a reused ROM cache alike.
+    module_abi = read_module_abi([root, output])
+    if module_abi["modules"]:
+        (output / "rom-module-abi.json").write_text(json.dumps(module_abi), encoding="utf-8")
     print(json.dumps({
         "report": str(report_path),
         "files_inspected": len(report["file_inventory"]),
